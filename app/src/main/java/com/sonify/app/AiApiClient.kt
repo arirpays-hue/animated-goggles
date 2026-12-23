@@ -223,7 +223,7 @@ class AiApiClient {
                         .get()
                     if (settings.aiProvider == AiProvider.OPENROUTER) {
                         rb.header("HTTP-Referer", "https://sonify.link")
-                        rb.header("X-Title", "Sonify")
+                        rb.header("X-Title", "OmniBeat")
                     }
                     http.newCall(rb.build()).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
@@ -528,7 +528,7 @@ class AiApiClient {
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             if (provider == AiProvider.OPENROUTER) {
                 rb.header("HTTP-Referer", "https://sonify.link")
-                rb.header("X-Title", "Sonify")
+                rb.header("X-Title", "OmniBeat")
             }
 
             try {

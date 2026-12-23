@@ -752,7 +752,7 @@ object SongPeakMomentEngine {
         val directHit = runCatching {
             val req = Request.Builder()
                 .url(getUrl)
-                .header("User-Agent", "Sonify/12.3 (Android)")
+                .header("User-Agent", "OmniBeat/12.3 (Android)")
                 .build()
             peakHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -773,7 +773,7 @@ object SongPeakMomentEngine {
             val q = URLEncoder.encode("$cleanArtist $cleanTitle", "UTF-8")
             val req = Request.Builder()
                 .url("https://lrclib.net/api/search?q=$q")
-                .header("User-Agent", "Sonify/12.3 (Android)")
+                .header("User-Agent", "OmniBeat/12.3 (Android)")
                 .build()
             peakHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -995,7 +995,7 @@ object SampleSpeedBoostEngine {
             ).forEach { u ->
                 launch {
                     runCatching {
-                        val req = Request.Builder().url(u).head().header("User-Agent", "Sonify/12.3 (Android)").build()
+                        val req = Request.Builder().url(u).head().header("User-Agent", "OmniBeat/12.3 (Android)").build()
                         cdnFastHttp.newCall(req).execute().close()
                     }
                 }
@@ -1967,7 +1967,7 @@ object SampleSpeedBoostEngine {
         val enc = URLEncoder.encode(query, "UTF-8")
         val req = Request.Builder()
             .url("https://api.deezer.com/search/track?q=$enc&limit=6")
-            .header("User-Agent", "Sonify/12.3 (Android)")
+            .header("User-Agent", "OmniBeat/12.3 (Android)")
             .build()
 
         val call = newCall(req, isBackground, bgGen, raceCalls) ?: return null
@@ -1992,7 +1992,7 @@ object SampleSpeedBoostEngine {
                 if (bestUrl != null && bestScore >= 0.50f) {
                     ResolvedStreams(
                         audioUrl = bestUrl,
-                        userAgent = "Sonify/12.3 (Android)",
+                        userAgent = "OmniBeat/12.3 (Android)",
                         codecLabel = "Deezer Peak CDN • 30s"
                     )
                 } else null
@@ -2033,7 +2033,7 @@ object SampleSpeedBoostEngine {
         val enc = URLEncoder.encode(query, "UTF-8")
         val req = Request.Builder()
             .url("https://itunes.apple.com/search?term=$enc&country=$country&media=music&entity=song&limit=6")
-            .header("User-Agent", "Sonify/12.3 (Android)")
+            .header("User-Agent", "OmniBeat/12.3 (Android)")
             .build()
 
         val call = newCall(req, isBackground, bgGen, raceCalls) ?: return null
@@ -2058,7 +2058,7 @@ object SampleSpeedBoostEngine {
                 if (bestUrl != null && bestScore >= 0.50f) {
                     ResolvedStreams(
                         audioUrl = bestUrl,
-                        userAgent = "Sonify/12.3 (Android)",
+                        userAgent = "OmniBeat/12.3 (Android)",
                         codecLabel = "Apple Peak CDN ($country) • 30s"
                     )
                 } else null
@@ -2173,7 +2173,7 @@ object SampleSpeedBoostEngine {
                 if (bestUrl != null && bestScore >= 0.50f) {
                     ResolvedStreams(
                         audioUrl = bestUrl,
-                        userAgent = "Sonify/12.3 (Android)",
+                        userAgent = "OmniBeat/12.3 (Android)",
                         codecLabel = "Shazam Peak CDN • 30s"
                     )
                 } else null
@@ -2204,7 +2204,7 @@ object SampleSpeedBoostEngine {
                 launch {
                     val req = Request.Builder()
                         .url("$base/streams/${track.id}")
-                        .header("User-Agent", "Sonify/12.3 (Android)")
+                        .header("User-Agent", "OmniBeat/12.3 (Android)")
                         .build()
                     val call = newCall(req, isBackground, bgGen, raceCalls) ?: return@launch
                     localCalls.add(call)
@@ -2234,7 +2234,7 @@ object SampleSpeedBoostEngine {
                             val pickedUrl = bestUrl ?: return@launch
                             val res = ResolvedStreams(
                                 audioUrl = pickedUrl,
-                                userAgent = "Sonify/12.3 (Android)",
+                                userAgent = "OmniBeat/12.3 (Android)",
                                 codecLabel = "Piped Edge • ${bestKbps}k"
                             )
                             if (done.compareAndSet(false, true)) {

@@ -247,7 +247,7 @@ class MqttWsBrokerClient(
         val req = Request.Builder()
             .url(ep.url)
             .header("Sec-WebSocket-Protocol", "mqtt")
-            .header("User-Agent", "Sonify-Mesh/13.0")
+            .header("User-Agent", "OmniBeat-Mesh/13.0")
             .build()
 
         val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
@@ -639,7 +639,7 @@ class NtfyRelayTransport {
         val wsUrl = "${toWsBase(httpBase)}/$topic/ws?since=$since"
         val req = Request.Builder()
             .url(wsUrl)
-            .header("User-Agent", "Sonify-Relay/13.0")
+            .header("User-Agent", "OmniBeat-Relay/13.0")
             .build()
 
         activeWs = wsClient.newWebSocket(req, object : WebSocketListener() {
@@ -697,7 +697,7 @@ class NtfyRelayTransport {
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Sonify-Relay/13.0")
+                .header("User-Agent", "OmniBeat-Relay/13.0")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -714,7 +714,7 @@ class NtfyRelayTransport {
                 val req = Request.Builder()
                     .url("$base/$topic")
                     .post(payload.toRequestBody("text/plain; charset=utf-8".toMediaType()))
-                    .header("User-Agent", "Sonify-Relay/13.0")
+                    .header("User-Agent", "OmniBeat-Relay/13.0")
                     .build()
                 httpClient.newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)

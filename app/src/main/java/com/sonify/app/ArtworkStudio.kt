@@ -258,7 +258,7 @@ fun AiPlaylistCoverArt(playlist: Playlist, useAiCovers: Boolean, modifier: Modif
         playlist.aiStyleTag.isNotBlank() ||
         playlist.aiSeedPrompt.isNotBlank() ||
         playlist.creator.contains("AI", true) ||
-        playlist.creator.equals("Sonify", true) ||
+        playlist.creator.equals("OmniBeat", true) ||
         playlist.isBlend ||
         leadArt.isBlank()
     )

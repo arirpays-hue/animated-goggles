@@ -1156,7 +1156,7 @@ fun UsabilityAndQuickToolsSettingsCard(
 
             UsabilitySwitchRow(
                 title = str.t("לחיצה כפולה על 'חזור' ליציאה מהאפליקציה", "Double-Back to Exit Protection"),
-                subtitle = str.t("מונע סגירה בטעות של Sonify ממסך הבית", "Prevents accidentally closing Sonify from Home"),
+                subtitle = str.t("מונע סגירה בטעות של OmniBeat ממסך הבית", "Prevents accidentally closing OmniBeat from Home"),
                 checked = prefs.doubleBackToExitEnabled
             ) { on -> SonifyUsabilityStore.update(context) { it.copy(doubleBackToExitEnabled = on) } }
 

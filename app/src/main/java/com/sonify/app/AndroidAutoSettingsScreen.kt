@@ -266,7 +266,7 @@ fun AndroidAutoAndIntegrationsSettingsContent(
             )
 
             AaSwitchRow(str.t("הצג תור השמעה (Up Next) במסך הרכב", "Show Up-Next Queue in Car"), str.t("מאפשר לדלג ישירות לשירים הבאים ממסך הנגן ברכב", "Lets you tap upcoming tracks directly on the car screen"), prefs.showQueueInCar) { on -> updateAa { it.copy(showQueueInCar = on) } }
-            AaSwitchRow(str.t("חיפוש קולי ופקודות קוליות ברכב", "In-Car Voice Search & Commands"), str.t("תומך בכפתור המיקרופון ברכב וב-\"היי גוגל, נגן... ב-Sonify\"", "Supports car steering wheel mic & 'Hey Google, play... on Sonify'"), prefs.enableVoiceSearch) { on -> updateAa { it.copy(enableVoiceSearch = on) } }
+            AaSwitchRow(str.t("חיפוש קולי ופקודות קוליות ברכב", "In-Car Voice Search & Commands"), str.t("תומך בכפתור המיקרופון ברכב וב-\"היי גוגל, נגן... ב-OmniBeat\"", "Supports car steering wheel mic & 'Hey Google, play... on OmniBeat'"), prefs.enableVoiceSearch) { on -> updateAa { it.copy(enableVoiceSearch = on) } }
         }
 
         // 3. Customizable Car Now-Playing Buttons (3 Slots)
@@ -401,8 +401,8 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 icon = Icons.Rounded.Map,
                 title = "Google Maps — Navigation Media",
                 subtitle = str.t(
-                    "הצגת נגן Sonify וכפתורי מעבר שירים בתחתית מסך הניווט של Google Maps",
-                    "Shows Sonify mini-controls directly inside Google Maps driving navigation"
+                    "הצגת נגן OmniBeat וכפתורי מעבר שירים בתחתית מסך הניווט של Google Maps",
+                    "Shows OmniBeat mini-controls directly inside Google Maps driving navigation"
                 ),
                 isInstalled = gmapsApp?.isInstalled == true,
                 enabled = prefs.googleMapsIntegrationEnabled,
@@ -424,8 +424,8 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 icon = Icons.Rounded.Mic,
                 title = str.t("Google Assistant / Gemini קולי", "Google Assistant / Voice Play"),
                 subtitle = str.t(
-                    "פקודות קוליות כמו \"היי גוגל, נגן עומר אדם ב-Sonify\" — מחפש ומנגן אוטומטית",
-                    "Voice commands like 'Hey Google, play The Weeknd on Sonify' — searches & plays directly"
+                    "פקודות קוליות כמו \"היי גוגל, נגן עומר אדם ב-OmniBeat\" — מחפש ומנגן אוטומטית",
+                    "Voice commands like 'Hey Google, play The Weeknd on OmniBeat' — searches & plays directly"
                 ),
                 isInstalled = assistantApp?.isInstalled == true,
                 enabled = prefs.googleAssistantEnabled,
@@ -465,7 +465,7 @@ fun AndroidAutoAndIntegrationsSettingsContent(
             AaSwitchRow(
                 str.t("תאימות לאקולייזרים חיצוניים (Wavelet / Poweramp EQ)", "External Equalizer Support (Wavelet / Poweramp EQ)"),
                 if (extEqInstalled) str.t("זוהה אקולייזר חיצוני מותקן • מזהה אודיו משותף פעיל", "External EQ detected • Audio session broadcast active")
-                else str.t("מאפשר לאפליקציות סאונד חיצוניות להתחבר לסשן השמע של Sonify", "Allows external DSP apps to hook into Sonify's audio session"),
+                else str.t("מאפשר לאפליקציות סאונד חיצוניות להתחבר לסשן השמע של OmniBeat", "Allows external DSP apps to hook into OmniBeat's audio session"),
                 prefs.externalEqBroadcastEnabled
             ) { on -> updateAa { it.copy(externalEqBroadcastEnabled = on) } }
 

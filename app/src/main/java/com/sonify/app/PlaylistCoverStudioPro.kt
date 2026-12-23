@@ -669,7 +669,7 @@ object ProCoverStudioRenderer {
                 drawBottomLegibilityScrim(canvas, sz, AndroidColor.BLACK)
 
                 // Editorial Magazine Masthead at top
-                val masthead = recipe.badgeText.ifBlank { "SONIFY" }.uppercase()
+                val masthead = recipe.badgeText.ifBlank { "OMNIBEAT" }.uppercase()
                 val mhPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = accentColor
                     textSize = sz * 0.145f
@@ -830,7 +830,7 @@ object ProCoverStudioRenderer {
 
             ProCoverStyle.KINETIC_TYPO_POSTER -> {
                 drawGradientBg(canvas, sz, primaryColor, secondaryColor)
-                val word = recipe.titleText.ifBlank { "SONIFY" }.uppercase()
+                val word = recipe.titleText.ifBlank { "OMNIBEAT" }.uppercase()
                 val bgTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     textSize = sz * 0.145f
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)

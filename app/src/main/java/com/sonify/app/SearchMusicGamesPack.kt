@@ -1082,7 +1082,7 @@ private object FallbackSongRhythmEngine {
             val q = URLEncoder.encode("$cArtist $cTitle".trim(), "UTF-8")
             val req = Request.Builder()
                 .url("https://api.deezer.com/search/track?q=$q&limit=3")
-                .header("User-Agent", "Sonify/12.2 (Android)")
+                .header("User-Agent", "OmniBeat/12.2 (Android)")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -1091,7 +1091,7 @@ private object FallbackSongRhythmEngine {
                     if (id > 0L) {
                         val dReq = Request.Builder()
                             .url("https://api.deezer.com/track/$id")
-                            .header("User-Agent", "Sonify/12.2 (Android)")
+                            .header("User-Agent", "OmniBeat/12.2 (Android)")
                             .build()
                         httpClient.newCall(dReq).execute().use { dResp ->
                             if (dResp.isSuccessful) {
@@ -1111,7 +1111,7 @@ private object FallbackSongRhythmEngine {
                 val encT = URLEncoder.encode(cTitle, "UTF-8")
                 val req = Request.Builder()
                     .url("https://lrclib.net/api/get?artist_name=$encA&track_name=$encT")
-                    .header("User-Agent", "Sonify/12.2 (Android)")
+                    .header("User-Agent", "OmniBeat/12.2 (Android)")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {

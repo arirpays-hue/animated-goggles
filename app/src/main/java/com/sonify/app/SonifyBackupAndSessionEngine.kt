@@ -203,7 +203,7 @@ fun FullBackupRestoreSettingsCard(
                     statusBanner = msg
                     vm.notifyStatus(msg)
                 } else {
-                    val msg = str.t("קובץ הגיבוי אינו תקין (נדרש קובץ Sonify JSON)", "Invalid backup file (Sonify JSON required)")
+                    val msg = str.t("קובץ הגיבוי אינו תקין (נדרש קובץ OmniBeat JSON)", "Invalid backup file (OmniBeat JSON required)")
                     statusBanner = msg
                     vm.notifyStatus(msg)
                 }
@@ -373,7 +373,7 @@ object SmartAutoPlaylistsEngine {
         return Playlist(
             id = "smart_on_repeat",
             name = if (isEn) "On Repeat" else "חוזר על עצמו (On Repeat)",
-            creator = "Sonify Auto",
+            creator = "OmniBeat Auto",
             description = if (isEn) "Songs you can't stop playing lately" else "השירים שאתה חורש עליהם לאחרונה",
             coverUrl = ranked.first().artworkUrl,
             customCoverBgHex = 0xFF1DB954,
@@ -404,7 +404,7 @@ object SmartAutoPlaylistsEngine {
         return Playlist(
             id = "smart_repeat_rewind",
             name = if (isEn) "Repeat Rewind" else "נוסטלגיה (Repeat Rewind)",
-            creator = "Sonify Auto",
+            creator = "OmniBeat Auto",
             description = if (isEn) "Favorites & top-rated tracks you haven't played in a while" else "אהובים ושירי 4–5 כוכבים שלא שמעת זמן מה",
             coverUrl = finalList.first().artworkUrl,
             customCoverBgHex = 0xFF5E35B1,

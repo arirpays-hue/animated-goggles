@@ -574,7 +574,7 @@ object AppAutoUpdaterEngine {
                 val outFile = expectedFile
                 val tmpParallelFile = File(outFile.parentFile, "${outFile.name}.p.part")
                 val tmpSeqFile = File(outFile.parentFile, "${outFile.name}.s.part")
-                val userAgent = "Sonify-Updater/$installedVer"
+                val userAgent = "OmniBeat-Updater/$installedVer"
 
                 // Wait briefly for network if device just woke from Doze or switched Wi-Fi/Cellular
                 waitForNetworkAvailable(appCtx, maxWaitMs = 25_000L)
@@ -1106,8 +1106,8 @@ object AppAutoUpdaterEngine {
         if (!canInstallPackages(appCtx)) {
             _state.update { curState -> curState.copy(hasInstallPermission = false) }
             vm?.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for Sonify, then tap Install Update"
-                else "אשר 'התקנת אפליקציות לא מוכרות' עבור Sonify ואז לחץ התקן עדכון"
+                if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for OmniBeat, then tap Install Update"
+                else "אשר 'התקנת אפליקציות לא מוכרות' עבור OmniBeat ואז לחץ התקן עדכון"
             )
             openInstallPermissionSettings(appCtx)
             return
@@ -1472,7 +1472,7 @@ object AppAutoUpdaterEngine {
         fun buildReq(url: String): Request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Sonify-Updater/$CURRENT_APP_VERSION")
+            .header("User-Agent", "OmniBeat-Updater/$CURRENT_APP_VERSION")
             .build()
 
         val latest = runCatching {
@@ -1522,7 +1522,7 @@ object AppAutoUpdaterEngine {
     private fun postUpdateNotification(appCtx: Context, info: AppReleaseUpdateInfo) {
         SonifyNotificationsEngine.postAppUpdateNotification(
             appCtx = appCtx,
-            title = "עדכון חדש ל-Sonify (${info.tagName})",
+            title = "עדכון חדש ל-OmniBeat (${info.tagName})",
             body = info.releaseNotes.ifBlank { "גרסה חדשה זמינה להורדה והתקנה" }
         )
     }

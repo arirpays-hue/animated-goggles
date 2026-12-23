@@ -58,7 +58,7 @@ fun buildSpotifyOnRepeatPlaylist(state: UiState): Playlist {
     return Playlist(
         id = "on_repeat",
         name = if (isEn) "On Repeat" else "חוזר חלילה",
-        creator = "Sonify • Made For You",
+        creator = "OmniBeat • Made For You",
         description = if (isEn) "Songs you love right now" else "שירים שאהובים עליכם עכשיו",
         coverUrl = ranked.firstOrNull()?.artworkUrl.orEmpty(),
         customCoverBgHex = 0xFF282E80,
@@ -96,7 +96,7 @@ fun buildSpotifyRepeatRewindPlaylist(state: UiState): Playlist {
     return Playlist(
         id = "repeat_rewind",
         name = if (isEn) "Repeat Rewind" else "בשידור חוזר",
-        creator = "Sonify • Made For You",
+        creator = "OmniBeat • Made For You",
         description = if (isEn) "Your past favorites" else "מועדפים מהעבר",
         coverUrl = combined.firstOrNull()?.artworkUrl.orEmpty(),
         customCoverBgHex = 0xFF282E80,

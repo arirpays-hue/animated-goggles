@@ -562,7 +562,7 @@ fun AudioAuraAndCapsuleSheet(
                             val pl = Playlist(
                                 id = "time_capsule_${System.currentTimeMillis()}",
                                 name = str.t("קפסולת הזמן שלי (Time Capsule)", "My Time Capsule"),
-                                creator = "Sonify • Audio Aura",
+                                creator = "OmniBeat • Audio Aura",
                                 description = str.t("שירים שאהבת מהעבר • ${auraColors.third}", "Your throwback favorites • ${auraColors.third}"),
                                 coverUrl = capsulePool.first().artworkUrl,
                                 customCoverBgHex = 0xFF7B2FF7,
@@ -595,7 +595,7 @@ fun AudioAuraAndCapsuleSheet(
                             val pl = Playlist(
                                 id = "aura_mix_${System.currentTimeMillis()}",
                                 name = str.t("מיקס ההילה שלי", "My Audio Aura Mix"),
-                                creator = "Sonify • Audio Aura",
+                                creator = "OmniBeat • Audio Aura",
                                 description = auraColors.third,
                                 coverUrl = topTracks.first().artworkUrl,
                                 customCoverBgHex = 0xFF1DB954,

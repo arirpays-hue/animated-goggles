@@ -1828,7 +1828,7 @@ class AudioEngine(private val context: Context) {
             val builder = PlatformMediaMetadata.Builder()
                 .putString(PlatformMediaMetadata.METADATA_KEY_TITLE, track.title)
                 .putString(PlatformMediaMetadata.METADATA_KEY_ARTIST, track.artist)
-                .putString(PlatformMediaMetadata.METADATA_KEY_ALBUM, track.album.ifBlank { "Sonify" })
+                .putString(PlatformMediaMetadata.METADATA_KEY_ALBUM, track.album.ifBlank { "OmniBeat" })
                 .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
             if (artwork != null && !artwork.isRecycled) {
                 builder.putBitmap(PlatformMediaMetadata.METADATA_KEY_ALBUM_ART, artwork)

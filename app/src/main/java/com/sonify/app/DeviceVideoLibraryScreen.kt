@@ -2848,7 +2848,7 @@ private suspend fun captureAndSaveVideoFrameSnapshot(
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sonify")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/OmniBeat")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -3357,7 +3357,7 @@ private fun DeviceMoviePlayerContent(
             val ok = captureAndSaveVideoFrameSnapshot(context, currentVideo.contentUri, currentVideo.title, posNow)
             isCapturingSnapshot = false
             vm.notifyStatus(
-                if (ok) str.t("הפריים נשמר בגלריה (Pictures/Sonify)!", "Frame saved to Gallery (Pictures/Sonify)!")
+                if (ok) str.t("הפריים נשמר בגלריה (Pictures/OmniBeat)!", "Frame saved to Gallery (Pictures/OmniBeat)!")
                 else str.t("לא ניתן לשמור צילום מהווידאו הזה", "Could not capture frame from this video")
             )
         }

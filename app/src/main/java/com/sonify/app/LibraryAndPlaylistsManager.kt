@@ -33,7 +33,7 @@ internal fun AppViewModel.collectAllOfflineTracks(state: UiState): List<Track> {
         knownMap[id] = Track(
             id = id,
             title = if (state.strings.isEn) "Offline Audio ($id)" else "קובץ אופליין ($id)",
-            artist = "Sonify Offline",
+            artist = "OmniBeat Offline",
             artworkUrl = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
             source = StreamSource.YOUTUBE
         )
@@ -113,7 +113,7 @@ fun AppViewModel.openLikedSongsPlaylist() {
         Playlist(
             id = "virtual_liked",
             name = s.likedSongs,
-            creator = "Sonify",
+            creator = "OmniBeat",
             description = "${st.likedTracks.size} ${s.songs}",
             coverUrl = st.likedTracks.firstOrNull()?.artworkUrl ?: "",
             customCoverBgHex = 0xFF503750,
@@ -278,7 +278,7 @@ fun AppViewModel.openOfflineDownloadsPlaylist() {
         Playlist(
             id = "virtual_offline",
             name = s.offlineDownloads,
-            creator = "Sonify",
+            creator = "OmniBeat",
             description = "${offTracks.size} ${s.songs}",
             coverUrl = offTracks.firstOrNull()?.artworkUrl ?: "",
             customCoverBgHex = 0xFF007A5E,
@@ -717,11 +717,11 @@ fun AppViewModel.sharePlaylistExternallyUnlimited(
     val s = _uiState.value.strings
     prepareUnlimitedPlaylistShareLink(playlist) { link, count ->
         val body = if (playlist.id == "virtual_liked") {
-            s.t("השירים שאהבתי ב-Sonify ($count שירים):\n$link", "My Liked Songs on Sonify ($count songs):\n$link")
+            s.t("השירים שאהבתי ב-OmniBeat ($count שירים):\n$link", "My Liked Songs on OmniBeat ($count songs):\n$link")
         } else {
             s.t(
-                "הפלייליסט שלי \"${playlist.name}\" ($count שירים) ב-Sonify — לחץ לפתיחה באפליקציה:\n$link",
-                "My playlist \"${playlist.name}\" ($count songs) on Sonify — tap to open:\n$link"
+                "הפלייליסט שלי \"${playlist.name}\" ($count שירים) ב-OmniBeat — לחץ לפתיחה באפליקציה:\n$link",
+                "My playlist \"${playlist.name}\" ($count songs) on OmniBeat — tap to open:\n$link"
             )
         }
         onReadyToShare(link, body)
@@ -1484,7 +1484,7 @@ fun AppViewModel.downloadAllInFolder(folderId: String) {
     val virtualPl = Playlist(
         id = "folder_dl_$folderId",
         name = folderName,
-        creator = "Sonify",
+        creator = "OmniBeat",
         tracks = tracks
     )
     downloadEntirePlaylist(virtualPl)
@@ -1558,7 +1558,7 @@ fun AppViewModel.recoverDeletedPlaylist(record: DeletedPlaylistRecord) {
 fun AppViewModel.importPlaylist(name: String, rawInput: String) {
     val s = _uiState.value.strings
     val trimmed = rawInput.trim()
-    if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור פלייליסט (YouTube / Sonify / חיצוני) או רשימת שירים", "Paste a link or track list")) }; return }
+    if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור פלייליסט (YouTube / OmniBeat / חיצוני) או רשימת שירים", "Paste a link or track list")) }; return }
     if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("plbundle", true) || trimmed.contains("plpart", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
         _uiState.update { it.copy(showImportSheet = false) }
         openSonifyCodeOrLink(trimmed)
@@ -1806,8 +1806,8 @@ fun AppViewModel.launchAiDj(config: AiDjConfig) {
         _uiState.update { it.copy(showNowPlaying = true, isAiDjActive = true, activeDjStyleLabel = styleLabel) }
 
         if (config.speakAtStart) {
-            val intro = if (s.isEn) "Hey! I'm your Sonify DJ with a $styleLabel set. Kicking off with ${first.title} by ${first.artist}."
-            else "היי! כאן הדי ג'יי של סוניפיי עם סט $styleLabel. מתחילים עם ${first.title} של ${first.artist}."
+            val intro = if (s.isEn) "Hey! I'm your OmniBeat DJ with a $styleLabel set. Kicking off with ${first.title} by ${first.artist}."
+            else "היי! כאן הדי ג'יי של OmniBeat עם סט $styleLabel. מתחילים עם ${first.title} של ${first.artist}."
             audioEngine.speakDjAnnouncement(intro, s.isEn, forceAllow = true)
         }
     }
@@ -1899,7 +1899,7 @@ fun AppViewModel.createTimeCapsulePlaylist() {
     val name = s.t("קפסולת הזמן שלך • Time Capsule", "Your Time Capsule")
     val pl = Playlist(
         name = name,
-        creator = "Sonify Sound Capsule",
+        creator = "OmniBeat Sound Capsule",
         description = s.t("השירים הראשונים והאהובים ביותר מהארכיון שלך", "Your earliest favorites & nostalgic classics"),
         coverUrl = pool.first().artworkUrl,
         customCoverBgHex = 0xFF3E4A89,
@@ -1933,7 +1933,7 @@ fun AppViewModel.createForgottenGemsPlaylist() {
     val name = s.t("שירים שנשכחו • Forgotten Gems", "Forgotten Gems")
     val pl = Playlist(
         name = name,
-        creator = "Sonify Sound Capsule",
+        creator = "OmniBeat Sound Capsule",
         description = s.t("שירים שאהבת בעבר ולא שמעת לאחרונה", "Songs you loved before but haven't played lately"),
         coverUrl = finalTracks.first().artworkUrl,
         customCoverBgHex = 0xFF00695C,
@@ -1981,7 +1981,7 @@ fun AppViewModel.createNicheMixPlaylist(
         }
         val pl = Playlist(
             name = title,
-            creator = "Sonify Niche Mix",
+            creator = "OmniBeat Niche Mix",
             description = subtitle,
             coverUrl = found.first().artworkUrl,
             customCoverBgHex = accentHex,
@@ -2095,7 +2095,7 @@ fun AppViewModel.runSmartOfflineDownloadsNow() {
     val smartPl = Playlist(
         id = "smart_offline_sync",
         name = s.t("הורדות חכמות (Smart Downloads)", "Smart Offline Downloads"),
-        creator = "Sonify",
+        creator = "OmniBeat",
         tracks = topCandidates,
         isRemote = false
     )

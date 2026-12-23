@@ -1288,7 +1288,7 @@ fun SonifyPlusExperiencesSettingsExtension(
             colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(str.t("חוויות Sonify Plus בלעדיות", "Exclusive Sonify Plus Experiences"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                Text(str.t("חוויות OmniBeat Plus בלעדיות", "Exclusive OmniBeat Plus Experiences"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     UltraActionPill(Icons.Rounded.AutoAwesome, str.t("מיקסי נישה", "Niche Mixes"), Modifier.weight(1f), onOpenNicheMixes)
                     UltraActionPill(Icons.Rounded.LocalBar, str.t("פלייליסט בבקבוק", "Bottle (${ultra.bottles.size})"), Modifier.weight(1f), onOpenBottle)

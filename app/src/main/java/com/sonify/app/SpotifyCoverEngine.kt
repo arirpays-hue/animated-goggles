@@ -1137,7 +1137,7 @@ object SpotifyCoverRenderer {
         centered: Boolean = false,
         alignRight: Boolean = false
     ) {
-        val clean = text.trim().ifBlank { "Sonify Mix" }
+        val clean = text.trim().ifBlank { "OmniBeat Mix" }
         val maxW = (right - left).toInt().coerceAtLeast(100)
         var sizePx = maxSpPx
         var layout: StaticLayout

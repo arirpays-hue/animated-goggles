@@ -817,7 +817,7 @@ fun MadeForYouHubView(
                 Playlist(
                     id = card.id,
                     name = card.title,
-                    creator = "Sonify • Made For You",
+                    creator = "OmniBeat • Made For You",
                     description = card.subtitle,
                     coverUrl = card.artworkUrl.ifBlank { card.presetTracks.first().artworkUrl },
                     customCoverBgHex = card.accentHex,
@@ -847,7 +847,7 @@ fun MadeForYouHubView(
                 Playlist(
                     id = card.id,
                     name = card.title,
-                    creator = "Sonify • Made For You",
+                    creator = "OmniBeat • Made For You",
                     description = card.subtitle,
                     coverUrl = card.artworkUrl.ifBlank { found.first().artworkUrl },
                     customCoverBgHex = card.accentHex,
@@ -912,7 +912,7 @@ fun MadeForYouHubView(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("במיוחד בשבילכם", "Made For You")}")
+                            putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("במיוחד בשבילכם", "Made For You")}")
                         }
                         runCatching { context.startActivity(Intent.createChooser(shareIntent, str.t("שתף", "Share"))) }
                     }
@@ -922,7 +922,7 @@ fun MadeForYouHubView(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("במיוחד בשבילכם", "Made For You")}")
+                            putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("במיוחד בשבילכם", "Made For You")}")
                         }
                         runCatching { context.startActivity(Intent.createChooser(shareIntent, str.t("שתף", "Share"))) }
                     }

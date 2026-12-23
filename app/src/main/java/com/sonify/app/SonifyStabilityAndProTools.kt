@@ -88,7 +88,7 @@ object SonifyStabilityEventLog {
     fun exportAsText(): String {
         val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
         return buildString {
-            append("Sonify Stability Log (Self-healed: ${healedCounter.get()})\n")
+            append("OmniBeat Stability Log (Self-healed: ${healedCounter.get()})\n")
             items.forEach { e ->
                 append("[").append(fmt.format(Date(e.timestampMs))).append("] ")
                 append(e.tag).append(": ").append(e.detail).append('\n')

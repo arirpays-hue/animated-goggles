@@ -1395,7 +1395,7 @@ private object SecondaryArtistCardFetcher {
             val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$searchQ&limit=2&namespace=0&format=json"
             val req = Request.Builder()
                 .url(searchUrl)
-                .header("User-Agent", "Sonify/12.2 (Android)")
+                .header("User-Agent", "OmniBeat/12.2 (Android)")
                 .build()
             val resolvedTitle = httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -1413,7 +1413,7 @@ private object SecondaryArtistCardFetcher {
         val url = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Sonify/12.2 (Android)")
+            .header("User-Agent", "OmniBeat/12.2 (Android)")
             .build()
         return httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
@@ -2797,7 +2797,7 @@ fun NowPlayingScreen(
                         if (latestComment != null) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Box(Modifier.size(34.dp).clip(CircleShape).background(lgCardBg()), contentAlignment = Alignment.Center) {
-                                    Text(latestComment.author.firstOrNull()?.uppercase() ?: "S", color = lgAccent(), fontWeight = FontWeight.Black)
+                                    Text(latestComment.author.firstOrNull()?.uppercase() ?: "O", color = lgAccent(), fontWeight = FontWeight.Black)
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -3996,7 +3996,7 @@ fun NowPlayingScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Box(Modifier.size(34.dp).clip(CircleShape).background(lgSurfaceBg()), contentAlignment = Alignment.Center) {
-                                    Text(c.author.firstOrNull()?.uppercase() ?: "S", color = lgAccent(), fontWeight = FontWeight.Black)
+                                    Text(c.author.firstOrNull()?.uppercase() ?: "O", color = lgAccent(), fontWeight = FontWeight.Black)
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -5798,7 +5798,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                             OutlinedButton(
                                 onClick = {
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "הצטרף לחדר ה-Jam החי שלי ב-Sonify! קוד: ${state.jamState.code}\n$smartLink")
+                                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "הצטרף לחדר ה-Jam החי שלי ב-OmniBeat! קוד: ${state.jamState.code}\n$smartLink")
                                     }, "Share Jam"))
                                 },
                                 modifier = Modifier.weight(1f)

@@ -5746,9 +5746,9 @@ class ProDjConsoleController(private val context: Context) {
 
     fun buildSetlistExportText(): String {
         val hist = _mixer.value.sessionHistory
-        if (hist.isEmpty()) return "Sonify Pro DJ Setlist (empty)"
+        if (hist.isEmpty()) return "OmniBeat Pro DJ Setlist (empty)"
         return buildString {
-            appendLine("🎧 Sonify Pro DJ Setlist:")
+            appendLine("🎧 OmniBeat Pro DJ Setlist:")
             hist.forEachIndexed { idx, line -> appendLine("${idx + 1}. $line") }
         }
     }
@@ -5893,7 +5893,7 @@ class ProDjConsoleController(private val context: Context) {
 
                 for (off in offline) {
                     val id = off.matchedTrackId ?: off.file.absolutePath
-                    items[id] = DjCrateItem(id, off.displayTitle, off.artist.ifBlank { "Sonify Offline" }, Uri.fromFile(off.file), off.artworkUrl, 0L, "הורדות", off.file.absolutePath)
+                    items[id] = DjCrateItem(id, off.displayTitle, off.artist.ifBlank { "OmniBeat Offline" }, Uri.fromFile(off.file), off.artworkUrl, 0L, "הורדות", off.file.absolutePath)
                 }
 
                 val proj = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID)

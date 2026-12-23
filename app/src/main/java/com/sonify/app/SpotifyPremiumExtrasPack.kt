@@ -608,7 +608,7 @@ fun SongCreditsBottomSheet(
                 when (track.source) {
                     StreamSource.LOCAL -> str.t("קובץ מקומי במכשיר", "Local Device Audio")
                     StreamSource.OPENSUBSONIC -> "OpenSubsonic / Lossless"
-                    StreamSource.YOUTUBE -> codecInfo.ifBlank { "YouTube Music / Sonify Stream" }
+                    StreamSource.YOUTUBE -> codecInfo.ifBlank { "YouTube Music / OmniBeat Stream" }
                 }
             )
             CreditMetaRow(
@@ -943,7 +943,7 @@ fun SpotifyPremiumExtrasSettingsContent(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Sonify Plus", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text("OmniBeat Plus", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                         Text(
                             str.t("Sound Capsule, פודקאסטים מתקדמים, מסנני אווירה, Wind-Down ועוד", "Sound Capsule, Podcast Pro, Liked Moods, Wind-Down & more"),
                             color = SpotifySubtle,

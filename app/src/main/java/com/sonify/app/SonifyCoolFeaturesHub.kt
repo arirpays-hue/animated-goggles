@@ -295,7 +295,7 @@ fun SonifyCreateHubCoolLabCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (isEn) "Sonify Power Lab" else "מעבדת הפיצ'רים של Sonify",
+                        text = if (isEn) "OmniBeat Power Lab" else "מעבדת הפיצ'רים של OmniBeat",
                         color = Color.White,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -565,7 +565,7 @@ private fun SonifyCoolLabDialogScreen(
                 ) {
                     Text(
                         text = selectedTool?.let { if (isEn) it.titleEn else it.titleHe }
-                            ?: if (isEn) "Sonify Power Lab" else "מעבדת הפיצ'רים",
+                            ?: if (isEn) "OmniBeat Power Lab" else "מעבדת הפיצ'רים",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -2225,7 +2225,7 @@ private fun QuoteCardStudioPanel(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = activeTrack?.artist ?: "Sonify",
+                                text = activeTrack?.artist ?: "OmniBeat",
                                 color = Color.White.copy(alpha = 0.76f),
                                 fontSize = 12.5.sp,
                                 maxLines = 1,
@@ -2252,7 +2252,7 @@ private fun QuoteCardStudioPanel(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Rounded.GraphicEq, null, tint = Color(selectedTheme.accentColor), modifier = Modifier.size(16.dp))
-                            Text("SONIFY", color = Color(selectedTheme.accentColor), fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+                            Text("OMNIBEAT", color = Color(selectedTheme.accentColor), fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
                         }
                         Box(
                             modifier = Modifier
@@ -2478,7 +2478,7 @@ private suspend fun renderAndSaveQuoteCardPng(
             color = android.graphics.Color.argb(200, 255, 255, 255)
             textSize = 34f
         }
-        val titleStr = (track?.title ?: "Sonify").take(34)
+        val titleStr = (track?.title ?: "OmniBeat").take(34)
         val artistStr = (track?.artist ?: "").take(38)
         canvas.drawText(titleStr, textLeft, artTop + 66f, titlePaint)
         if (artistStr.isNotBlank()) {
@@ -2511,7 +2511,7 @@ private suspend fun renderAndSaveQuoteCardPng(
             letterSpacing = 0.14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("SONIFY", padX, h - 166f, accentPaint)
+        canvas.drawText("OMNIBEAT", padX, h - 166f, accentPaint)
         val barRect = RectF(w - padX - 140f, h - 184f, w - padX, h - 172f)
         canvas.drawRoundRect(barRect, 6f, 6f, accentPaint)
 
@@ -2521,7 +2521,7 @@ private suspend fun renderAndSaveQuoteCardPng(
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Sonify")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OmniBeat")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }

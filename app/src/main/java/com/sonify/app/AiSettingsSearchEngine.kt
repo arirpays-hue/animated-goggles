@@ -487,10 +487,10 @@ object AiSettingsSearchEngine {
         AtomicIntentRule(
             targetKeys = listOf("sp_premium_top"),
             triggers = listOf("בקבוק", "מיקס נישה", "only you", "סנייק", "אכול", "הגנת שמיעה", "קפסולת", "bottle", "niche", "snake", "safe hearing", "sound capsule", "time capsule", "wind down"),
-            reasonHe = "Sonify Plus: Sound Capsule, פלייליסט בבקבוק, Only You והגנת שמיעה",
-            reasonEn = "Sonify Plus: Sound Capsule, Bottle, Only You & Safe Hearing",
-            summaryHe = "פיצ'רי Sonify Plus, הגנת שמיעה ו-Sound Capsule:",
-            summaryEn = "Sonify Plus, Safe Hearing & Sound Capsule features:"
+            reasonHe = "OmniBeat Plus: Sound Capsule, פלייליסט בבקבוק, Only You והגנת שמיעה",
+            reasonEn = "OmniBeat Plus: Sound Capsule, Bottle, Only You & Safe Hearing",
+            summaryHe = "פיצ'רי OmniBeat Plus, הגנת שמיעה ו-Sound Capsule:",
+            summaryEn = "OmniBeat Plus, Safe Hearing & Sound Capsule features:"
         ),
         AtomicIntentRule(
             targetKeys = listOf("feat_folders_eco"),
@@ -905,7 +905,7 @@ $compactList
             .url(safeUrl)
             .header("Authorization", "Bearer $apiKey")
             .header("HTTP-Referer", "https://sonify.app")
-            .header("X-Title", "Sonify")
+            .header("X-Title", "OmniBeat")
             .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         return httpClient.newCall(req).execute().use { resp ->

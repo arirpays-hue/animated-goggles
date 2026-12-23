@@ -2235,7 +2235,7 @@ private fun CapCutEmptyWelcome(onPickMedia: () -> Unit, isEn: Boolean) {
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Rounded.Movie, null, tint = Color.White, modifier = Modifier.size(34.dp)) }
                 Text(
-                    text = if (isEn) "Sonify CapCut Pro Studio v5" else "עורך CapCut Pro — אולפן מעברים מתקדם",
+                    text = if (isEn) "OmniBeat CapCut Pro Studio v5" else "עורך CapCut Pro — אולפן מעברים מתקדם",
                     color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center
                 )
                 Text(

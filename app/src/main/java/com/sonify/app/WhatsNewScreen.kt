@@ -871,7 +871,7 @@ fun WhatsNewCategoryScreen(
                                         val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • OmniBeat\n$shareLink")
                                         }, str.t("שתף", "Share")))
                                     }
                                 )
@@ -895,7 +895,7 @@ fun WhatsNewCategoryScreen(
                                         val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • OmniBeat\n$shareLink")
                                         }, str.t("שתף", "Share")))
                                     },
                                     modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))

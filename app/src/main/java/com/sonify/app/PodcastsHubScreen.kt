@@ -194,7 +194,7 @@ fun PodcastsHubView(
                                     onClick = {
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "Sonify Podcasts • ${activeTopic.title(isEn)}")
+                                            putExtra(Intent.EXTRA_TEXT, "OmniBeat Podcasts • ${activeTopic.title(isEn)}")
                                         }
                                         runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                                     }
@@ -210,7 +210,7 @@ fun PodcastsHubView(
                                 IconButton(onClick = {
                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "Sonify Podcasts • ${activeTopic.title(isEn)}")
+                                        putExtra(Intent.EXTRA_TEXT, "OmniBeat Podcasts • ${activeTopic.title(isEn)}")
                                     }
                                     runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                                 }) {
@@ -336,7 +336,7 @@ fun PodcastsHubView(
                         onClick = {
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                                putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
                             }
                             runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                         }
@@ -345,7 +345,7 @@ fun PodcastsHubView(
                     IconButton(onClick = {
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                            putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
                         }
                         runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                     }) {
@@ -509,7 +509,7 @@ fun PodcastsHubView(
                                 onClick = {
                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("פודקאסטים בעברית", "Podcasts")}")
+                                        putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("פודקאסטים בעברית", "Podcasts")}")
                                     }
                                     runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                                 }
@@ -525,7 +525,7 @@ fun PodcastsHubView(
                             IconButton(onClick = {
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("פודקאסטים בעברית", "Podcasts")}")
+                                    putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("פודקאסטים בעברית", "Podcasts")}")
                                 }
                                 runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                             }) {

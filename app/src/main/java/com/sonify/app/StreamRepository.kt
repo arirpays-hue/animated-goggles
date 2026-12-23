@@ -943,7 +943,7 @@ class StreamRepository(private val context: Context) {
             val enc = URLEncoder.encode(clean, "UTF-8")
             val searchReq = Request.Builder()
                 .url("https://api.deezer.com/search/artist?q=$enc&limit=3")
-                .header("User-Agent", "Sonify/12.3 (Android)")
+                .header("User-Agent", "OmniBeat/12.3 (Android)")
                 .build()
             val artistId = fastProxyClient.newCall(searchReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use 0L
@@ -954,7 +954,7 @@ class StreamRepository(private val context: Context) {
 
             val relReq = Request.Builder()
                 .url("https://api.deezer.com/artist/$artistId/related?limit=${maxRelated.coerceIn(2, 10)}")
-                .header("User-Agent", "Sonify/12.3 (Android)")
+                .header("User-Agent", "OmniBeat/12.3 (Android)")
                 .build()
             fastProxyClient.newCall(relReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -976,7 +976,7 @@ class StreamRepository(private val context: Context) {
         return runCatching {
             val req = Request.Builder()
                 .url("https://api.deezer.com/artist/$artistId/top?limit=${limit.coerceIn(1, 6)}")
-                .header("User-Agent", "Sonify/12.3 (Android)")
+                .header("User-Agent", "OmniBeat/12.3 (Android)")
                 .build()
             fastProxyClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -2991,7 +2991,7 @@ class StreamRepository(private val context: Context) {
             rawArtist.equals("Various Artists", true) ||
             rawArtist.equals("אמנים שונים", true) ||
             rawArtist.equals("YouTube Music", true) ||
-            rawArtist.equals("Sonify", true) ||
+            rawArtist.equals("OmniBeat", true) ||
             rawArtist.equals("פלייליסט", true) ||
             rawArtist.contains("•") ||
             rawArtist.contains("צפיות")
@@ -4375,7 +4375,7 @@ class StreamRepository(private val context: Context) {
                             creator = when {
                                 isBook -> "Audiobooks"
                                 isPod -> "Podcasts"
-                                else -> "Sonify"
+                                else -> "OmniBeat"
                             },
                             description = query,
                             coverUrl = found.first().artworkUrl,
@@ -4436,7 +4436,7 @@ class StreamRepository(private val context: Context) {
 
         if (homeFilter == HomeFilter.AUDIOBOOKS) {
             val bookThemes = listOf(
-                Triple(if (isEn) "More Audiobooks" else "עוד ספרי אודיו בעברית", "Sonify", listOf(
+                Triple(if (isEn) "More Audiobooks" else "עוד ספרי אודיו בעברית", "OmniBeat", listOf(
                     Triple(if (isEn) "Habits & Growth" else "התפתחות אישית", if (isEn) "atomic habits productivity audiobook" else "ספר שמע מלא בעברית התפתחות אישית", "BOOK"),
                     Triple(if (isEn) "Classic Novels" else "רומנים וסיפורת", if (isEn) "classic novel full audiobook" else "ספר מוקלט מלא בעברית סיפורת רומן", "BOOK"),
                     Triple(if (isEn) "Sci-Fi Worlds" else "מדע בדיוני ופנטזיה", if (isEn) "sci fi space full audiobook" else "ספר שמע בעברית פנטזיה מדע בדיוני", "BOOK")
@@ -5525,7 +5525,7 @@ class StreamRepository(private val context: Context) {
         val salt = "sonify26"
         val digest = MessageDigest.getInstance("MD5").digest((pass + salt).toByteArray()).joinToString("") { "%02x".format(it) }
         val encUser = URLEncoder.encode(user, "UTF-8")
-        return "u=$encUser&t=$digest&s=$salt&v=1.16.1&c=Sonify&f=json"
+        return "u=$encUser&t=$digest&s=$salt&v=1.16.1&c=OmniBeat&f=json"
     }
 
     fun searchLocalAudio(query: String): List<Track> {

@@ -113,7 +113,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
                     .padding(18.dp)
             ) {
                 Column {
-                    Text("SONIFY WRAPPED", color = onAccent, fontWeight = FontWeight.Black, fontSize = 11.sp, letterSpacing = 1.sp)
+                    Text("OMNIBEAT WRAPPED", color = onAccent, fontWeight = FontWeight.Black, fontSize = 11.sp, letterSpacing = 1.sp)
                     Spacer(Modifier.height(6.dp))
                     Text("$totalMin ${str.t("דקות האזנה", "minutes listened")}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 26.sp)
                     Spacer(Modifier.height(4.dp))
@@ -168,7 +168,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
             Button(
                 onClick = {
                     val topArtTxt = topArtists.take(3).joinToString(", ") { it.key }
-                    val summary = "Sonify Wrapped: $totalMin ${str.t("דקות האזנה", "min listened")}! ${if (topArtTxt.isNotBlank()) "Top: $topArtTxt" else ""}"
+                    val summary = "OmniBeat Wrapped: $totalMin ${str.t("דקות האזנה", "min listened")}! ${if (topArtTxt.isNotBlank()) "Top: $topArtTxt" else ""}"
                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"; putExtra(Intent.EXTRA_TEXT, summary)
                     }, "Wrapped"))
@@ -732,7 +732,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 onClick = {
                                     val opts = ScanOptions().apply {
                                         setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                        setPrompt(str.t("סרוק קוד QR של חדר צ'אט ב-Sonify", "Scan Sonify Chat Room QR"))
+                                        setPrompt(str.t("סרוק קוד QR של חדר צ'אט ב-OmniBeat", "Scan OmniBeat Chat Room QR"))
                                         setBeepEnabled(false)
                                         setOrientationLocked(false)
                                     }
@@ -755,9 +755,9 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(8.dp))
                 val inviteLink = SonifyShareLinks.chatRoomUrl(activeRoomCode, vm.effectiveJamName())
                 val shareInviteBody = if (isEn) {
-                    "Join my encrypted Sonify Music Chat!\nRoom Code: $activeRoomCode\n$inviteLink"
+                    "Join my encrypted OmniBeat Music Chat!\nRoom Code: $activeRoomCode\n$inviteLink"
                 } else {
-                    "הצטרף לצ'אט המוזיקה החי שלי ב-Sonify!\nקוד חדר: $activeRoomCode\n(פתח צ'אט -> + -> הדבק קוד $activeRoomCode)\n$inviteLink"
+                    "הצטרף לצ'אט המוזיקה החי שלי ב-OmniBeat!\nקוד חדר: $activeRoomCode\n(פתח צ'אט -> + -> הדבק קוד $activeRoomCode)\n$inviteLink"
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -837,7 +837,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                     onClick = {
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "הצטרף לצ'אט שלי ב-Sonify!\nקוד חדר: $activeRoomCode\n$inviteLink")
+                                            putExtra(Intent.EXTRA_TEXT, "הצטרף לצ'אט שלי ב-OmniBeat!\nקוד חדר: $activeRoomCode\n$inviteLink")
                                         }, "Invite"))
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
@@ -1004,7 +1004,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 onClick = {
                                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, "בוא ניצור Blend ב-Sonify!\n$resolvedBlendCode")
+                                                        putExtra(Intent.EXTRA_TEXT, "בוא ניצור Blend ב-OmniBeat!\n$resolvedBlendCode")
                                                     }, "Share Blend"))
                                                 },
                                                 modifier = Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.3f))
@@ -1031,8 +1031,8 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 text = when {
                                                     embeddedLink.contains("jam", true) -> str.t("הצטרף ל-Jam באפליקציה", "Join Jam in App")
                                                     embeddedLink.contains("chat", true) -> str.t("הצטרף לחדר צ'אט", "Join Chat Room")
-                                                    embeddedLink.contains("plshare", true) || embeddedLink.contains("plbundle", true) || embeddedLink.contains("playlist", true) -> str.t("פתח פלייליסט ב-Sonify", "Open Playlist in Sonify")
-                                                    else -> str.t("פתח ב-Sonify", "Open in Sonify")
+                                                    embeddedLink.contains("plshare", true) || embeddedLink.contains("plbundle", true) || embeddedLink.contains("playlist", true) -> str.t("פתח פלייליסט ב-OmniBeat", "Open Playlist in OmniBeat")
+                                                    else -> str.t("פתח ב-OmniBeat", "Open in OmniBeat")
                                                 },
                                                 color = SpotifyWhite,
                                                 fontSize = 12.sp,
@@ -1129,7 +1129,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 onClick = {
                                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, "הצטרף לחדר ה-Jam החי שלי ב-Sonify! קוד: ${m.sharedJamCode}\n$jamInviteLink")
+                                                        putExtra(Intent.EXTRA_TEXT, "הצטרף לחדר ה-Jam החי שלי ב-OmniBeat! קוד: ${m.sharedJamCode}\n$jamInviteLink")
                                                     }, "Share Jam"))
                                                 },
                                                 modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.3f))
@@ -1862,7 +1862,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
             setPrompt(
                 scanMultiProgress?.let { (done, total) ->
                     str.t("נסרק $done/$total — כוון לברקוד הבא", "Scanned $done/$total — point at next QR")
-                } ?: str.t("כוון את המצלמה לקוד QR של Sonify", "Point camera at a Sonify QR code")
+                } ?: str.t("כוון את המצלמה לקוד QR של OmniBeat", "Point camera at a OmniBeat QR code")
             )
             setBeepEnabled(false)
             setOrientationLocked(false)

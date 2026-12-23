@@ -57,7 +57,7 @@ internal object PlaylistAdSkipShield {
             val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22sponsor%22%2C%22selfpromo%22%5D"
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Sonify/12.4 (Android)")
+                .header("User-Agent", "OmniBeat/12.4 (Android)")
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()

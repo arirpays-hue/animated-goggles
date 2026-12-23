@@ -137,7 +137,7 @@ object LyricsQuoteCardExporter {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, "sonify_lyrics_${System.currentTimeMillis()}.png")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sonify")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/OmniBeat")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -239,7 +239,7 @@ object LyricsQuoteCardExporter {
             textSize = 36f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        canvas.drawText("Sonify", 158f, h - 122f, brandPaint)
+        canvas.drawText("OmniBeat", 158f, h - 122f, brandPaint)
 
         return bmp
     }
@@ -274,7 +274,7 @@ fun LyricsQuoteCardShareSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-            Text(str.t("שתף כרטיס מילים (ספוטיפיי)", "Share Lyrics Card"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.t("שתף כרטיס מילים (OmniBeat)", "Share Lyrics Card"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             Text(str.t("בחר עד 4 שורות לשיתוף כתמונה מעוצבת", "Pick up to 4 lines to share as an HD card"), color = SpotifySubtle, fontSize = 12.sp)
             Spacer(Modifier.height(12.dp))
 
@@ -316,7 +316,7 @@ fun LyricsQuoteCardShareSheet(
                         lineHeight = 22.sp
                     )
                     Spacer(Modifier.height(10.dp))
-                    Text("● Sonify", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("● OmniBeat", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 

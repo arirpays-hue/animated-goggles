@@ -1215,7 +1215,7 @@ fun SmartExtrasAndFoldersSettingsCard(state: UiState, vm: AppViewModel) {
 
             SmartExtraSwitchRow(
                 title = str.t("זיהוי אוטומטי של קישורי מוזיקה בלוח ההעתקה", "Smart Clipboard Music Link Detector"),
-                subtitle = str.t("מציע לפתוח בלחיצה אחת קישור YouTube / Sonify שהעתקת", "Offers 1-tap launch when a YouTube / Sonify link is copied"),
+                subtitle = str.t("מציע לפתוח בלחיצה אחת קישור YouTube / OmniBeat שהעתקת", "Offers 1-tap launch when a YouTube / OmniBeat link is copied"),
                 checked = prefs.clipboardLinkDetectorEnabled
             ) { v -> SonifySmartExtrasStore.update(context) { it.copy(clipboardLinkDetectorEnabled = v) } }
 

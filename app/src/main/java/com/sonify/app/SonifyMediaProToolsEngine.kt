@@ -1710,7 +1710,7 @@ object SonifyProToolsEngine {
         p.setShadowLayer(4f, 2f, 2f, AndroidColor.BLACK)
         c.drawText(recLabel.take(14), pad + fontSize * 1.3f, pad + fontSize * 1.42f, p)
         // Timestamp bottom-right
-        val stamp = dateStamp.ifBlank { "HD • 60FPS • SONIFY" }
+        val stamp = dateStamp.ifBlank { "HD • 60FPS • OMNIBEAT" }
         p.textAlign = Paint.Align.RIGHT
         p.textSize = fontSize * 0.78f
         c.drawText(stamp.take(28), w - pad - 12f, h - pad - 14f, p)

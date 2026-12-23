@@ -558,7 +558,7 @@ data class SharedPlaylistTrackStub(
     fun toTrack(): Track = Track(
         id = id,
         title = title.ifBlank { "Track $id" },
-        artist = artist.ifBlank { "Sonify" },
+        artist = artist.ifBlank { "OmniBeat" },
         artworkUrl = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
         durationMs = durationMs.coerceAtLeast(0L),
         source = StreamSource.YOUTUBE

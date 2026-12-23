@@ -3539,7 +3539,7 @@ private fun ProDjTrackCrateSheet(
             OutlinedTextField(value = query, onValueChange = { query = it }, placeholder = { Text(if (isEn) "Search songs or artists..." else "חפש שיר או אמן...", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = filterMode == "ALL", onClick = { filterMode = "ALL" }, label = { Text(if (isEn) "All" else "הכל") })
-                FilterChip(selected = filterMode == "OFFLINE", onClick = { filterMode = "OFFLINE" }, label = { Text(if (isEn) "Sonify Offline" else "הורדות Sonify") })
+                FilterChip(selected = filterMode == "OFFLINE", onClick = { filterMode = "OFFLINE" }, label = { Text(if (isEn) "OmniBeat Offline" else "הורדות OmniBeat") })
                 FilterChip(selected = filterMode == "LOCAL", onClick = { filterMode = "LOCAL" }, label = { Text(if (isEn) "Device Audio" else "קבצים במכשיר") })
             }
             if (isLoading) {

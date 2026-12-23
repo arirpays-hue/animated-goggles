@@ -194,7 +194,7 @@ object ListeningSummaryCardEngine {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             letterSpacing = 0.08f
         }
-        c.drawText("SONIFY", 162f, 130f, brandPaint)
+        c.drawText("OMNIBEAT", 162f, 130f, brandPaint)
 
         // Main title & user name
         val titleStr = if (isEn) "LISTENING SUMMARY" else "סיכום האזנה אישי"
@@ -398,7 +398,7 @@ object ListeningSummaryCardEngine {
                     put(MediaStore.Images.Media.DISPLAY_NAME, "Sonify_Listening_Card_${System.currentTimeMillis()}.png")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Sonify")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/OmniBeat")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                 }
@@ -573,7 +573,7 @@ fun ListeningSummaryCardSheet(
                         scope.launch {
                             val (_, uri) = ListeningSummaryCardEngine.saveCardToCacheAndGallery(context, bmp, saveToGallery = true)
                             vm.notifyStatus(
-                                if (uri != null) str.t("הכרטיס נשמר לתמונות (Sonify)", "Saved to Pictures/Sonify")
+                                if (uri != null) str.t("הכרטיס נשמר לתמונות (OmniBeat)", "Saved to Pictures/OmniBeat")
                                 else str.t("נשמר במטמון האפליקציה", "Saved to app cache")
                             )
                         }

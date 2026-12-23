@@ -2974,8 +2974,8 @@ fun ListeningStreakAndReceiptSheet(
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "image/png"
                                         putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_TEXT, "Sonify Listening Receipt • $totalMin min • ${streakInfo.streakDays}d streak")
-                                        clipData = ClipData.newRawUri("Sonify Receipt", uri)
+                                        putExtra(Intent.EXTRA_TEXT, "OmniBeat Listening Receipt • $totalMin min • ${streakInfo.streakDays}d streak")
+                                        clipData = ClipData.newRawUri("OmniBeat Receipt", uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, str.t("שתף קבלת האזנות", "Share Receipt")))
@@ -3019,7 +3019,7 @@ fun ListeningStreakAndReceiptSheet(
                             val uri = if (bmp != null) saveReceiptToShareableUri(context, bmp) else null
                             isSavingGallery = false
                             vm.notifyStatus(
-                                if (uri != null) str.t("תמונת הקבלה נשמרה בגלריה (Pictures/Sonify)!", "Receipt saved to Gallery (Pictures/Sonify)!")
+                                if (uri != null) str.t("תמונת הקבלה נשמרה בגלריה (Pictures/OmniBeat)!", "Receipt saved to Gallery (Pictures/OmniBeat)!")
                                 else str.t("לא ניתן לשמור תמונה כרגע", "Could not save receipt image")
                             )
                         }
@@ -3047,7 +3047,7 @@ private fun shareReceiptTextFallback(
     str: AppStrings
 ) {
     val lines = buildString {
-        appendLine("🧾 SONIFY RECEIPT")
+        appendLine("🧾 OMNIBEAT RECEIPT")
         appendLine("──────────────────")
         tracks.take(8).forEachIndexed { idx, t ->
             appendLine("${idx + 1}. ${t.title} - ${t.artist} (${(counts[t.id] ?: 1).coerceAtLeast(1)}x)")
@@ -3078,7 +3078,7 @@ private suspend fun saveReceiptToShareableUri(context: Context, bitmap: Bitmap):
             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sonify")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/OmniBeat")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -3168,7 +3168,7 @@ private suspend fun renderReceiptBitmap(
 
         // Top green ribbon accent
         c.drawRect(0f, 0f, w.toFloat(), 14f, accentPaint)
-        c.drawText("SONIFY RECEIPT", w / 2f, 96f, titlePaint)
+        c.drawText("OMNIBEAT RECEIPT", w / 2f, 96f, titlePaint)
         val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date()).uppercase()
         c.drawText("ORDER #2026  •  $dateStr", w / 2f, 138f, subPaint)
         c.drawLine(54f, 172f, w - 54f, 172f, dashPaint)
@@ -3209,7 +3209,7 @@ private suspend fun renderReceiptBitmap(
             if (rng.nextInt(10) > 2) c.drawRect(bx, barTop, bx + bw, barBot, barPaint)
             bx += bw + 4f
         }
-        c.drawText("THANK YOU FOR LISTENING ON SONIFY!", w / 2f, h - 42f, subPaint)
+        c.drawText("THANK YOU FOR LISTENING ON OMNIBEAT!", w / 2f, h - 42f, subPaint)
 
         bmp
     }.getOrNull()

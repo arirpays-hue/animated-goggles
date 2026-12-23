@@ -465,7 +465,7 @@ fun CreateCustomCategorySheet(
             Text(
                 text = str.t(
                     "תאר ל-AI בדיוק מה הקטגוריה צריכה לכלול — האפליקציה תבנה עבורה מסך ייעודי עם סינונים, מדפי פלייליסטים ושירים מדויקים.",
-                    "Explain to the AI exactly what this category should include — Sonify will build a dedicated hub with filters, shelves & tracks."
+                    "Explain to the AI exactly what this category should include — OmniBeat will build a dedicated hub with filters, shelves & tracks."
                 ),
                 color = SpotifySubtle,
                 fontSize = 12.sp
@@ -792,7 +792,7 @@ fun CustomAiCategoryHubScreen(
                                 onClick = {
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${spec.displayTitle(isEn)} • Sonify AI Category\n${spec.aiDescription}")
+                                        putExtra(Intent.EXTRA_TEXT, "${spec.displayTitle(isEn)} • OmniBeat AI Category\n${spec.aiDescription}")
                                     }, str.t("שתף", "Share")))
                                 },
                                 modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.38f))

@@ -255,7 +255,7 @@ object SonifyNotificationsEngine {
                     "עדכוני אפליקציה • App Updates",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "התראות כשיוצאת גרסה חדשה של Sonify וכשההורדה מסתיימת"
+                    description = "התראות כשיוצאת גרסה חדשה של OmniBeat וכשההורדה מסתיימת"
                     enableVibration(true)
                 },
                 NotificationChannel(
@@ -564,7 +564,7 @@ object SonifyNotificationsEngine {
             if (isEn) "Permissions work! Enable any alert switch above to start receiving notifications."
             else "ההרשאה עובדת מצוין! הפעל למעלה את סוגי ההתראות שתרצה לקבל."
         }
-        val title = if (isEn) "Sonify Notifications Active" else "התראות Sonify פעילות ומוכנות"
+        val title = if (isEn) "OmniBeat Notifications Active" else "התראות OmniBeat פעילות ומוכנות"
 
         val posted = postNotificationInternal(
             appCtx = appCtx,
@@ -622,7 +622,7 @@ object SonifyNotificationsEngine {
         runCatching {
             val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val clamped = progressPct.coerceIn(0, 100)
-            val title = if (isEn) "Downloading Sonify $tagName" else "מוריד עדכון Sonify $tagName"
+            val title = if (isEn) "Downloading OmniBeat $tagName" else "מוריד עדכון OmniBeat $tagName"
             val text = if (isEn) "$clamped% • Downloading in background..." else "$clamped% • ממשיך לרדת ברקע..."
             val notif = NotificationCompat.Builder(appCtx, CH_UPDATE_DOWNLOAD)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -655,7 +655,7 @@ object SonifyNotificationsEngine {
         cancelUpdateDownloadProgress(appCtx)
         ensureChannels(appCtx)
         if (!canPostNotifications(appCtx) || !isChannelEnabled(appCtx, CH_UPDATES)) return false
-        val title = if (isEn) "Sonify $tagName Ready to Install" else "עדכון Sonify $tagName הורד ומוכן להתקנה"
+        val title = if (isEn) "OmniBeat $tagName Ready to Install" else "עדכון OmniBeat $tagName הורד ומוכן להתקנה"
         val body = if (isEn) "Tap here to install the new version now" else "ההורדה הושלמה בהצלחה • לחץ כאן להתקנת הגרסה החדשה"
         return postNotificationInternal(
             appCtx = appCtx,
@@ -678,7 +678,7 @@ object SonifyNotificationsEngine {
         ensureChannels(appCtx)
         if (!canPostNotifications(appCtx) || !isChannelEnabled(appCtx, CH_UPDATES)) return
         val title = if (isEn) "Update $tagName Download Failed" else "הורדת העדכון $tagName נכשלה"
-        val body = if (isEn) "Tap to open Sonify and retry" else "לחץ לפתיחת Sonify ונסה שוב"
+        val body = if (isEn) "Tap to open OmniBeat and retry" else "לחץ לפתיחת OmniBeat ונסה שוב"
         postNotificationInternal(
             appCtx = appCtx,
             channelId = CH_UPDATES,
@@ -763,7 +763,7 @@ object SonifyNotificationsEngine {
             val body = if (isEn) {
                 "${candidate.displayTitle} ($ageBadge) — tap to listen"
             } else {
-                "${candidate.displayTitle} ($ageBadge) — לחץ להאזנה ב-Sonify"
+                "${candidate.displayTitle} ($ageBadge) — לחץ להאזנה ב-OmniBeat"
             }
             // Deterministic notification ID derived from canonical (artist::title) so Android NEVER stacks duplicates!
             val nid = NOTIF_ID_RELEASE_BASE + (abs(candidate.canonicalSig.hashCode()) % 90)

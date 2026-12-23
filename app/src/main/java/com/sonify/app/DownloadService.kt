@@ -100,7 +100,7 @@ object OfflineDownloadCoordinator {
     private fun notifyOrStopIfIdle() {
         val st = _state.value
         if (st.downloadingIds.isEmpty() && st.activeBulkPlaylistId == null) {
-            serviceCallbacks?.invoke("Sonify", "", 0, 0, true)
+            serviceCallbacks?.invoke("OmniBeat", "", 0, 0, true)
             appCtxRef?.let { ctx ->
                 runCatching {
                     ctx.stopService(Intent(ctx, DownloadService::class.java))
@@ -356,7 +356,7 @@ object OfflineDownloadCoordinator {
                 lastMessage = if (isEn) "Downloads cancelled" else "ההורדות בוטלו"
             )
         }
-        serviceCallbacks?.invoke("Sonify", "", 0, 0, true)
+        serviceCallbacks?.invoke("OmniBeat", "", 0, 0, true)
         runCatching {
             context.applicationContext.stopService(Intent(context.applicationContext, DownloadService::class.java))
         }
@@ -409,7 +409,7 @@ class DownloadService : Service() {
 
     private fun promoteForegroundSafely() {
         if (hasEnteredForeground) return
-        val notif = buildNotification("Sonify", "מוריד אודיו לאופליין...", 0, 100)
+        val notif = buildNotification("OmniBeat", "מוריד אודיו לאופליין...", 0, 100)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -468,7 +468,7 @@ class DownloadService : Service() {
     private fun createChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val ch = NotificationChannel(CHANNEL_ID, "Sonify Offline Downloads", NotificationManager.IMPORTANCE_LOW).apply {
+            val ch = NotificationChannel(CHANNEL_ID, "OmniBeat Offline Downloads", NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
                 setSound(null, null)
             }

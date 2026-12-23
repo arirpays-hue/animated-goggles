@@ -265,7 +265,7 @@ fun AllPodcastCategoriesScreen(
             IconButton(onClick = {
                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                    putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
                 }, str.t("שתף", "Share")))
             }) {
                 Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite, modifier = Modifier.size(20.dp))

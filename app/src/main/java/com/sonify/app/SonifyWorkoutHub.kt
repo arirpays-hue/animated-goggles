@@ -774,7 +774,7 @@ object SonifyWorkoutHub {
                                 registerWorkoutTrack(
                                     track = trk,
                                     bpm = def.targetBpm,
-                                    sourceBadge = "Sonify Gym",
+                                    sourceBadge = "OmniBeat Gym",
                                     energyZoneHe = def.zoneHe,
                                     energyZoneEn = def.zoneEn
                                 )

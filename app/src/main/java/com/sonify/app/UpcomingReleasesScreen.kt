@@ -451,7 +451,7 @@ fun UpcomingReleasesHubView(
                                     runCatching {
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
+                                            putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
                                         }, str.t("שתף", "Share")))
                                     }
                                 }
@@ -468,7 +468,7 @@ fun UpcomingReleasesHubView(
                                 runCatching {
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
+                                        putExtra(Intent.EXTRA_TEXT, "OmniBeat • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
                                     }, str.t("שתף", "Share")))
                                 }
                             }) {

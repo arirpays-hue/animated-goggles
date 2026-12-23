@@ -166,8 +166,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 extraPage = LocalExtraSettingsPage.SPOTIFY_PREMIUM
             ),
             SettingsSearchEntry(
-                titleHe = "Sonify Plus: Sound Capsule, פודקאסטים, מסנני אווירה ו-Wind-Down",
-                titleEn = "Sonify Plus: Sound Capsule, Podcast Pro, Liked Moods & Wind-Down",
+                titleHe = "OmniBeat Plus: Sound Capsule, פודקאסטים, מסנני אווירה ו-Wind-Down",
+                titleEn = "OmniBeat Plus: Sound Capsule, Podcast Pro, Liked Moods & Wind-Down",
                 keywords = "sonify plus pro פרימיום sound capsule קפסולת צלילים time capsule קפסולת זמן forgotten gems שירים שנשכחו podcast pro פודקאסט מהירות דילוג wind down לילה duplicate כפילויות mood filter אווירה שירים שאהבתי recommended מומלצים audiobook 15h ספרי אודיו credits קרדיטים",
                 section = SettingsSection.ROOT,
                 icon = Icons.Rounded.WorkspacePremium,
@@ -313,7 +313,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("AI חכם לטעם אישי (סינון דילוגים ומשקל האזנה חד-פעמית)", "Smart Personal Taste AI (Skip-Aware & 1-Time Weight)", "טעם אישי ai דילוג דילוגים האזנה חד פעמית פעם אחת מעביר שיר לרגע taste skip learning", SettingsSection.PRIVACY_TASTE, Icons.Rounded.AutoAwesome, "pr_taste_ai"),
             SettingsSearchEntry("פרטיות, תוכן בוטה (Explicit), Snooze, היסטוריה ושירים מוסתרים", "Privacy, Explicit Filter, Snooze, History & Hidden Songs", "פרטיות סשן פרטי explicit תוכן בוטה מוסתרים מושהים snooze היסטוריה אמנים אחרונים", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock, "pr_privacy"),
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט ושרת Relay", "Live Jam, Display Name, Chat & Relay Server", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups, "jam_profile"),
-            SettingsSearchEntry("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify", "שיתוף קישורים פתיחה אוטומטית deep links ברירת מחדל", SettingsSection.JAM_SOCIAL, Icons.Rounded.Link, "jam_links")
+            SettingsSearchEntry("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in OmniBeat", "שיתוף קישורים פתיחה אוטומטית deep links ברירת מחדל", SettingsSection.JAM_SOCIAL, Icons.Rounded.Link, "jam_links")
         )
     }
 
@@ -502,7 +502,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 text = when {
                     extraPage == LocalExtraSettingsPage.LIQUID_GLASS_MODE -> str.t("מצב עיצוב • זכוכית נוזלית", "Design Mode • Liquid Glass")
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
-                    extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("Sonify Plus", "Sonify Plus")
+                    extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("OmniBeat Plus", "OmniBeat Plus")
                     extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
                     extraPage == LocalExtraSettingsPage.ABOUT -> str.t("אודות ועדכונים", "About & Updates")
                     else -> when (state.settingsSection) {
@@ -1244,7 +1244,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.FEATURES) }
                         SettingsNavTile(
                             Icons.Rounded.WorkspacePremium,
-                            str.t("Sonify Plus", "Sonify Plus"),
+                            str.t("OmniBeat Plus", "OmniBeat Plus"),
                             str.t("Sound Capsule, קפסולת זמן, Podcast Pro, מסנני אווירה ו-Wind-Down", "Sound Capsule, Time Capsule, Podcast Pro, Mood Filters & Wind-Down"),
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.SPOTIFY_PREMIUM) }
@@ -1280,7 +1280,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס את כל ההגדרות לברירת מחדל", "Reset All Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v$installedVer • a.r. graphics", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("OmniBeat v$installedVer • a.r. graphics", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
@@ -2348,7 +2348,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Slider(value = s.jamSyncToleranceSec.toFloat(), onValueChange = { vm.updateSettings(s.copy(jamSyncToleranceSec = it.toInt())) }, valueRange = 1f..8f, colors = SliderDefaults.colors(thumbColor = lgAccent(), activeTrackColor = lgAccent()))
                     }
 
-                    SettingsSectionCard(str.t("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify"), anchorFullKey = "JAM_SOCIAL:jam_links", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
+                    SettingsSectionCard(str.t("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in OmniBeat"), anchorFullKey = "JAM_SOCIAL:jam_links", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Text(
                             str.t(
                                 "קישורי שיתוף חדשים משתמשים בפורמט sonify:// שנפתח מיד באפליקציה. ניתן גם לאשר פתיחה אוטומטית של קישורי YouTube Music בהגדרות המכשיר:",
@@ -3225,13 +3225,13 @@ private fun openDeveloperSupportEmail(
     onFeedback: (String) -> Unit
 ) {
     val devEmail = "graphicsar21@gmail.com"
-    val subject = if (isEn) "Sonify Support / Bug Report" else "פנייה למפתח Sonify / דיווח על בעיה"
+    val subject = if (isEn) "OmniBeat Support / Bug Report" else "פנייה למפתח OmniBeat / דיווח על בעיה"
     val deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
     val installedVer = AppAutoUpdaterEngine.installedVersionName(context)
     val body = if (isEn) {
-        "Hi developer,\n\nDescribe the issue here:\n\n---\nApp: Sonify v$installedVer\nDevice: $deviceInfo\n"
+        "Hi developer,\n\nDescribe the issue here:\n\n---\nApp: OmniBeat v$installedVer\nDevice: $deviceInfo\n"
     } else {
-        "היי,\n\nתיאור הבעיה:\n\n---\nאפליקציה: Sonify v$installedVer\nמכשיר: $deviceInfo\n"
+        "היי,\n\nתיאור הבעיה:\n\n---\nאפליקציה: OmniBeat v$installedVer\nמכשיר: $deviceInfo\n"
     }
 
     val mailtoUri = Uri.parse(

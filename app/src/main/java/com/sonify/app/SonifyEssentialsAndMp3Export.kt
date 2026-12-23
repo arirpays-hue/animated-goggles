@@ -328,7 +328,7 @@ data class CachedTrackMeta(
     val id: String,
     val title: String,
     val artist: String = "",
-    val album: String = "Sonify",
+    val album: String = "OmniBeat",
     val artworkUrl: String = ""
 )
 
@@ -343,7 +343,7 @@ object SonifyTrackMetadataVault {
                 id = track.id,
                 title = track.title.trim(),
                 artist = track.artist.trim(),
-                album = "Sonify",
+                album = "OmniBeat",
                 artworkUrl = track.artworkUrl.trim()
             )
         )
@@ -355,7 +355,7 @@ object SonifyTrackMetadataVault {
         val obj = JSONObject().apply {
             put("title", meta.title)
             put("artist", meta.artist)
-            put("album", meta.album.ifBlank { "Sonify" })
+            put("album", meta.album.ifBlank { "OmniBeat" })
             put("artworkUrl", meta.artworkUrl)
         }
         sp.edit().putString(meta.id, obj.toString()).apply()
@@ -373,7 +373,7 @@ object SonifyTrackMetadataVault {
                 id = trackId,
                 title = title,
                 artist = obj.optString("artist", "").trim(),
-                album = obj.optString("album", "Sonify").trim().ifBlank { "Sonify" },
+                album = obj.optString("album", "OmniBeat").trim().ifBlank { "OmniBeat" },
                 artworkUrl = obj.optString("artworkUrl", "").trim()
             )
         }.getOrNull()
@@ -390,7 +390,7 @@ data class DiscoveredOfflineFile(
     val file: File,
     val displayTitle: String,
     val artist: String = "",
-    val album: String = "Sonify",
+    val album: String = "OmniBeat",
     val artworkUrl: String = "",
     val matchedTrackId: String? = null,
     val isAlreadyMp3: Boolean = false
@@ -919,7 +919,7 @@ object SonifyMp3FolderExporter {
             file = file,
             displayTitle = cleanT,
             artist = cleanA,
-            album = "Sonify",
+            album = "OmniBeat",
             artworkUrl = track.artworkUrl,
             matchedTrackId = track.id,
             isAlreadyMp3 = isLikelyMp3(file)
@@ -940,7 +940,7 @@ object SonifyMp3FolderExporter {
                 id = t.id,
                 title = t.title.trim(),
                 artist = t.artist.trim(),
-                album = "Sonify",
+                album = "OmniBeat",
                 artworkUrl = t.artworkUrl.trim()
             )
             map[t.id] = meta
@@ -1112,7 +1112,7 @@ object SonifyMp3FolderExporter {
                     id = trackId ?: file.nameWithoutExtension,
                     title = title,
                     artist = artist,
-                    album = album.ifBlank { "Sonify" }
+                    album = album.ifBlank { "OmniBeat" }
                 )
             } else null
         } catch (_: Throwable) {
@@ -1150,7 +1150,7 @@ object SonifyMp3FolderExporter {
                     id = videoId,
                     title = parsedTitle,
                     artist = parsedArtist,
-                    album = "Sonify",
+                    album = "OmniBeat",
                     artworkUrl = thumb
                 )
                 SonifyTrackMetadataVault.rememberMeta(context, meta)
@@ -1323,7 +1323,7 @@ object SonifyMp3FolderExporter {
             val rawT = resolvedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
             val rawA = resolvedMeta?.artist.orEmpty()
             val (title, artist) = cleanPairTitleAndArtist(rawT, rawA)
-            val album = resolvedMeta?.album?.ifBlank { "Sonify" } ?: "Sonify"
+            val album = resolvedMeta?.album?.ifBlank { "OmniBeat" } ?: "OmniBeat"
             val artworkUrl = resolvedMeta?.artworkUrl.orEmpty()
 
             result.add(
@@ -1391,7 +1391,7 @@ object SonifyMp3FolderExporter {
             file = file,
             displayTitle = cleanT,
             artist = cleanA,
-            album = "Sonify",
+            album = "OmniBeat",
             artworkUrl = track.artworkUrl,
             matchedTrackId = track.id,
             isAlreadyMp3 = isLikelyMp3(file)

@@ -381,7 +381,7 @@ object CompanionAppsBridge {
                 val i = Intent(act).apply {
                     putExtra("id", track.id)
                     putExtra("artist", track.artist)
-                    putExtra("album", track.album.ifBlank { "Sonify" })
+                    putExtra("album", track.album.ifBlank { "OmniBeat" })
                     putExtra("track", track.title)
                     putExtra("playing", isPlaying)
                     putExtra("duration", durationMs.coerceAtLeast(track.durationMs))

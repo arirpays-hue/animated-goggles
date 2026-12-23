@@ -654,7 +654,7 @@ object DeviceAcousticScannerEngine {
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Sonify-AudioScanner/1.0")
+                .header("User-Agent", "OmniBeat-AudioScanner/1.0")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null

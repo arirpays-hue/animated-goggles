@@ -834,7 +834,7 @@ fun ExactDurationTripPlannerSheet(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    str.t("בחר כמה דקות נמשכת הנסיעה או האימון — והאפליקציה תרכיב תור שירים באורך המדויק ביותר!", "Pick your exact trip or workout minutes — Sonify packs songs to match your time budget to the second!"),
+                    str.t("בחר כמה דקות נמשכת הנסיעה או האימון — והאפליקציה תרכיב תור שירים באורך המדויק ביותר!", "Pick your exact trip or workout minutes — OmniBeat packs songs to match your time budget to the second!"),
                     color = SpotifySubtle,
                     fontSize = 12.sp
                 )

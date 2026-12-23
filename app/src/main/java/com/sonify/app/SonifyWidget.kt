@@ -28,7 +28,7 @@ object WidgetActionBridge {
 
     private val artCache = LruCache<String, Bitmap>(12)
     @Volatile private var prefsLoaded: Boolean = false
-    @Volatile private var lastTitle: String = "Sonify"
+    @Volatile private var lastTitle: String = "OmniBeat"
     @Volatile private var lastArtist: String = "לחץ להפעלה"
     @Volatile private var lastArtworkUrl: String = ""
     @Volatile private var lastPlaying: Boolean = false
@@ -51,7 +51,7 @@ object WidgetActionBridge {
             if (prefsLoaded) return
             runCatching {
                 val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                lastTitle = p.getString("title", "Sonify")?.ifBlank { "Sonify" } ?: "Sonify"
+                lastTitle = p.getString("title", "OmniBeat")?.ifBlank { "OmniBeat" } ?: "OmniBeat"
                 lastArtist = p.getString("artist", "לחץ להפעלה")?.ifBlank { "לחץ להפעלה" } ?: "לחץ להפעלה"
                 lastAccentColor = p.getInt("accent", Color.parseColor("#6E655B"))
                 val rawTiles = p.getString("quick_tiles_json", "[]").orEmpty()
@@ -154,8 +154,8 @@ object WidgetActionBridge {
         isLiked: Boolean,
         @Suppress("UNUSED_PARAMETER") permille: Int
     ) {
-        val nextTitle = title.ifBlank { "Sonify" }
-        val nextArtist = artist.ifBlank { "Sonify" }
+        val nextTitle = title.ifBlank { "OmniBeat" }
+        val nextArtist = artist.ifBlank { "OmniBeat" }
         val hasArt = artworkUrl.isNotBlank() && (artCache.get(artworkUrl)?.isRecycled == false)
         val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$lastAccentColor|$hasArt"
         if (sig == lastRenderedSignature) return

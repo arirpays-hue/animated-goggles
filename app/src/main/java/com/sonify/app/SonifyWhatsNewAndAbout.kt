@@ -81,7 +81,7 @@ object SonifyWhatsNewManager {
     private const val KEY_LATEST_REMOTE_TAG = "latest_remote_release_tag"
 
     const val RELEASE_TITLE_HE = "מה חדש באפליקציה"
-    const val RELEASE_TITLE_EN = "What's New in Sonify"
+    const val RELEASE_TITLE_EN = "What's New in OmniBeat"
 
     private val CI_GIBBERISH_TOKENS = listOf(
         "direct apk",
@@ -590,7 +590,7 @@ fun SonifyAboutSectionContent(
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Sonify", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = 20.sp)
+                Text("OmniBeat", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = 20.sp)
                 Text(
                     text = if (installedCode > 0L) {
                         str.t("גרסה מותקנת: v$installedVer (בנייה $installedCode)", "Installed Version: v$installedVer (Build $installedCode)")
@@ -798,7 +798,7 @@ fun SonifyAboutSectionContent(
             ArGraphicsBrandLogo(height = 76.dp)
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Sonify v$installedVer • © a.r. graphics",
+                text = "OmniBeat v$installedVer • © a.r. graphics",
                 color = SpotifyMuted,
                 fontSize = 11.sp,
                 textAlign = TextAlign.Center

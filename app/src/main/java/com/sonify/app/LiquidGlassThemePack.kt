@@ -84,8 +84,8 @@ enum class AppDesignMode(val labelHe: String, val labelEn: String, val descHe: S
     CLASSIC(
         labelHe = "סגנון רגיל (קלאסי)",
         labelEn = "Classic (Regular)",
-        descHe = "הממשק הכהה והמוכר של Sonify",
-        descEn = "The classic dark Sonify interface"
+        descHe = "הממשק הכהה והמוכר של OmniBeat",
+        descEn = "The classic dark OmniBeat interface"
     ),
     LIQUID_GLASS(
         labelHe = "זכוכית נוזלית (Liquid Glass)",

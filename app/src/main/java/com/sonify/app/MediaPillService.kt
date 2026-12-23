@@ -235,7 +235,7 @@ class MediaPillService : Service() {
         }
         val notif = builder
             .setSmallIcon(android.R.drawable.ic_media_pause)
-            .setContentTitle("Sonify")
+            .setContentTitle("OmniBeat")
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .build()
@@ -399,7 +399,7 @@ class MediaPillService : Service() {
             .setSmallIcon(smallIconRes)
             .setContentTitle(track.title)
             .setContentText(track.artist)
-            .setSubText(if (track.isPodcastOrAudiobook) "Podcast" else track.album.ifBlank { "Sonify" })
+            .setSubText(if (track.isPodcastOrAudiobook) "Podcast" else track.album.ifBlank { "OmniBeat" })
             .setContentIntent(contentPi)
             .setDeleteIntent(serviceActionPi(MediaPillBridge.ACTION_STOP, 105, foreground = false))
             .setOngoing(MediaPillBridge.isPlaying)
@@ -436,7 +436,7 @@ class MediaPillService : Service() {
 
         val mediaChannel = NotificationChannel(
             MEDIA_CHANNEL_ID,
-            "Sonify Playback & Top Pill",
+            "OmniBeat Playback & Top Pill",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Media controls, lock screen, and top-bar Dynamic Pill"
@@ -449,7 +449,7 @@ class MediaPillService : Service() {
 
         val updatesChannel = NotificationChannel(
             UPDATES_CHANNEL_ID,
-            "Sonify Releases & Podcasts",
+            "OmniBeat Releases & Podcasts",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "New releases, concerts, and podcast episodes from followed artists"
@@ -504,7 +504,7 @@ object SonifyNotificationHelper {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     MediaPillService.UPDATES_CHANNEL_ID,
-                    "Sonify Releases & Podcasts",
+                    "OmniBeat Releases & Podcasts",
                     NotificationManager.IMPORTANCE_DEFAULT
                 )
                 nm.createNotificationChannel(ch)
