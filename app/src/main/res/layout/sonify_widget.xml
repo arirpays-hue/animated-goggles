@@ -3,9 +3,11 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:layoutDirection="ltr">
 
-    <!-- Dynamic rounded Spotify-style colored card background (rendered via Canvas) -->
+    <!-- Dynamic rounded Liquid-Glass colored card background (rendered via Canvas) -->
     <ImageView
         android:id="@+id/widget_bg_image"
         android:layout_width="match_parent"
@@ -16,6 +18,8 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical">
 
         <!-- TOP PLAYER SECTION -->
@@ -24,25 +28,31 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp">
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="5dp"
+            android:paddingBottom="3dp">
 
-            <!-- LEFT SIDE: Logo + Controls (Compact 4x1 OR Expanded 4x2 layout) -->
+            <!-- LEFT SIDE: Controls + Title/Artist (Compact 4x1 OR Expanded 4x2 layout) -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:orientation="vertical"
                 android:gravity="center_vertical">
 
-                <!-- Top Row: Sonify Waves Logo (left) + Title/Artist (right-aligned next to cover) -->
+                <!-- Top Row: Compact Controls (4x1 only) + Title/Artist (right-aligned next to cover) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:orientation="horizontal"
                     android:gravity="center_vertical">
 
@@ -54,28 +64,39 @@
                         android:visibility="gone"
                         android:contentDescription="OmniBeat" />
 
-                    <!-- Compact inline controls (shown only in 4x1 compact mode) -->
+                    <!-- Compact inline controls (shown only in 4x1 compact mode): Prev + Dynamic Orb + Next -->
                     <LinearLayout
                         android:id="@+id/widget_compact_controls"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
                         android:layout_marginStart="0dp">
 
                         <ImageView
-                            android:id="@+id/widget_play_compact"
-                            android:layout_width="40dp"
-                            android:layout_height="40dp"
+                            android:id="@+id/widget_prev_compact"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:padding="3dp"
                             android:scaleType="fitCenter"
-                            android:contentDescription="Play" />
+                            android:contentDescription="Previous" />
+
+                        <ImageView
+                            android:id="@+id/widget_play_compact"
+                            android:layout_width="38dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_marginEnd="4dp"
+                            android:scaleType="fitCenter"
+                            android:contentDescription="Play/Pause" />
 
                         <ImageView
                             android:id="@+id/widget_next_compact"
-                            android:layout_width="32dp"
-                            android:layout_height="32dp"
-                            android:layout_marginStart="6dp"
-                            android:padding="4dp"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:padding="3dp"
                             android:scaleType="fitCenter"
                             android:contentDescription="Next" />
                     </LinearLayout>
@@ -88,8 +109,8 @@
                         android:layout_weight="1"
                         android:orientation="vertical"
                         android:gravity="end"
-                        android:paddingStart="8dp"
-                        android:paddingEnd="10dp">
+                        android:paddingStart="6dp"
+                        android:paddingEnd="8dp">
 
                         <TextView
                             android:id="@+id/widget_title"
@@ -97,57 +118,62 @@
                             android:layout_height="wrap_content"
                             android:ellipsize="end"
                             android:gravity="end"
+                            android:includeFontPadding="false"
                             android:maxLines="1"
                             android:text="OmniBeat"
                             android:textColor="#FFFFFF"
-                            android:textSize="14sp"
+                            android:textSize="13.5sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/widget_artist"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
                             android:ellipsize="end"
                             android:gravity="end"
+                            android:includeFontPadding="false"
                             android:maxLines="1"
                             android:text="לחץ להפעלה"
                             android:textColor="#D9FFFFFF"
-                            android:textSize="12sp" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Expanded 4x2 Controls Row: Prev + Big White Circle Play/Pause + Next -->
+                <!-- Expanded 4x2 Controls Row: Prev + Dynamic Liquid-Glass Play/Pause Orb + Next -->
                 <LinearLayout
                     android:id="@+id/widget_expanded_controls"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="3dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:gravity="center"
                     android:orientation="horizontal"
                     android:visibility="gone">
 
                     <ImageView
                         android:id="@+id/widget_prev_expanded"
-                        android:layout_width="34dp"
-                        android:layout_height="34dp"
-                        android:padding="4dp"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:padding="3dp"
                         android:scaleType="fitCenter"
                         android:contentDescription="Previous" />
 
                     <ImageView
                         android:id="@+id/widget_play_expanded"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="22dp"
-                        android:layout_marginEnd="22dp"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
                         android:scaleType="fitCenter"
                         android:contentDescription="Play/Pause" />
 
                     <ImageView
                         android:id="@+id/widget_next_expanded"
-                        android:layout_width="34dp"
-                        android:layout_height="34dp"
-                        android:padding="4dp"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:padding="3dp"
                         android:scaleType="fitCenter"
                         android:contentDescription="Next" />
                 </LinearLayout>
@@ -156,29 +182,29 @@
             <!-- RIGHT SIDE: Rounded Album Artwork -->
             <ImageView
                 android:id="@+id/widget_artwork"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
                 android:scaleType="centerCrop"
                 android:contentDescription="Album Art" />
         </LinearLayout>
 
-        <!-- BOTTOM QUICK-SHORTCUTS SHELF (Auto-visible when widget is resized to 4x2, just like Spotify!) -->
+        <!-- BOTTOM QUICK-SHORTCUTS SHELF (Auto-visible when widget is resized to 4x2) -->
         <LinearLayout
             android:id="@+id/widget_shelf"
             android:layout_width="match_parent"
-            android:layout_height="64dp"
+            android:layout_height="54dp"
             android:orientation="horizontal"
             android:gravity="center"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:paddingTop="6dp"
-            android:paddingBottom="8dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="5dp"
             android:visibility="gone">
 
             <ImageView
                 android:id="@+id/widget_tile_0"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_weight="1"
                 android:layout_marginEnd="6dp"
                 android:scaleType="fitCenter"
@@ -187,7 +213,7 @@
             <ImageView
                 android:id="@+id/widget_tile_1"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_weight="1"
                 android:layout_marginEnd="6dp"
                 android:scaleType="fitCenter"
@@ -196,7 +222,7 @@
             <ImageView
                 android:id="@+id/widget_tile_2"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_weight="1"
                 android:layout_marginEnd="6dp"
                 android:scaleType="fitCenter"
@@ -205,7 +231,7 @@
             <ImageView
                 android:id="@+id/widget_tile_3"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_weight="1"
                 android:layout_marginEnd="6dp"
                 android:scaleType="fitCenter"
@@ -214,7 +240,7 @@
             <ImageView
                 android:id="@+id/widget_tile_4"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_weight="1"
                 android:scaleType="fitCenter"
                 android:contentDescription="Liked Songs" />
