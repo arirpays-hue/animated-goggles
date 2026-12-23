@@ -233,7 +233,7 @@ object JewishHolidayCalendarEngine {
             val ok = runCatching {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Sonify/12.3 (Android)")
+                    .header("User-Agent", "OmniBeat/12.3 (Android)")
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use false
