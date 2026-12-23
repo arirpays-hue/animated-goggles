@@ -110,7 +110,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
     }
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val accent = lgAccent()
     val secondary = lgSecondary()
     val onAccent = lgOnAccent()
@@ -205,7 +205,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
 @Composable
 fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val str = state.strings
     var histQuery by remember { mutableStateOf("") }
     var histFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Songs, 2=Podcasts
@@ -428,7 +428,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     val chatSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val accent = lgAccent()
     val onAccent = lgOnAccent()
     ModalBottomSheet(
@@ -1442,7 +1442,7 @@ private fun ChatPlaylistPickerOverlay(
     modifier: Modifier = Modifier
 ) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
@@ -1508,7 +1508,7 @@ private fun ChatPreparingShareOverlay(
         modifier = modifier
     ) {
         val lg = LocalLiquidGlass.current
-        val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+        val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1534,7 +1534,7 @@ private fun ChatPreparingShareOverlay(
 @Composable
 private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, modifier: Modifier = Modifier) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -1562,7 +1562,7 @@ private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, mod
 @Composable
 fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val clipboard = LocalClipboardManager.current
     var nameInput by remember { mutableStateOf("") }
     var rawInput by remember { mutableStateOf("") }
@@ -1893,7 +1893,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
     }
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
@@ -2146,7 +2146,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
 @Composable
 fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else brandAccent
+    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     var selectedMode by remember(playlist.id) { mutableStateOf(playlist.coverMode.ifBlank { "AUTO" }) }
     var bgHex by remember(playlist.id) { mutableLongStateOf(playlist.customCoverBgHex ?: 0xFF1DB954L) }
     var customTitle by remember(playlist.id) { mutableStateOf(playlist.customCoverText) }
