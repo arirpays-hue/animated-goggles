@@ -303,7 +303,7 @@ private fun AppViewModel.buildOfflineBackupPlaylist(): Playlist? {
     val state = _uiState.value
     val offlineTracks = collectAllOfflineTracks(state)
     if (offlineTracks.isEmpty()) return null
-    return Playlist("offline_backup", if (state.strings.isEn) "Offline Backup" else "Offline Backup • גיבוי אוטומטי", "Sonify", "", offlineTracks.first().artworkUrl, customCoverBgHex = 0xFF007A5E, tracks = offlineTracks, isRemote = true, aiStyleTag = "OFFLINE")
+    return Playlist("offline_backup", if (state.strings.isEn) "Offline Backup" else "Offline Backup • גיבוי אוטומטי", "OmniBeat", "", offlineTracks.first().artworkUrl, customCoverBgHex = 0xFF007A5E, tracks = offlineTracks, isRemote = true, aiStyleTag = "OFFLINE")
 }
 
 private fun AppViewModel.buildOnRepeatPlaylist(artistPhotoUrl: String = ""): Playlist? {
@@ -321,14 +321,14 @@ private fun AppViewModel.buildOnRepeatPlaylist(artistPhotoUrl: String = ""): Pla
         .map { it.first }
         .take(25)
     if (sorted.size < 2) return null
-    return Playlist("on_repeat", if (state.strings.isEn) "On Repeat" else "On Repeat • חרשת עליהם", "Sonify", "", sorted.first().artworkUrl, customCoverBgHex = 0xFFE8115B, artistCoverUrl = artistPhotoUrl, tracks = sorted, isRemote = true, aiStyleTag = "REPEAT")
+    return Playlist("on_repeat", if (state.strings.isEn) "On Repeat" else "On Repeat • חרשת עליהם", "OmniBeat", "", sorted.first().artworkUrl, customCoverBgHex = 0xFFE8115B, artistCoverUrl = artistPhotoUrl, tracks = sorted, isRemote = true, aiStyleTag = "REPEAT")
 }
 
 private fun AppViewModel.buildRepeatRewindPlaylist(artistPhotoUrl: String = ""): Playlist? {
     val state = _uiState.value
     val pool = state.likedTracks.reversed().take(25)
     if (pool.size < 3) return null
-    return Playlist("repeat_rewind", if (state.strings.isEn) "Repeat Rewind" else "Repeat Rewind • נוסטלגיה", "Sonify", "", pool.first().artworkUrl, customCoverBgHex = 0xFF2D46B9, artistCoverUrl = artistPhotoUrl, tracks = pool, isRemote = true, aiStyleTag = "REWIND")
+    return Playlist("repeat_rewind", if (state.strings.isEn) "Repeat Rewind" else "Repeat Rewind • נוסטלגיה", "OmniBeat", "", pool.first().artworkUrl, customCoverBgHex = 0xFF2D46B9, artistCoverUrl = artistPhotoUrl, tracks = pool, isRemote = true, aiStyleTag = "REWIND")
 }
 
 private fun AppViewModel.buildOfflineBackupAndSpecialMixes() {
@@ -1005,7 +1005,7 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
                     val newlyBuilt = Playlist(
                         id = "home_discover",
                         name = "Discover Weekly",
-                        creator = if (communityTaste.isNotEmpty()) "Sonify Community AI" else "Sonify",
+                        creator = if (communityTaste.isNotEmpty()) "OmniBeat Community AI" else "OmniBeat",
                         description = if (isEn) "Your weekly mix • $countdown" else "המיקס השבועי שלך • $countdown",
                         coverUrl = freshDiscoverTracks.first().artworkUrl,
                         artistCoverUrl = photo1,
@@ -1045,10 +1045,10 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
                 val mix1Title = seed1?.let { "Daily Mix 1 • $it" } ?: if (isEn) "Daily Mix 1 • Israeli" else "Daily Mix 1 • ישראלי"
                 val mix2Title = seed2?.let { "Daily Mix 2 • $it" } ?: if (isEn) "Daily Mix 2 • Global Pop" else "Daily Mix 2 • פופ עולמי"
                 val mix3Title = seed3?.let { "Daily Mix 3 • $it" } ?: if (isEn) "Daily Mix 3 • Hip-Hop" else "Daily Mix 3 • היפ-הופ"
-                if (list1.isNotEmpty()) add(Playlist("home_daily_1", mix1Title, "Sonify", "", list1.first().artworkUrl, artistCoverUrl = photo1, tracks = list1, isRemote = true, aiSeedPrompt = q1, aiStyleTag = "DAILY 1"))
-                if (list2.isNotEmpty()) add(Playlist("home_daily_2", mix2Title, "Sonify", "", list2.first().artworkUrl, artistCoverUrl = photo2, tracks = list2, isRemote = true, aiSeedPrompt = q2, aiStyleTag = "DAILY 2"))
-                if (list3.isNotEmpty()) add(Playlist("home_daily_3", mix3Title, "Sonify", "", list3.first().artworkUrl, artistCoverUrl = photo3, tracks = list3, isRemote = true, aiSeedPrompt = q3, aiStyleTag = "DAILY 3"))
-                if (list5.isNotEmpty()) add(Playlist("home_radar", "Release Radar", "Sonify", "", list5.first().artworkUrl, artistCoverUrl = photo2, tracks = list5, isRemote = true, aiSeedPrompt = q5, aiStyleTag = "NEW"))
+                if (list1.isNotEmpty()) add(Playlist("home_daily_1", mix1Title, "OmniBeat", "", list1.first().artworkUrl, artistCoverUrl = photo1, tracks = list1, isRemote = true, aiSeedPrompt = q1, aiStyleTag = "DAILY 1"))
+                if (list2.isNotEmpty()) add(Playlist("home_daily_2", mix2Title, "OmniBeat", "", list2.first().artworkUrl, artistCoverUrl = photo2, tracks = list2, isRemote = true, aiSeedPrompt = q2, aiStyleTag = "DAILY 2"))
+                if (list3.isNotEmpty()) add(Playlist("home_daily_3", mix3Title, "OmniBeat", "", list3.first().artworkUrl, artistCoverUrl = photo3, tracks = list3, isRemote = true, aiSeedPrompt = q3, aiStyleTag = "DAILY 3"))
+                if (list5.isNotEmpty()) add(Playlist("home_radar", "Release Radar", "OmniBeat", "", list5.first().artworkUrl, artistCoverUrl = photo2, tracks = list5, isRemote = true, aiSeedPrompt = q5, aiStyleTag = "NEW"))
             }
         }
 
@@ -1057,7 +1057,7 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
             HomeFilter.PODCASTS -> "PODCAST"
             else -> "DAYLIST"
         }
-        val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "Sonify", "", dayT.first().artworkUrl, artistCoverUrl = photo1, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
+        val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "OmniBeat", "", dayT.first().artworkUrl, artistCoverUrl = photo1, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
 
         val finalTrending = repo.interleaveTracksByArtist((communityTaste.take(10) + list1.take(8) + list2.take(8)).distinctBy { it.id }, maxPerArtist = 2, topWindowSinglePerArtist = 8).take(20)
         _uiState.update { state ->
@@ -2815,7 +2815,7 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         when {
             plId == "virtual_liked" -> openLikedSongsPlaylist()
             localPl != null -> openPlaylist(localPl)
-            SonifyShareLinks.isRealRemotePlaylistId(plId) -> openRemotePlaylist(RemotePlaylist(plId, s.t("פלייליסט משותף", "Shared Playlist"), "Sonify", ""))
+            SonifyShareLinks.isRealRemotePlaylistId(plId) -> openRemotePlaylist(RemotePlaylist(plId, s.t("פלייליסט משותף", "Shared Playlist"), "OmniBeat", ""))
             else -> notifyStatus(s.t("הפלייליסט לא נמצא — בקש מהחבר לשתף שוב", "Playlist not found — ask your friend to re-share"))
         }
         return
@@ -2845,7 +2845,7 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
             val localPl = _uiState.value.playlists.firstOrNull { it.id.startsWith(parsed.playlistId) }
             setShowCodeFor(null)
             if (localPl != null) openPlaylist(localPl)
-            else openRemotePlaylist(RemotePlaylist(parsed.playlistId, s.t("פלייליסט משותף", "Shared Playlist"), "Sonify", ""))
+            else openRemotePlaylist(RemotePlaylist(parsed.playlistId, s.t("פלייליסט משותף", "Shared Playlist"), "OmniBeat", ""))
         }
         is ParsedSonifyLink.SearchQuery -> {
             if (parsed.query.isNotBlank()) {
@@ -2950,3 +2950,5 @@ private fun AppViewModel.importDecodedSharedPlaylistToken(sharedPl: SharedPlayli
         }
     }
 }
+
+// OmniBeat — Every Sound. One Place.
