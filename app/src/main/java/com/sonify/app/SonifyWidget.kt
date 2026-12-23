@@ -240,7 +240,7 @@ object WidgetActionBridge {
         val artBmp = if (artRaw != null) {
             renderRoundedSquareBitmap(artRaw, sizePx = 160, cornerPx = 22f)
         } else {
-            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = omniBeatGlassSafeParseColor("#1DB954"), bgEnd = omniBeatGlassSafeParseColor("#0D5C2B"), isHeart = false)
+            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = Color.parseColor("#1DB954"), bgEnd = Color.parseColor("#0D5C2B"), isHeart = false)
         }
         views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
@@ -295,7 +295,7 @@ object WidgetActionBridge {
                         else -> renderPlaceholderTile(
                             sizePx = 120,
                             cornerPx = 18f,
-                            bgStart = omniBeatGlassSafeParseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
+                            bgStart = Color.parseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
                             bgEnd = Color.parseColor("#181818"),
                             isHeart = false
                         )
@@ -427,22 +427,71 @@ object WidgetActionBridge {
         return bmp
     }
 
-    private fun renderWavesLogo(sizePx: Int, circleColor: Int, waveColor: Int): Bitmap {
+    private fun renderWavesLogo(sizePx: Int, @Suppress("UNUSED_PARAMETER") circleColor: Int, @Suppress("UNUSED_PARAMETER") waveColor: Int): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val r = sizePx / 2f
-        canvas.drawCircle(r, r, r - 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = circleColor })
+        val cx = sizePx / 2f
+        val cy = sizePx / 2f
+        val r = (sizePx / 2f) - 1.5f
+
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = blendColors(waveColor, Color.BLACK, 0.3f)
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
-        stroke.strokeWidth = sizePx * 0.085f
-        canvas.drawArc(RectF(sizePx * 0.16f, sizePx * 0.28f, sizePx * 0.84f, sizePx * 0.88f), 220f, 100f, false, stroke)
-        stroke.strokeWidth = sizePx * 0.075f
-        canvas.drawArc(RectF(sizePx * 0.23f, sizePx * 0.44f, sizePx * 0.77f, sizePx * 0.94f), 220f, 100f, false, stroke)
-        stroke.strokeWidth = sizePx * 0.065f
-        canvas.drawArc(RectF(sizePx * 0.30f, sizePx * 0.59f, sizePx * 0.70f, sizePx * 0.98f), 220f, 100f, false, stroke)
+
+        // 1. OmniBeat 3D Liquid-Glass Orb (Pink -> Violet -> Cyan-Blue)
+        fill.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            intArrayOf(0xFFFF4D9E.toInt(), 0xFF9B51E0.toInt(), 0xFF2FA9F5.toInt(), 0xFF56E2FF.toInt()),
+            floatArrayOf(0f, 0.48f, 0.82f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, fill)
+        fill.shader = null
+
+        // 2. Deep translucent inner glass core
+        fill.color = 0x54120C24
+        canvas.drawCircle(cx, cy, r * 0.86f, fill)
+
+        // 3. Concentric etched glass soundwave rings
+        stroke.color = 0x62FFFFFF
+        stroke.strokeWidth = (r * 0.032f).coerceAtLeast(1f)
+        for (frac in floatArrayOf(0.82f, 0.67f, 0.52f)) {
+            canvas.drawCircle(cx, cy, r * frac, stroke)
+        }
+
+        // 4. Sculpted Liquid-Glass Play Triangle
+        val tri = Path().apply {
+            moveTo(cx - r * 0.24f, cy - r * 0.35f)
+            lineTo(cx + r * 0.39f, cy)
+            lineTo(cx - r * 0.24f, cy + r * 0.35f)
+            close()
+        }
+        fill.shader = LinearGradient(
+            cx - r * 0.25f, cy - r * 0.35f, cx + r * 0.39f, cy + r * 0.35f,
+            intArrayOf(0xF0FFE3F2.toInt(), 0xE2E3C8FF.toInt(), 0xF0B8EEFF.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(tri, fill)
+        fill.shader = null
+
+        stroke.color = 0xF2FFFFFF.toInt()
+        stroke.strokeWidth = (r * 0.06f).coerceAtLeast(1.3f)
+        canvas.drawPath(tri, stroke)
+
+        // 5. Crisp Fresnel glass outer rim
+        stroke.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            intArrayOf(0xF0FFD6EC.toInt(), 0xCCFF4D9E.toInt(), 0xCC56E2FF.toInt(), 0xF0E0F8FF.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.2f)
+        canvas.drawCircle(cx, cy, r - r * 0.03f, stroke)
+        stroke.shader = null
         return bmp
     }
 
@@ -450,18 +499,19 @@ object WidgetActionBridge {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
-        canvas.drawRoundRect(rect, cornerPx, cornerPx, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = omniBeatGlassSafeParseColor("#1DB954") })
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#121212")
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, sizePx.toFloat(), sizePx.toFloat(),
+                intArrayOf(0xFF2B1238.toInt(), 0xFF151028.toInt(), 0xFF0E2340.toInt()),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
-        stroke.strokeWidth = sizePx * 0.08f
-        canvas.drawArc(RectF(sizePx * 0.18f, sizePx * 0.30f, sizePx * 0.82f, sizePx * 0.88f), 220f, 100f, false, stroke)
-        stroke.strokeWidth = sizePx * 0.07f
-        canvas.drawArc(RectF(sizePx * 0.25f, sizePx * 0.46f, sizePx * 0.75f, sizePx * 0.94f), 220f, 100f, false, stroke)
-        stroke.strokeWidth = sizePx * 0.06f
-        canvas.drawArc(RectF(sizePx * 0.32f, sizePx * 0.61f, sizePx * 0.68f, sizePx * 0.98f), 220f, 100f, false, stroke)
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, bgPaint)
+        val logoSize = (sizePx * 0.76f).toInt().coerceAtLeast(24)
+        val logoBmp = renderWavesLogo(logoSize, Color.WHITE, Color.BLACK)
+        val offset = (sizePx - logoSize) / 2f
+        canvas.drawBitmap(logoBmp, offset, offset, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         return bmp
     }
 
