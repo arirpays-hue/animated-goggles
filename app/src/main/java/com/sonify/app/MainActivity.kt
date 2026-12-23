@@ -357,12 +357,14 @@ fun SonifyRootApp(
 
     val showProDj by SonifyProDjBridge.showController.collectAsState()
     val showMediaConverter by SonifyMediaConverterBridge.showConverter.collectAsState()
+    val showMoviesHub by OmniBeatMoviesBridge.showMoviesHub.collectAsState()
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
     val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
-        enabled = showMediaConverter ||
+        enabled = showMoviesHub ||
+            showMediaConverter ||
             showProDj ||
             showDrivingMode ||
             singleTrackForExport != null ||
@@ -379,6 +381,7 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
+            showMoviesHub -> OmniBeatMoviesBridge.close()
             showMediaConverter -> SonifyMediaConverterBridge.close()
             showProDj -> SonifyProDjBridge.close()
             showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
@@ -442,7 +445,8 @@ fun SonifyRootApp(
     }
     val miniMorphEnabled = miniAnimStatus.effectiveEnabled
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
-    val atRootHome = state.samplesFeed == null &&
+    val atRootHome = !showMoviesHub &&
+        state.samplesFeed == null &&
         !state.showDjStudioSheet &&
         !state.showNowPlaying &&
         !state.showSettings &&
@@ -1299,6 +1303,7 @@ fun SonifyRootApp(
                 )
 
                 val canShowMp3ToolsTab = !showNowPlayingOverlay &&
+                    !showMoviesHub &&
                     state.samplesFeed == null &&
                     !state.showDjStudioSheet &&
                     !showDrivingMode &&
@@ -1357,6 +1362,18 @@ fun SonifyRootApp(
                         state = state,
                         vm = vm,
                         onDismiss = { SonifyMediaConverterBridge.close() }
+                    )
+                }
+
+                if (showMoviesHub) {
+                    OmniBeatMoviesHubScreen(
+                        isEn = isEn,
+                        onBack = { OmniBeatMoviesBridge.close() },
+                        onPauseMusicIfPlaying = {
+                            if (state.isPlaying) {
+                                WidgetActionBridge.onPlayPause?.invoke() ?: vm.audioEngine.setPlaying(false)
+                            }
+                        }
                     )
                 }
 
