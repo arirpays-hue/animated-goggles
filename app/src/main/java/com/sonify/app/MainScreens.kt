@@ -2379,8 +2379,32 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     UnexploredGenresDiscoveryShelf(state = state, vm = vm)
                 }
 
-                // All Remaining Categories with Unique Per-Category Visual Design
-                val remaining = vm.browseCategories.drop(6)
+                // All Remaining Categories with Unique Per-Category Visual Design (including dedicated Movies Hub)
+                val moviesCategoryCard = remember {
+                    BrowseCategory(
+                        title = "סרטים",
+                        titleEn = "Movies",
+                        query = "movies",
+                        colorHex = 0xFFD81B60L,
+                        group = "תוכן וגילוי",
+                        groupEn = "Content & Discovery"
+                    )
+                }
+                val remaining = remember(vm.browseCategories) {
+                    val base = vm.browseCategories.drop(6)
+                    if (base.any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }) {
+                        base
+                    } else {
+                        val insertIdx = base.indexOfLast {
+                            it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                        }
+                        if (insertIdx >= 0) {
+                            base.toMutableList().apply { add(insertIdx + 1, moviesCategoryCard) }
+                        } else {
+                            listOf(moviesCategoryCard) + base
+                        }
+                    }
+                }
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
                 grouped.forEach { (groupTitle, categories) ->
                     item(key = "grp_$groupTitle") {
@@ -2389,10 +2413,14 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     items(categories.chunked(2), key = { pair -> "cat_${pair.first().titleEn}" }) { rowPair ->
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             rowPair.forEach { cat ->
+                                val isMoviesCat = cat.titleEn.equals("Movies", ignoreCase = true) || cat.title == "סרטים"
                                 DesignedCategoryCard(
                                     category = cat,
                                     isEn = isEn,
-                                    onClick = { vm.openCategoryHub(cat) },
+                                    onClick = {
+                                        if (isMoviesCat) OmniBeatMoviesBridge.open()
+                                        else vm.openCategoryHub(cat)
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
