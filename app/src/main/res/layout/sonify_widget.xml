@@ -48,10 +48,10 @@
 
                     <ImageView
                         android:id="@+id/widget_logo_btn"
-                        android:src="@drawable/ic_omnibeat_vector"
                         android:layout_width="24dp"
                         android:layout_height="24dp"
                         android:scaleType="fitCenter"
+                        android:visibility="gone"
                         android:contentDescription="OmniBeat" />
 
                     <!-- Compact inline controls (shown only in 4x1 compact mode) -->
@@ -61,12 +61,12 @@
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:layout_marginStart="10dp">
+                        android:layout_marginStart="0dp">
 
                         <ImageView
                             android:id="@+id/widget_play_compact"
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
                             android:scaleType="fitCenter"
                             android:contentDescription="Play" />
 
@@ -136,8 +136,8 @@
 
                     <ImageView
                         android:id="@+id/widget_play_expanded"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:layout_marginStart="22dp"
                         android:layout_marginEnd="22dp"
                         android:scaleType="fitCenter"
@@ -221,4 +221,3 @@
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
-
