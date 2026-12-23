@@ -135,43 +135,21 @@ class MainActivity : ComponentActivity() {
             extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
         }
 
-        // Regular weekday logo displays at 0ms from themes.xml (@drawable/ic_splash_logo);
-        // on Jewish holidays we smoothly crossfade from the regular logo into the surprise holiday logo!
-        val launchHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this)
-        val isHolidayLaunch = launchHoliday.holiday != JewishHolidayType.REGULAR
+        // OmniBeat 3D liquid-glass launch splash (round orb centered + slogan at bottom)
         if (showLaunchSplashState.value) {
-            val baseInfo = if (isHolidayLaunch) ActiveHolidayInfo(holiday = JewishHolidayType.REGULAR) else launchHoliday
-            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, baseInfo, logoSizeDp = 152f))
+            window.setBackgroundDrawableResource(R.drawable.splash_background)
         } else {
             window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         }
         val rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(AndroidColor.parseColor("#121212"))
+            setBackgroundColor(AndroidColor.parseColor("#101211"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        var nativeSplashView: SonifyNativeSplashView? = null
-
-        fun dismissNativeSplashSmoothly() {
-            val sv = nativeSplashView ?: return
-            nativeSplashView = null
-            showLaunchSplashState.value = false
-            sv.animate()
-                .alpha(0f)
-                .scaleX(1.05f)
-                .scaleY(1.05f)
-                .setDuration(240L)
-                .withEndAction {
-                    rootContainer.removeView(sv)
-                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
-                }
-                .start()
-        }
-
-        fun mountComposeAppBehindSplash() {
+        fun mountComposeApp() {
             if (composeMounted || isFinishing || isDestroyed) return
             composeMounted = true
 
@@ -187,6 +165,7 @@ class MainActivity : ComponentActivity() {
                     val incomingLink by pendingDeepLinkState
                     val incomingNavIntent by pendingNavIntentState
                     val incomingVoiceQuery by pendingVoiceSearchState
+                    val showSplash by showLaunchSplashState
 
                     LaunchedEffect(incomingVoiceQuery) {
                         val vq = incomingVoiceQuery ?: return@LaunchedEffect
@@ -195,14 +174,6 @@ class MainActivity : ComponentActivity() {
                     }
 
                     LaunchedEffect(Unit) {
-                        if (showLaunchSplashState.value) {
-                            // Wait until Home screen has composed its first frame underneath the native splash
-                            withFrameNanos { }
-                            val minSplashMs = if (isHolidayLaunch) 1050L else 240L
-                            val remainingMs = (minSplashMs - (System.currentTimeMillis() - launchStartMs)).coerceAtLeast(0L)
-                            if (remainingMs > 0L) delay(remainingMs)
-                            dismissNativeSplashSmoothly()
-                        }
                         requestStartupPermissionsOnce()
                     }
 
@@ -222,46 +193,23 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val appInForeground by appInForegroundState
-                    SonifyRootApp(state = state, vm = vm, showLaunchSplash = false, appInForeground = appInForeground)
+                    SonifyRootApp(
+                        state = state,
+                        vm = vm,
+                        showLaunchSplash = showSplash,
+                        appInForeground = appInForeground,
+                        onSplashFinished = {
+                            showLaunchSplashState.value = false
+                            window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
+                        }
+                    )
                 }
             }
-            // Insert ComposeView at index 0 (strictly BEHIND nativeSplashView) for zero flicker!
-            rootContainer.addView(composeView, 0)
+            rootContainer.addView(composeView)
         }
 
-        if (showLaunchSplashState.value) {
-            val sv = SonifyNativeSplashView(
-                context = this,
-                info = launchHoliday,
-                logoSizeDp = 152f,
-                onFirstFramePainted = {
-                    rootContainer.postOnAnimation {
-                        rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 32L)
-                    }
-                }
-            ).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                if (isHolidayLaunch) {
-                    alpha = 0f
-                }
-            }
-            nativeSplashView = sv
-            rootContainer.addView(sv)
-            setContentView(rootContainer)
-            if (isHolidayLaunch) {
-                sv.animate()
-                    .alpha(1f)
-                    .setDuration(320L)
-                    .start()
-            }
-            rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 280L)
-        } else {
-            setContentView(rootContainer)
-            mountComposeAppBehindSplash()
-        }
+        setContentView(rootContainer)
+        mountComposeApp()
     }
 
     override fun onResume() {
@@ -394,7 +342,8 @@ fun SonifyRootApp(
     state: UiState,
     vm: AppViewModel,
     showLaunchSplash: Boolean = false,
-    appInForeground: Boolean = true
+    appInForeground: Boolean = true,
+    onSplashFinished: () -> Unit = {}
 ) {
     val str = state.strings
     val isEn = str.isEn
@@ -509,7 +458,7 @@ fun SonifyRootApp(
             (rootContext as? android.app.Activity)?.finish()
         } else {
             lastBackPressMs = now
-            vm.notifyStatus(str.t("לחץ שוב על 'חזור' כדי לצאת מ-Sonify", "Press Back again to exit Sonify"))
+            vm.notifyStatus(str.t("לחץ שוב על 'חזור' כדי לצאת מ-OmniBeat", "Press Back again to exit OmniBeat"))
         }
     }
 
@@ -1415,42 +1364,9 @@ fun SonifyRootApp(
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 132.dp)
                 )
 
-                // Dynamic Holiday & Classic Launch Splash Overlay (surprise icons on Jewish holidays & Hanukkah 1..8 candles!)
-                AnimatedVisibility(
-                    visible = showLaunchSplash,
-                    enter = fadeIn(animationSpec = tween(durationMillis = 1)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = 360))
-                ) {
-                    val splashContext = LocalContext.current
-                    val activeHoliday = remember(splashContext) {
-                        JewishHolidayCalendarEngine.resolveActiveHolidayNow(splashContext)
-                    }
-                    val logoScale by animateFloatAsState(
-                        targetValue = if (showLaunchSplash) 1f else 1.05f,
-                        animationSpec = tween(durationMillis = 360),
-                        label = "launch_logo_scale"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(SpotifyBlack)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {}
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SonifyDynamicBrandLogo(
-                            size = 152.dp,
-                            holidayOverride = activeHoliday,
-                            animateFlames = true,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = logoScale
-                                scaleY = logoScale
-                            }
-                        )
-                    }
+                // OmniBeat 3D Liquid-Glass Launch Splash Overlay (round logo centered + slogan at bottom)
+                if (showLaunchSplash) {
+                    OmniBeatSplashOverlay(onFinished = onSplashFinished)
                 }
             }
             }
