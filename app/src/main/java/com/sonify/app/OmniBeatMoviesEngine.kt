@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.LruCache
+import android.webkit.CookieManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,7 +96,12 @@ data class MovieDetailData(
     val genres: List<String> = emptyList(),
     val servers: List<MovieServerOption> = emptyList(),
     val relatedMovies: List<MovieItem> = emptyList(),
-    val detectedSubtitles: List<MovieSubtitleTrack> = emptyList()
+    val detectedSubtitles: List<MovieSubtitleTrack> = emptyList(),
+    val requiresSourceLogin: Boolean = false,
+    val imdbId: String = "",
+    val tmdbId: String = "",
+    val originalTitle: String = "",
+    val isFallbackWebPageOnly: Boolean = false
 )
 
 data class MovieSubtitleCue(
@@ -1042,7 +1048,11 @@ object OmniBeatMovieDownloadManager {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-            .apply { if (referer.isNotBlank()) header("Referer", referer) }
+            .apply {
+                if (referer.isNotBlank()) header("Referer", referer)
+                runCatching { CookieManager.getInstance().getCookie(url) }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+            }
             .build()
         dlHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use 0L
@@ -1412,6 +1422,12 @@ object DooPlayMoviesRepository {
         collected.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
     }
 
+    fun isLoggedIntoSource(source: MovieSourceSite): Boolean {
+        val cookie = runCatching { CookieManager.getInstance().getCookie(source.baseUrl) }.getOrNull().orEmpty()
+        return cookie.contains("wordpress_logged_in", ignoreCase = true) ||
+            cookie.contains("wp-settings-", ignoreCase = true)
+    }
+
     suspend fun fetchMovieDetails(movie: MovieItem, source: MovieSourceSite): MovieDetailData = withContext(Dispatchers.IO) {
         val base = source.baseUrl.trimEnd('/')
         val html = httpGet(movie.pageUrl, referer = "$base/") ?: return@withContext MovieDetailData(
@@ -1421,18 +1437,20 @@ object DooPlayMoviesRepository {
             servers = listOf(
                 MovieServerOption(
                     id = "page_direct",
-                    label = "נגן המקור (ישיר)",
+                    label = "דף המקור (טעינה ישירה)",
                     quality = movie.quality.ifBlank { "HD" },
                     langLabel = "מקור",
                     embedUrl = movie.pageUrl
                 )
-            )
+            ),
+            isFallbackWebPageOnly = true
         )
 
         val synopsis = extractSynopsis(html).ifBlank { movie.synopsis }
         val duration = extractDuration(html).ifBlank { movie.durationLabel }
         val rating = extractRating(html).ifBlank { movie.rating }
         val year = extractYear(html).ifBlank { movie.year }
+        val originalTitle = extractOriginalTitle(html).ifBlank { movie.originalTitle }
         val backdrop = extractBackdrop(html, base).ifBlank { movie.backdropUrl.ifBlank { movie.posterUrl } }
         val poster = extractPoster(html, base).ifBlank { movie.posterUrl }
         val genres = extractGenres(html).ifEmpty { movie.genres }
@@ -1441,6 +1459,11 @@ object DooPlayMoviesRepository {
             .filterNot { it.pageUrl.equals(movie.pageUrl, ignoreCase = true) }
             .take(10)
 
+        val requiresLogin = detectLoginWall(html)
+        var imdbId = extractImdbId(html)
+        val tmdbId = extractTmdbId(html)
+
+        // Extract DooPlay server options (when logged in or site doesn't require login)
         val rawServers = extractDooPlayServerOptions(html, base).toMutableList()
         val resolvedServers = mutableListOf<MovieServerOption>()
 
@@ -1449,7 +1472,11 @@ object DooPlayMoviesRepository {
                 resolvedServers.add(srv)
             } else if (srv.postId.isNotBlank()) {
                 val resolvedUrl = if (idx < 3) resolveDooPlayEmbedUrl(base, srv, movie.pageUrl) else ""
-                resolvedServers.add(srv.copy(embedUrl = resolvedUrl))
+                if (resolvedUrl.isNotBlank() && !resolvedUrl.equals(movie.pageUrl, ignoreCase = true)) {
+                    resolvedServers.add(srv.copy(embedUrl = resolvedUrl))
+                } else if (idx >= 3) {
+                    resolvedServers.add(srv)
+                }
             }
         }
 
@@ -1459,7 +1486,7 @@ object DooPlayMoviesRepository {
                 resolvedServers.add(
                     MovieServerOption(
                         id = "iframe_$idx",
-                        label = "שרת צפייה ${resolvedServers.size + 1}",
+                        label = "שרת מקור ${resolvedServers.size + 1}",
                         quality = movie.quality.ifBlank { "HD" },
                         langLabel = "תרגום מובנה",
                         embedUrl = iframeUrl
@@ -1468,11 +1495,27 @@ object DooPlayMoviesRepository {
             }
         }
 
-        if (resolvedServers.isEmpty()) {
+        // If IMDb ID isn't directly in HTML, resolve it quickly via IMDb public suggestion endpoint
+        // using the movie's Original Title + Year so direct fullscreen players work immediately without DooPlay login!
+        if (imdbId.isBlank() && (resolvedServers.isEmpty() || requiresLogin)) {
+            val lookupTitle = originalTitle.ifBlank { movie.title }
+            imdbId = resolveImdbIdQuick(lookupTitle, year)
+        }
+
+        // Add direct fullscreen embed servers (zero login wall, direct video player!)
+        val directEmbeds = buildDirectEmbedServers(imdbId = imdbId, tmdbId = tmdbId, isSeries = movie.isSeries)
+        directEmbeds.forEach { srv ->
+            if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, ignoreCase = true) }) {
+                resolvedServers.add(srv)
+            }
+        }
+
+        val fallbackOnly = resolvedServers.isEmpty()
+        if (fallbackOnly) {
             resolvedServers.add(
                 MovieServerOption(
                     id = "page_fallback",
-                    label = "נגן האתר המלא",
+                    label = if (requiresLogin) "דף DooPlay (נדרשת התחברות)" else "נגן האתר המלא",
                     quality = movie.quality.ifBlank { "HD" },
                     langLabel = "עברית",
                     embedUrl = movie.pageUrl
@@ -1483,6 +1526,7 @@ object DooPlayMoviesRepository {
         val inlineSubs = extractSubtitleUrlsFromHtml(html, base)
 
         val enrichedMovie = movie.copy(
+            originalTitle = originalTitle,
             posterUrl = poster,
             backdropUrl = backdrop,
             year = year,
@@ -1500,7 +1544,12 @@ object DooPlayMoviesRepository {
             genres = genres,
             servers = resolvedServers,
             relatedMovies = related,
-            detectedSubtitles = inlineSubs
+            detectedSubtitles = inlineSubs,
+            requiresSourceLogin = requiresLogin && rawServers.isEmpty() && inlineIframes.isEmpty(),
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            originalTitle = originalTitle,
+            isFallbackWebPageOnly = fallbackOnly
         )
     }
 
@@ -1548,12 +1597,15 @@ object DooPlayMoviesRepository {
                 .add("nume", srv.nume)
                 .add("type", srv.mediaType)
                 .build()
+            val ajaxUrl = "$base/wp-admin/admin-ajax.php"
+            val cookieStr = runCatching { CookieManager.getInstance().getCookie(ajaxUrl) }.getOrNull().orEmpty()
             val req = Request.Builder()
-                .url("$base/wp-admin/admin-ajax.php")
+                .url(ajaxUrl)
                 .post(form)
                 .header("User-Agent", MOBILE_UA)
                 .header("Referer", referer)
                 .header("X-Requested-With", "XMLHttpRequest")
+                .apply { if (cookieStr.isNotBlank()) header("Cookie", cookieStr) }
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -1588,12 +1640,14 @@ object DooPlayMoviesRepository {
 
     private fun httpGet(url: String, referer: String = ""): String? {
         return runCatching {
+            val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val rb = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7")
             if (referer.isNotBlank()) rb.header("Referer", referer)
+            if (cookieStr.isNotBlank()) rb.header("Cookie", cookieStr)
             http.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 resp.body?.string()
@@ -1732,10 +1786,134 @@ object DooPlayMoviesRepository {
         }
     }.getOrDefault(emptyList())
 
+    private fun detectLoginWall(html: String): Boolean {
+        return html.contains("לצפייה בסרט יש להתחבר") ||
+            html.contains("יש להתחבר כדי לצפות") ||
+            html.contains("must be logged in", ignoreCase = true) ||
+            html.contains("class="login_box"", ignoreCase = true) ||
+            html.contains("class='login_box'", ignoreCase = true)
+    }
+
+    private fun extractOriginalTitle(html: String): String {
+        val patterns = listOf(
+            Regex("""שם מקורי\s*</[^>]+>\s*<[^>]+>([^<]{1,100})<""", RegexOption.IGNORE_CASE),
+            Regex("""שם מקורי\s*[:\-–]?\s*([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80})"""),
+            Regex("""Original\s+title\s*</[^>]+>\s*<[^>]+>([^<]{1,100})<""", RegexOption.IGNORE_CASE),
+            Regex("""<span[^>]*class=["']valor["'][^>]*>([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80})</span>""")
+        )
+        for (p in patterns) {
+            val m = p.find(html) ?: continue
+            val clean = decodeHtml(stripTags(m.groupValues[1])).trim()
+            if (clean.length in 2..90 && !clean.contains("לצפייה")) return clean
+        }
+        return ""
+    }
+
+    private fun extractImdbId(html: String): String {
+        val m = Regex("""imdb\.com/title/(tt\d{7,9})""", RegexOption.IGNORE_CASE).find(html)
+            ?: Regex("""["'](tt\d{7,9})["']""").find(html)
+        return m?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun extractTmdbId(html: String): String {
+        val m = Regex("""themoviedb\.org/(?:movie|tv)/(\d{2,9})""", RegexOption.IGNORE_CASE).find(html)
+            ?: Regex("""data-tmdb=["'](\d{2,9})["']""", RegexOption.IGNORE_CASE).find(html)
+        return m?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun resolveImdbIdQuick(queryTitle: String, year: String): String {
+        val clean = queryTitle.trim()
+        if (clean.length < 2) return ""
+        val firstChar = clean.lowercase().firstOrNull { it in 'a'..'z' || it in '0'..'9' } ?: 'x'
+        val enc = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val raw = httpGet("https://v3.sg.media-imdb.com/suggestion/$firstChar/$enc.json") ?: return ""
+        return runCatching {
+            val arr = JSONObject(raw).optJSONArray("d") ?: return@runCatching ""
+            var fallbackId = ""
+            for (i in 0 until arr.length().coerceAtMost(8)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (!id.startsWith("tt")) continue
+                val qid = o.optString("qid").lowercase()
+                val isTitle = qid.isBlank() || qid.contains("movie") || qid.contains("tv") || qid.contains("short") || qid.contains("video")
+                if (!isTitle) continue
+                if (fallbackId.isBlank()) fallbackId = id
+                val y = o.optInt("y", 0).toString()
+                if (year.isNotBlank() && (y == year || (year.toIntOrNull() != null && kotlin.math.abs((y.toIntOrNull() ?: 0) - year.toInt()) <= 1))) {
+                    return@runCatching id
+                }
+            }
+            fallbackId
+        }.getOrDefault("")
+    }
+
+    private fun buildDirectEmbedServers(imdbId: String, tmdbId: String, isSeries: Boolean): List<MovieServerOption> {
+        val out = mutableListOf<MovieServerOption>()
+        val media = if (isSeries) "tv" else "movie"
+        if (imdbId.isNotBlank()) {
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrc_to_$imdbId",
+                    label = "שרת ישיר 1 (HD מהיר)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.xyz/embed/$media/$imdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrc_me_$imdbId",
+                    label = "שרת ישיר 2 (VidSrc)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$imdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_multiembed_$imdbId",
+                    label = "שרת ישיר 3 (SuperEmbed)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://multiembed.mov/?video_id=$imdbId"
+                )
+            )
+        } else if (tmdbId.isNotBlank()) {
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrc_tmdb_$tmdbId",
+                    label = "שרת ישיר 1 (HD מהיר)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.xyz/embed/$media?tmdb=$tmdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrccc_tmdb_$tmdbId",
+                    label = "שרת ישיר 2 (VidSrc)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$tmdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_multiembed_tmdb_$tmdbId",
+                    label = "שרת ישיר 3 (SuperEmbed)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
+                )
+            )
+        }
+        return out
+    }
+
     private fun extractDooPlayServerOptions(html: String, base: String): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
-        val liRegex = Regex("""<li[^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)</li>""", RegexOption.IGNORE_CASE)
-        for ((idx, m) in liRegex.findAll(html).withIndex()) {
+        val tagRegex = Regex("""<(?:li|div|a) [^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)</(?:li|div|a)>""", RegexOption.IGNORE_CASE)
+        for ((idx, m) in tagRegex.findAll(html).withIndex()) {
             val full = m.value
             val postId = Regex("""data-post=["']([^"']+)["']""").find(full)?.groupValues?.getOrNull(1).orEmpty()
             val nume = Regex("""data-nume=["']([^"']+)["']""").find(full)?.groupValues?.getOrNull(1).orEmpty()
@@ -1748,7 +1926,7 @@ object DooPlayMoviesRepository {
             val serverSpan = Regex("""<span[^>]*class=["']server["'][^>]*>([\s\S]*?)</span>""").find(full)?.groupValues?.getOrNull(1)
                 ?.let { decodeHtml(stripTags(it)).trim() }.orEmpty()
             val label = listOf(titleSpan, serverSpan).filter { it.isNotBlank() }.joinToString(" • ")
-                .ifBlank { "שרת ${idx + 1}" }
+                .ifBlank { "שרת מקור ${idx + 1}" }
 
             out.add(
                 MovieServerOption(
@@ -1767,10 +1945,13 @@ object DooPlayMoviesRepository {
 
     private fun extractInlineIframes(html: String, base: String): List<String> {
         val out = mutableListOf<String>()
-        val regex = Regex("""<iframe[^>]+(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val regex = Regex("""<iframe[^>]+(?:data-litespeed-src|data-lazy-src|data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         for (m in regex.findAll(html)) {
             val raw = m.groupValues[1].trim()
-            if (raw.isBlank() || raw.startsWith("about:") || raw.contains("facebook.com", true) || raw.contains("doubleclick", true) || raw.contains("googlesyndication", true)) {
+            if (raw.isBlank() || raw.startsWith("about:") || raw.contains("facebook.com", true) ||
+                raw.contains("doubleclick", true) || raw.contains("googlesyndication", true) ||
+                raw.contains("googletagmanager", true) || raw.contains("youtube.com/embed", true)
+            ) {
                 continue
             }
             val u = resolveUrl(raw, base)
