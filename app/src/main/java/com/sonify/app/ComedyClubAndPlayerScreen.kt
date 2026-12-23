@@ -1088,7 +1088,7 @@ fun ComedyClubHubScreen(
                                                         Intent.createChooser(
                                                             Intent(Intent.ACTION_SEND).apply {
                                                                 type = "text/plain"
-                                                                putExtra(Intent.EXTRA_TEXT, "Sonify Comedy Club: $shareUrl")
+                                                                putExtra(Intent.EXTRA_TEXT, "OmniBeat Comedy Club: $shareUrl")
                                                             },
                                                             if (isEn) "Share Comedy Club" else "שתף מועדון קומדיה"
                                                         )
@@ -1643,7 +1643,7 @@ fun ComedyClubHubScreen(
                                                             Intent.createChooser(
                                                                 Intent(Intent.ACTION_SEND).apply {
                                                                     type = "text/plain"
-                                                                    putExtra(Intent.EXTRA_TEXT, "$fullJoke\n\n— ${currentJoke.sourceName} via Sonify")
+                                                                    putExtra(Intent.EXTRA_TEXT, "$fullJoke\n\n— ${currentJoke.sourceName} via OmniBeat")
                                                                 },
                                                                 if (isEn) "Share Joke" else "שתף בדיחה"
                                                             )
@@ -2777,3 +2777,5 @@ private fun formatComedyMs(ms: Long): String {
     val sec = (ms / 1000L).coerceAtLeast(0L)
     return "%d:%02d".format(sec / 60L, sec % 60L)
 }
+
+// OmniBeat — Every Sound. One Place.
