@@ -240,7 +240,7 @@ object WidgetActionBridge {
         val artBmp = if (artRaw != null) {
             renderRoundedSquareBitmap(artRaw, sizePx = 160, cornerPx = 22f)
         } else {
-            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = Color.parseColor("#1DB954"), bgEnd = Color.parseColor("#0D5C2B"), isHeart = false)
+            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = omniBeatGlassSafeParseColor("#1DB954"), bgEnd = omniBeatGlassSafeParseColor("#0D5C2B"), isHeart = false)
         }
         views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
@@ -295,7 +295,7 @@ object WidgetActionBridge {
                         else -> renderPlaceholderTile(
                             sizePx = 120,
                             cornerPx = 18f,
-                            bgStart = Color.parseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
+                            bgStart = omniBeatGlassSafeParseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
                             bgEnd = Color.parseColor("#181818"),
                             isHeart = false
                         )
@@ -450,7 +450,7 @@ object WidgetActionBridge {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
-        canvas.drawRoundRect(rect, cornerPx, cornerPx, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1DB954") })
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = omniBeatGlassSafeParseColor("#1DB954") })
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#121212")
             style = Paint.Style.STROKE

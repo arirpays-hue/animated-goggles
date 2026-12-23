@@ -156,7 +156,7 @@ object SonifyAppShortcuts {
     private fun renderSearchIconBitmap(): Bitmap {
         val (bmp, c) = newGradientCanvas(0xFF1F1F1F.toInt(), 0xFF121212.toInt())
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1DB954.toInt()
+            color = omniBeatGlassSafeColorInt(0xFF1DB954.toInt())
             style = Paint.Style.STROKE
             strokeWidth = 11f
             strokeCap = Paint.Cap.ROUND
@@ -187,7 +187,7 @@ object SonifyAppShortcuts {
     }
 
     private fun renderOfflineIconBitmap(): Bitmap {
-        val (bmp, c) = newGradientCanvas(0xFF007A5E.toInt(), 0xFF004D40.toInt())
+        val (bmp, c) = newGradientCanvas(omniBeatGlassSafeColorInt(0xFF007A5E.toInt()), omniBeatGlassSafeColorInt(0xFF004D40.toInt()))
         val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
@@ -207,7 +207,7 @@ object SonifyAppShortcuts {
     }
 
     private fun renderAiDjIconBitmap(): Bitmap {
-        val (bmp, c) = newGradientCanvas(0xFF1DB954.toInt(), 0xFF0D47A1.toInt())
+        val (bmp, c) = newGradientCanvas(omniBeatGlassSafeColorInt(0xFF1DB954.toInt()), 0xFF0D47A1.toInt())
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.FILL

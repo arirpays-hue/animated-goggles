@@ -90,7 +90,6 @@ fun drawOmniBeatVectorMarkNative(canvas: AndroidCanvas, cx: Float, cy: Float, ra
         strokeCap = AndroidPaint.Cap.ROUND
         strokeJoin = AndroidPaint.Join.ROUND
     }
-
     fill.shader = AndroidLinearGradient(
         cx - r, cy - r, cx + r, cy + r,
         intArrayOf(0xFFFF4D9E.toInt(), 0xFF9B51E0.toInt(), 0xFF2FA9F5.toInt(), 0xFF56E2FF.toInt()),
@@ -99,16 +98,13 @@ fun drawOmniBeatVectorMarkNative(canvas: AndroidCanvas, cx: Float, cy: Float, ra
     )
     canvas.drawCircle(cx, cy, r, fill)
     fill.shader = null
-
     fill.color = 0x52120C24
     canvas.drawCircle(cx, cy, r * 0.86f, fill)
-
     stroke.color = 0x58FFFFFF
     stroke.strokeWidth = (r * 0.025f).coerceAtLeast(0.8f)
     for (frac in floatArrayOf(0.82f, 0.68f, 0.54f)) {
         canvas.drawCircle(cx, cy, r * frac, stroke)
     }
-
     val tri = AndroidPath().apply {
         moveTo(cx - r * 0.24f, cy - r * 0.34f)
         lineTo(cx + r * 0.38f, cy)
@@ -123,11 +119,9 @@ fun drawOmniBeatVectorMarkNative(canvas: AndroidCanvas, cx: Float, cy: Float, ra
     )
     canvas.drawPath(tri, fill)
     fill.shader = null
-
     stroke.color = 0xEEFFFFFF.toInt()
     stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.2f)
     canvas.drawPath(tri, stroke)
-
     stroke.color = 0xA8FFFFFF.toInt()
     stroke.strokeWidth = (r * 0.05f).coerceAtLeast(1f)
     canvas.drawCircle(cx, cy, r - r * 0.03f, stroke)

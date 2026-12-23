@@ -1709,7 +1709,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     LowEndDeviceTurboBooster.computeInstantAccentColor(track)
                 } else {
                     val palette = Palette.from(bmp).maximumColorCount(if (turbo.isUltraLight) 8 else 16).generate()
-                    val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(0xFF1F3B33.toInt())))
+                    val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(omniBeatGlassSafeColorInt(0xFF1F3B33.toInt()))))
                     0xFF000000L or (picked.toLong() and 0x00FFFFFFL)
                 }
                 _uiState.update { it.copy(dynamicAccentColor = newAccentHex) }

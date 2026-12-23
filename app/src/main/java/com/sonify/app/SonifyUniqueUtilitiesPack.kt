@@ -1110,35 +1110,8 @@ fun SurpriseRouletteSheet(
                             .clip(CircleShape)
                             .clickable(enabled = !isSpinning) { spinWheel() }
                     ) {
-                        val n = entries.size
-                        val sweep = 360f / n.toFloat()
-                        val r = size.minDimension / 2f
-                        for (i in 0 until n) {
-                            val startAngle = wheelAngle + i * sweep
-                            drawArc(
-                                color = sliceColors[i % sliceColors.size],
-                                startAngle = startAngle,
-                                sweepAngle = sweep,
-                                useCenter = true,
-                                topLeft = Offset.Zero,
-                                size = size
-                            )
-                            drawArc(
-                                color = Color.Black.copy(alpha = 0.25f),
-                                startAngle = startAngle,
-                                sweepAngle = sweep,
-                                useCenter = true,
-                                topLeft = Offset.Zero,
-                                size = size,
-                                style = Stroke(width = 1.6.dp.toPx())
-                            )
-                        }
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.35f),
-                            radius = r - 1.dp.toPx(),
-                            style = Stroke(width = 2.5.dp.toPx())
-                        )
-                    }
+    drawOmniBeatVectorMark(size.width / 2f, size.height / 2f, minOf(size.width, size.height) / 2f)
+}
 
                     // Center Spin Hub
                     Box(

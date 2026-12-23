@@ -33,8 +33,8 @@ import androidx.compose.ui.unit.sp
 private val RepeatNavyBg = Color(0xFF282E80)
 private val RepeatNavyDark = Color(0xFF1E2366)
 private val RepeatPinkAccent = Color(0xFFF22E97)
-private val BlendMintLight = Color(0xFF9DD5A3)
-private val BlendMintDeep = Color(0xFF66BA72)
+private val BlendMintLight = omniBeatGlassSafeColor(Color(0xFF9DD5A3))
+private val BlendMintDeep = omniBeatGlassSafeColor(Color(0xFF66BA72))
 
 /**
  * Builds the Spotify-style "חוזר חלילה" (On Repeat) playlist from most-played & recent tracks.

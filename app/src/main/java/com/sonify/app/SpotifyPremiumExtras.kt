@@ -232,7 +232,7 @@ object LyricsQuoteCardExporter {
         canvas.restore()
 
         // Footer Sonify Brand Pill
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1DB954.toInt() }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = omniBeatGlassSafeColorInt(0xFF1DB954.toInt()) }
         canvas.drawCircle(124f, h - 134f, 18f, pillPaint)
         val brandPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
@@ -260,8 +260,8 @@ fun LyricsQuoteCardShareSheet(
     val scope = rememberCoroutineScope()
     val themes = remember(accentHex) {
         listOf(
-            accentHex.toInt() to 0xFF101816.toInt(),
-            0xFF1DB954.toInt() to 0xFF0A3D24.toInt(),
+            accentHex.toInt() to omniBeatGlassSafeColorInt(0xFF101816.toInt()),
+            omniBeatGlassSafeColorInt(0xFF1DB954.toInt()) to omniBeatGlassSafeColorInt(0xFF0A3D24.toInt()),
             0xFFE8115B.toInt() to 0xFF4A0A26.toInt(),
             0xFF450AF5.toInt() to 0xFF15103B.toInt(),
             0xFFD84000.toInt() to 0xFF3E1405.toInt()
