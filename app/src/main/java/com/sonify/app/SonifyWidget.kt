@@ -17,23 +17,60 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 
 object WidgetActionBridge {
     private const val PREF_NAME = "sonify_widget_state_v1"
+
+    // Cohesive OmniBeat Default Liquid-Glass Palette (Pink -> Violet -> Cyan-Blue)
+    private const val DEFAULT_CARD_START = 0xFF2B133D.toInt()
+    private const val DEFAULT_CARD_MID = 0xFF171333.toInt()
+    private const val DEFAULT_CARD_END = 0xFF0E2647.toInt()
+    private const val DEFAULT_ORB_START = 0xFFFF4D9E.toInt()
+    private const val DEFAULT_ORB_MID = 0xFF9B51E0.toInt()
+    private const val DEFAULT_ORB_END = 0xFF2FA9F5.toInt()
+    private const val LEGACY_DEFAULT_ACCENT = 0xFF6E655B.toInt()
 
     var onPrev: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
     var onLike: (() -> Unit)? = null
 
+    private data class SongWidgetColors(
+        val cardStart: Int,
+        val cardMid: Int,
+        val cardEnd: Int,
+        val orbStart: Int,
+        val orbMid: Int,
+        val orbEnd: Int
+    )
+
+    private val defaultColors = SongWidgetColors(
+        cardStart = DEFAULT_CARD_START,
+        cardMid = DEFAULT_CARD_MID,
+        cardEnd = DEFAULT_CARD_END,
+        orbStart = DEFAULT_ORB_START,
+        orbMid = DEFAULT_ORB_MID,
+        orbEnd = DEFAULT_ORB_END
+    )
+
     private val artCache = LruCache<String, Bitmap>(12)
+    private val songPaletteCache = LruCache<String, SongWidgetColors>(16)
+
     @Volatile private var prefsLoaded: Boolean = false
     @Volatile private var lastTitle: String = "OmniBeat"
     @Volatile private var lastArtist: String = "לחץ להפעלה"
     @Volatile private var lastArtworkUrl: String = ""
     @Volatile private var lastPlaying: Boolean = false
     @Volatile private var lastLiked: Boolean = false
-    @Volatile private var lastAccentColor: Int = Color.parseColor("#6E655B")
+    @Volatile private var hasSongPalette: Boolean = false
+    @Volatile private var lastCardStartColor: Int = DEFAULT_CARD_START
+    @Volatile private var lastCardMidColor: Int = DEFAULT_CARD_MID
+    @Volatile private var lastCardEndColor: Int = DEFAULT_CARD_END
+    @Volatile private var lastOrbStartColor: Int = DEFAULT_ORB_START
+    @Volatile private var lastOrbMidColor: Int = DEFAULT_ORB_MID
+    @Volatile private var lastOrbEndColor: Int = DEFAULT_ORB_END
+
     private data class PersistedWidgetTile(
         val artworkUrl: String,
         val playlistId: String?,
@@ -45,6 +82,16 @@ object WidgetActionBridge {
     @Volatile private var lastRenderedSignature: String = ""
     @Volatile private var lastToggleBroadcastMs: Long = 0L
 
+    private fun applyPalette(colors: SongWidgetColors, isFromSong: Boolean) {
+        hasSongPalette = isFromSong
+        lastCardStartColor = colors.cardStart
+        lastCardMidColor = colors.cardMid
+        lastCardEndColor = colors.cardEnd
+        lastOrbStartColor = colors.orbStart
+        lastOrbMidColor = colors.orbMid
+        lastOrbEndColor = colors.orbEnd
+    }
+
     private fun ensureStateLoaded(context: Context) {
         if (prefsLoaded) return
         synchronized(this) {
@@ -53,7 +100,23 @@ object WidgetActionBridge {
                 val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 lastTitle = p.getString("title", "OmniBeat")?.ifBlank { "OmniBeat" } ?: "OmniBeat"
                 lastArtist = p.getString("artist", "לחץ להפעלה")?.ifBlank { "לחץ להפעלה" } ?: "לחץ להפעלה"
-                lastAccentColor = p.getInt("accent", Color.parseColor("#6E655B"))
+                val savedHasPalette = p.getBoolean("has_song_palette_v2", false)
+                val savedLegacyAccent = p.getInt("accent", LEGACY_DEFAULT_ACCENT)
+                if (savedHasPalette && savedLegacyAccent != LEGACY_DEFAULT_ACCENT) {
+                    applyPalette(
+                        SongWidgetColors(
+                            cardStart = p.getInt("card_start", DEFAULT_CARD_START),
+                            cardMid = p.getInt("card_mid", DEFAULT_CARD_MID),
+                            cardEnd = p.getInt("card_end", DEFAULT_CARD_END),
+                            orbStart = p.getInt("orb_start", DEFAULT_ORB_START),
+                            orbMid = p.getInt("orb_mid", DEFAULT_ORB_MID),
+                            orbEnd = p.getInt("orb_end", DEFAULT_ORB_END)
+                        ),
+                        isFromSong = true
+                    )
+                } else {
+                    applyPalette(defaultColors, isFromSong = false)
+                }
                 val rawTiles = p.getString("quick_tiles_json", "[]").orEmpty()
                 val arr = JSONArray(rawTiles)
                 persistedTiles = buildList {
@@ -111,24 +174,90 @@ object WidgetActionBridge {
                 .edit()
                 .putString("title", lastTitle)
                 .putString("artist", lastArtist)
-                .putInt("accent", lastAccentColor)
+                .putBoolean("has_song_palette_v2", hasSongPalette)
+                .putInt("accent", lastCardMidColor)
+                .putInt("card_start", lastCardStartColor)
+                .putInt("card_mid", lastCardMidColor)
+                .putInt("card_end", lastCardEndColor)
+                .putInt("orb_start", lastOrbStartColor)
+                .putInt("orb_mid", lastOrbMidColor)
+                .putInt("orb_end", lastOrbEndColor)
                 .apply()
         }
+    }
+
+    private fun colorDistance(c1: Int, c2: Int): Int {
+        return abs(Color.red(c1) - Color.red(c2)) +
+            abs(Color.green(c1) - Color.green(c2)) +
+            abs(Color.blue(c1) - Color.blue(c2))
+    }
+
+    private fun shiftAndTuneOrbColor(color: Int, hueDelta: Float, minSat: Float, maxSat: Float, minVal: Float, maxVal: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        val isMonochrome = hsv[1] < 0.08f
+        if (isMonochrome) {
+            hsv[1] = 0.06f
+            hsv[2] = hsv[2].coerceIn(minVal * 0.88f, maxVal)
+        } else {
+            hsv[0] = ((hsv[0] + hueDelta) % 360f + 360f) % 360f
+            hsv[1] = hsv[1].coerceIn(minSat, maxSat)
+            hsv[2] = hsv[2].coerceIn(minVal, maxVal)
+        }
+        return Color.HSVToColor(255, hsv)
+    }
+
+    private fun extractSongColors(bitmap: Bitmap): SongWidgetColors {
+        val palette = Palette.from(bitmap).generate()
+        val rawCard = palette.getMutedColor(
+            palette.getDarkMutedColor(
+                palette.getDarkVibrantColor(DEFAULT_CARD_MID)
+            )
+        )
+
+        val candidates = listOfNotNull(
+            palette.vibrantSwatch?.rgb,
+            palette.lightVibrantSwatch?.rgb,
+            palette.dominantSwatch?.rgb,
+            palette.darkVibrantSwatch?.rgb,
+            palette.lightMutedSwatch?.rgb,
+            palette.mutedSwatch?.rgb
+        )
+
+        val primaryRaw = candidates.firstOrNull() ?: rawCard
+        val secondaryRaw = candidates.drop(1).firstOrNull { colorDistance(it, primaryRaw) > 75 }
+            ?: shiftAndTuneOrbColor(primaryRaw, hueDelta = 42f, minSat = 0.45f, maxSat = 0.92f, minVal = 0.72f, maxVal = 0.98f)
+        val midRaw = candidates.drop(1).firstOrNull {
+            colorDistance(it, primaryRaw) > 45 && colorDistance(it, secondaryRaw) > 45
+        } ?: blendColors(primaryRaw, secondaryRaw, 0.50f)
+
+        val orbStart = shiftAndTuneOrbColor(primaryRaw, hueDelta = 0f, minSat = 0.48f, maxSat = 0.94f, minVal = 0.80f, maxVal = 1.00f)
+        val orbMid = shiftAndTuneOrbColor(midRaw, hueDelta = 0f, minSat = 0.44f, maxSat = 0.88f, minVal = 0.56f, maxVal = 0.82f)
+        val orbEnd = shiftAndTuneOrbColor(secondaryRaw, hueDelta = 0f, minSat = 0.50f, maxSat = 0.95f, minVal = 0.74f, maxVal = 0.98f)
+
+        // Cohesive dark glass card gradient matched directly to the song's orb tones
+        val cardStart = blendColors(orbStart, 0xFF120E1D.toInt(), 0.72f)
+        val cardMid = blendColors(rawCard, 0xFF100E1B.toInt(), 0.62f)
+        val cardEnd = blendColors(orbEnd, 0xFF0A1224.toInt(), 0.74f)
+
+        return SongWidgetColors(
+            cardStart = cardStart,
+            cardMid = cardMid,
+            cardEnd = cardEnd,
+            orbStart = orbStart,
+            orbMid = orbMid,
+            orbEnd = orbEnd
+        )
     }
 
     fun setArtworkBitmap(url: String, bitmap: Bitmap) {
         if (url.isBlank() || bitmap.isRecycled) return
         artCache.put(url, bitmap)
         runCatching {
-            val palette = Palette.from(bitmap).generate()
-            val rawColor = palette.getMutedColor(
-                palette.getDarkMutedColor(
-                    palette.getDarkVibrantColor(Color.parseColor("#5E564E"))
-                )
-            )
-            // Soft warm Spotify-style widget surface tone
-            lastAccentColor = blendColors(rawColor, Color.parseColor("#2A2622"), 0.24f)
-            // Force next updateWidget to pick up newly loaded artwork & extracted accent color
+            val colors = extractSongColors(bitmap)
+            songPaletteCache.put(url, colors)
+            applyPalette(colors, isFromSong = true)
+            // Force next updateWidget to pick up newly loaded artwork & extracted song palette
             lastRenderedSignature = ""
         }
     }
@@ -156,8 +285,24 @@ object WidgetActionBridge {
     ) {
         val nextTitle = title.ifBlank { "OmniBeat" }
         val nextArtist = artist.ifBlank { "OmniBeat" }
-        val hasArt = artworkUrl.isNotBlank() && (artCache.get(artworkUrl)?.isRecycled == false)
-        val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$lastAccentColor|$hasArt"
+        val cachedArt = artworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+        val hasArt = cachedArt != null
+
+        // Sync song-specific palette when artwork exists, or restore full cohesive OmniBeat default palette
+        if (artworkUrl.isNotBlank()) {
+            val cachedColors = songPaletteCache.get(artworkUrl) ?: cachedArt?.let { bmp ->
+                runCatching { extractSongColors(bmp) }.getOrNull()?.also { songPaletteCache.put(artworkUrl, it) }
+            }
+            if (cachedColors != null) {
+                applyPalette(cachedColors, isFromSong = true)
+            } else if (!hasSongPalette) {
+                applyPalette(defaultColors, isFromSong = false)
+            }
+        } else {
+            applyPalette(defaultColors, isFromSong = false)
+        }
+
+        val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
         if (sig == lastRenderedSignature) return
 
         lastTitle = nextTitle
@@ -203,9 +348,23 @@ object WidgetActionBridge {
 
         val views = RemoteViews(context.packageName, R.layout.sonify_widget)
 
-        // 1. Dynamic Spotify-style rounded card background (sized safely to stay well below Binder IPC limit!)
+        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+        val activeColors = if (artRaw != null || hasSongPalette) {
+            SongWidgetColors(
+                cardStart = lastCardStartColor,
+                cardMid = lastCardMidColor,
+                cardEnd = lastCardEndColor,
+                orbStart = lastOrbStartColor,
+                orbMid = lastOrbMidColor,
+                orbEnd = lastOrbEndColor
+            )
+        } else {
+            defaultColors
+        }
+
+        // 1. Cohesive Liquid-Glass rounded card background matched to the active palette (OmniBeat Default OR Song Palette)
         val bgBmp = renderWidgetCardBackground(
-            baseColor = lastAccentColor,
+            colors = activeColors,
             widthPx = 480,
             heightPx = if (isExpanded) 230 else 110,
             cornerPx = 28f,
@@ -217,39 +376,59 @@ object WidgetActionBridge {
         views.setTextViewText(R.id.widget_title, lastTitle)
         views.setTextViewText(R.id.widget_artist, lastArtist)
 
-        // 3. Toggle Compact vs Expanded Controls & 5-Tile Shelf
+        // 3. Hide separate top-left logo — the 3D Liquid-Glass OmniBeat Orb IS the dynamic Play/Pause button!
+        views.setViewVisibility(R.id.widget_logo_btn, View.GONE)
         views.setViewVisibility(R.id.widget_compact_controls, if (isExpanded) View.GONE else View.VISIBLE)
         views.setViewVisibility(R.id.widget_expanded_controls, if (isExpanded) View.VISIBLE else View.GONE)
         views.setViewVisibility(R.id.widget_shelf, if (isExpanded) View.VISIBLE else View.GONE)
 
-        // 4. Crisp Vector-Rendered Controls (Big white circular Play/Pause, Prev, Next, Logo)
-        val logoBmp = renderWavesLogo(sizePx = 64, circleColor = Color.WHITE, waveColor = lastAccentColor)
-        val playCircleBmp = renderPlayPauseCircle(sizePx = 112, isPlaying = lastPlaying, iconColor = lastAccentColor)
-        val prevBmp = renderSkipIcon(sizePx = 84, isNext = false, tint = Color.parseColor("#E6FFFFFF"))
-        val nextBmp = renderSkipIcon(sizePx = 84, isNext = true, tint = Color.WHITE)
+        // 4. Dynamic 3D Liquid-Glass Play/Pause Orb + Harmonized Prev/Next Controls
+        val playOrbExpandedBmp = renderDynamicPlayPauseOrb(
+            sizePx = 144,
+            isPlaying = lastPlaying,
+            startColor = activeColors.orbStart,
+            midColor = activeColors.orbMid,
+            endColor = activeColors.orbEnd
+        )
+        val playOrbCompactBmp = renderDynamicPlayPauseOrb(
+            sizePx = 116,
+            isPlaying = lastPlaying,
+            startColor = activeColors.orbStart,
+            midColor = activeColors.orbMid,
+            endColor = activeColors.orbEnd
+        )
+        val prevTint = withAlpha(blendColors(Color.WHITE, activeColors.orbStart, 0.16f), 236)
+        val nextTint = withAlpha(blendColors(Color.WHITE, activeColors.orbEnd, 0.16f), 248)
+        val prevBmp = renderSkipIcon(sizePx = 84, isNext = false, tint = prevTint)
+        val nextBmp = renderSkipIcon(sizePx = 84, isNext = true, tint = nextTint)
 
-        views.setImageViewBitmap(R.id.widget_logo_btn, logoBmp)
-        views.setImageViewBitmap(R.id.widget_play_compact, playCircleBmp)
+        views.setImageViewBitmap(R.id.widget_play_compact, playOrbCompactBmp)
         views.setImageViewBitmap(R.id.widget_next_compact, nextBmp)
         views.setImageViewBitmap(R.id.widget_prev_expanded, prevBmp)
-        views.setImageViewBitmap(R.id.widget_play_expanded, playCircleBmp)
+        views.setImageViewBitmap(R.id.widget_play_expanded, playOrbExpandedBmp)
         views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
 
-        // 5. Rounded Album Artwork (guarded against recycled Bitmaps!)
-        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+        // 5. Rounded Album Artwork (default placeholder matches OmniBeat's exact Pink -> Violet -> Blue palette!)
         val artBmp = if (artRaw != null) {
             renderRoundedSquareBitmap(artRaw, sizePx = 160, cornerPx = 22f)
         } else {
-            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = omniBeatGlassSafeParseColor("#1DB954"), bgEnd = omniBeatGlassSafeParseColor("#0D5C2B"), isHeart = false)
+            renderPlaceholderTile(
+                sizePx = 160,
+                cornerPx = 22f,
+                bgStart = activeColors.orbStart,
+                bgMid = activeColors.orbMid,
+                bgEnd = activeColors.orbEnd,
+                isHeart = false
+            )
         }
         views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
-        // 6. Click Actions (Each icon leads directly to what it represents!)
+        // 6. Click Actions
         val openNowPlayingPi = SonifyWidgetIntents.buildNowPlayingPendingIntent(context)
         val openHomePi = SonifyWidgetIntents.buildHomePendingIntent(context)
+        views.setOnClickPendingIntent(R.id.widget_bg_image, openHomePi)
         views.setOnClickPendingIntent(R.id.widget_text_box, openNowPlayingPi)
         views.setOnClickPendingIntent(R.id.widget_artwork, openNowPlayingPi)
-        views.setOnClickPendingIntent(R.id.widget_logo_btn, openHomePi)
 
         val playPi = broadcastPi(context, 11, SonifyWidget.ACTION_PLAY_PAUSE)
         val nextPi = broadcastPi(context, 12, SonifyWidget.ACTION_NEXT)
@@ -261,20 +440,21 @@ object WidgetActionBridge {
         views.setOnClickPendingIntent(R.id.widget_next_expanded, nextPi)
         views.setOnClickPendingIntent(R.id.widget_prev_expanded, prevPi)
 
-        // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode)
+        // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode — all default tiles harmonized with OmniBeat palette!)
         if (isExpanded) {
             val tileViewIds = listOf(R.id.widget_tile_0, R.id.widget_tile_1, R.id.widget_tile_2, R.id.widget_tile_3, R.id.widget_tile_4)
             val liveTiles = quickTiles
             val savedTiles = persistedTiles
             for (i in 0 until 5) {
                 val viewId = tileViewIds[i]
-                // Rightmost tile (index 4) is always Liked Songs purple gradient with white heart!
+                // Rightmost tile (index 4): Liked Songs harmonized with the active OmniBeat / song palette
                 if (i == 4) {
                     val likedTileBmp = renderPlaceholderTile(
                         sizePx = 120,
                         cornerPx = 18f,
-                        bgStart = Color.parseColor("#4F33F5"),
-                        bgEnd = Color.parseColor("#9DA8F8"),
+                        bgStart = blendColors(0xFF5D38F5.toInt(), activeColors.orbStart, 0.25f),
+                        bgMid = blendColors(0xFF8B5CF6.toInt(), activeColors.orbMid, 0.30f),
+                        bgEnd = blendColors(0xFFD964E8.toInt(), activeColors.orbEnd, 0.22f),
                         isHeart = true
                     )
                     views.setImageViewBitmap(viewId, likedTileBmp)
@@ -291,14 +471,22 @@ object WidgetActionBridge {
 
                     val tileBmp = when {
                         tileRaw != null -> renderRoundedSquareBitmap(tileRaw, 120, 18f)
-                        i == 1 -> renderWavesTile(120, 18f)
-                        else -> renderPlaceholderTile(
-                            sizePx = 120,
-                            cornerPx = 18f,
-                            bgStart = omniBeatGlassSafeParseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
-                            bgEnd = Color.parseColor("#181818"),
-                            isHeart = false
-                        )
+                        i == 1 -> renderWavesTile(120, 18f, activeColors)
+                        else -> {
+                            val (tStart, tMid, tEnd) = when (i % 4) {
+                                0 -> Triple(activeColors.orbEnd, blendColors(activeColors.orbEnd, activeColors.cardEnd, 0.45f), activeColors.cardEnd)
+                                2 -> Triple(activeColors.orbMid, blendColors(activeColors.orbMid, activeColors.cardMid, 0.45f), activeColors.cardMid)
+                                else -> Triple(activeColors.orbStart, blendColors(activeColors.orbStart, activeColors.cardStart, 0.45f), activeColors.cardStart)
+                            }
+                            renderPlaceholderTile(
+                                sizePx = 120,
+                                cornerPx = 18f,
+                                bgStart = tStart,
+                                bgMid = tMid,
+                                bgEnd = tEnd,
+                                isHeart = false
+                            )
+                        }
                     }
                     views.setImageViewBitmap(viewId, tileBmp)
 
@@ -329,30 +517,91 @@ object WidgetActionBridge {
         return Color.rgb(r, g, b)
     }
 
-    private fun renderWidgetCardBackground(baseColor: Int, widthPx: Int, heightPx: Int, cornerPx: Float, withBottomShelf: Boolean): Bitmap {
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return (alpha.coerceIn(0, 255) shl 24) or (color and 0x00FFFFFF)
+    }
+
+    private fun renderWidgetCardBackground(
+        colors: SongWidgetColors,
+        widthPx: Int,
+        heightPx: Int,
+        cornerPx: Float,
+        withBottomShelf: Boolean
+    ): Bitmap {
         val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val rect = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
+        val w = widthPx.toFloat()
+        val h = heightPx.toFloat()
+        val rect = RectF(0f, 0f, w, h)
         val clipPath = Path().apply { addRoundRect(rect, cornerPx, cornerPx, Path.Direction.CW) }
         canvas.clipPath(clipPath)
 
-        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // 1. Rich 3-stop diagonal base gradient matching the active palette
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, 0f, widthPx.toFloat(), heightPx.toFloat(),
-                blendColors(baseColor, Color.WHITE, 0.08f),
-                blendColors(baseColor, Color.BLACK, 0.14f),
+                0f, 0f, w, h,
+                intArrayOf(colors.cardStart, colors.cardMid, colors.cardEnd),
+                floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(rect, topPaint)
+        canvas.drawRect(rect, basePaint)
 
+        // 2. Soft ambient dual-corner Liquid-Glass glow pools (start top-left, end bottom-right)
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        glowPaint.shader = RadialGradient(
+            w * 0.14f, h * 0.14f, w * 0.52f,
+            intArrayOf(withAlpha(colors.orbStart, 72), withAlpha(colors.orbStart, 18), 0x00000000),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(rect, glowPaint)
+
+        glowPaint.shader = RadialGradient(
+            w * 0.88f, h * 0.78f, w * 0.55f,
+            intArrayOf(withAlpha(colors.orbEnd, 68), withAlpha(colors.orbEnd, 16), 0x00000000),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(rect, glowPaint)
+
+        // 3. Harmonized translucent bottom quick-shortcuts shelf
         if (withBottomShelf) {
-            val shelfTop = heightPx * 0.63f
+            val shelfTop = h * 0.63f
             val shelfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(66, 0, 0, 0)
+                color = withAlpha(blendColors(colors.cardMid, Color.BLACK, 0.72f), 112)
             }
-            canvas.drawRect(0f, shelfTop, widthPx.toFloat(), heightPx.toFloat(), shelfPaint)
+            canvas.drawRect(0f, shelfTop, w, h, shelfPaint)
+
+            val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, shelfTop, w, shelfTop,
+                    intArrayOf(withAlpha(colors.orbStart, 70), 0x33FFFFFF, withAlpha(colors.orbEnd, 70)),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                strokeWidth = 1.5f
+            }
+            canvas.drawLine(0f, shelfTop, w, shelfTop, dividerPaint)
         }
+
+        // 4. Subtle Liquid-Glass outer bevel rim around the card
+        val rimRect = RectF(1f, 1f, w - 1f, h - 1f)
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            shader = LinearGradient(
+                0f, 0f, w, h,
+                intArrayOf(
+                    withAlpha(blendColors(colors.orbStart, Color.WHITE, 0.55f), 110),
+                    0x2AFFFFFF,
+                    withAlpha(blendColors(colors.orbEnd, Color.WHITE, 0.55f), 110)
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rimRect, cornerPx, cornerPx, rimPaint)
         return bmp
     }
 
@@ -371,33 +620,161 @@ object WidgetActionBridge {
         return out
     }
 
-    private fun renderPlayPauseCircle(sizePx: Int, isPlaying: Boolean, iconColor: Int): Bitmap {
+    /**
+     * Renders OmniBeat's 3D Liquid-Glass Orb as an interactive Play / Pause button
+     * whose entire gradient palette dynamically adapts to the current song's artwork
+     * (or OmniBeat's cohesive Pink -> Violet -> Blue default palette).
+     */
+    private fun renderDynamicPlayPauseOrb(
+        sizePx: Int,
+        isPlaying: Boolean,
+        startColor: Int,
+        midColor: Int,
+        endColor: Int
+    ): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val r = sizePx / 2f
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F5F5F5") }
-        canvas.drawCircle(r, r, r - 2f, bgPaint)
+        val cx = sizePx / 2f
+        val cy = sizePx / 2f
+        val r = (sizePx / 2f) * 0.92f
 
-        val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = blendColors(iconColor, Color.BLACK, 0.35f)
-            style = Paint.Style.FILL
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
+
+        val brightStart = blendColors(startColor, Color.WHITE, 0.42f)
+        val brightEnd = blendColors(endColor, Color.WHITE, 0.42f)
+        val deepCore = blendColors(midColor, Color.BLACK, 0.72f)
+
+        // 0. Subtle ambient elevation shadow beneath orb
+        fill.shader = RadialGradient(
+            cx, cy + r * 0.08f, r * 1.07f,
+            intArrayOf(0x55000000, 0x22000000, 0x00000000),
+            floatArrayOf(0.75f, 0.90f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy + r * 0.06f, r * 1.04f, fill)
+        fill.shader = null
+
+        // 1. Dynamic 3D Liquid-Glass Sphere Base (Start -> Mid -> End)
+        fill.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            intArrayOf(startColor, midColor, endColor, brightEnd),
+            floatArrayOf(0f, 0.46f, 0.84f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, fill)
+        fill.shader = null
+
+        // 2. Deep translucent inner glass core for 3D depth & high icon contrast
+        fill.color = withAlpha(deepCore, 108)
+        canvas.drawCircle(cx, cy, r * 0.86f, fill)
+
+        // 3. Signature concentric etched glass soundwave rings
+        stroke.color = 0x5AFFFFFF
+        stroke.strokeWidth = (r * 0.026f).coerceAtLeast(1f)
+        for (frac in floatArrayOf(0.82f, 0.67f, 0.52f)) {
+            canvas.drawCircle(cx, cy, r * frac, stroke)
+        }
+
+        // 4. Upper glossy glass dome reflection
+        val dome = RectF(cx - r * 0.72f, cy - r * 0.88f, cx + r * 0.72f, cy - r * 0.08f)
+        fill.shader = LinearGradient(
+            0f, dome.top, 0f, dome.bottom,
+            intArrayOf(0x66FFFFFF, 0x16FFFFFF, 0x00FFFFFF),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawOval(dome, fill)
+        fill.shader = null
+
+        // 5. Dynamic Sculpted 3D Liquid-Glass Play Triangle OR Pause Bars
+        val glyphFillStart = blendColors(startColor, Color.WHITE, 0.80f)
+        val glyphFillEnd = blendColors(endColor, Color.WHITE, 0.80f)
+        val shadowDx = r * 0.04f
+        val shadowDy = r * 0.055f
+
         if (isPlaying) {
-            val barW = sizePx * 0.12f
-            val barH = sizePx * 0.38f
-            val gap = sizePx * 0.08f
-            val top = (sizePx - barH) / 2f
-            canvas.drawRoundRect(RectF(r - gap - barW, top, r - gap, top + barH), 6f, 6f, fgPaint)
-            canvas.drawRoundRect(RectF(r + gap, top, r + gap + barW, top + barH), 6f, 6f, fgPaint)
+            val barW = r * 0.24f
+            val barH = r * 0.66f
+            val gap = r * 0.12f
+            val top = cy - barH / 2f
+            val corner = barW * 0.36f
+            val leftBar = RectF(cx - gap - barW, top, cx - gap, top + barH)
+            val rightBar = RectF(cx + gap, top, cx + gap + barW, top + barH)
+
+            fill.color = 0x58060412
+            canvas.drawRoundRect(
+                RectF(leftBar.left + shadowDx, leftBar.top + shadowDy, leftBar.right + shadowDx, leftBar.bottom + shadowDy),
+                corner, corner, fill
+            )
+            canvas.drawRoundRect(
+                RectF(rightBar.left + shadowDx, rightBar.top + shadowDy, rightBar.right + shadowDx, rightBar.bottom + shadowDy),
+                corner, corner, fill
+            )
+
+            fill.shader = LinearGradient(
+                leftBar.left, top, rightBar.right, top + barH,
+                intArrayOf(withAlpha(glyphFillStart, 242), 0xF0FFFFFF.toInt(), withAlpha(glyphFillEnd, 242)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(leftBar, corner, corner, fill)
+            canvas.drawRoundRect(rightBar, corner, corner, fill)
+            fill.shader = null
+
+            stroke.shader = null
+            stroke.color = 0xF5FFFFFF.toInt()
+            stroke.strokeWidth = (r * 0.045f).coerceAtLeast(1.3f)
+            canvas.drawRoundRect(leftBar, corner, corner, stroke)
+            canvas.drawRoundRect(rightBar, corner, corner, stroke)
         } else {
-            val path = Path().apply {
-                moveTo(sizePx * 0.41f, sizePx * 0.31f)
-                lineTo(sizePx * 0.72f, sizePx * 0.50f)
-                lineTo(sizePx * 0.41f, sizePx * 0.69f)
+            val tri = Path().apply {
+                moveTo(cx - r * 0.23f, cy - r * 0.36f)
+                lineTo(cx + r * 0.40f, cy)
+                lineTo(cx - r * 0.23f, cy + r * 0.36f)
                 close()
             }
-            canvas.drawPath(path, fgPaint)
+            canvas.save()
+            canvas.translate(shadowDx, shadowDy)
+            fill.color = 0x58060412
+            canvas.drawPath(tri, fill)
+            canvas.restore()
+
+            fill.shader = LinearGradient(
+                cx - r * 0.24f, cy - r * 0.36f, cx + r * 0.40f, cy + r * 0.36f,
+                intArrayOf(withAlpha(glyphFillStart, 242), 0xF0FFFFFF.toInt(), withAlpha(glyphFillEnd, 242)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(tri, fill)
+            fill.shader = null
+
+            stroke.shader = null
+            stroke.color = 0xF5FFFFFF.toInt()
+            stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.4f)
+            canvas.drawPath(tri, stroke)
         }
+
+        // 6. Outer 3D Fresnel Liquid-Glass Rim matched to the active palette
+        stroke.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            intArrayOf(
+                withAlpha(brightStart, 242),
+                withAlpha(startColor, 215),
+                withAlpha(endColor, 215),
+                withAlpha(brightEnd, 242)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.4f)
+        canvas.drawCircle(cx, cy, r - r * 0.028f, stroke)
+        stroke.shader = null
+
         return bmp
     }
 
@@ -427,106 +804,58 @@ object WidgetActionBridge {
         return bmp
     }
 
-    private fun renderWavesLogo(sizePx: Int, @Suppress("UNUSED_PARAMETER") circleColor: Int, @Suppress("UNUSED_PARAMETER") waveColor: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val cx = sizePx / 2f
-        val cy = sizePx / 2f
-        val r = (sizePx / 2f) - 1.5f
-
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-
-        // 1. OmniBeat 3D Liquid-Glass Orb (Pink -> Violet -> Cyan-Blue)
-        fill.shader = LinearGradient(
-            cx - r, cy - r, cx + r, cy + r,
-            intArrayOf(0xFFFF4D9E.toInt(), 0xFF9B51E0.toInt(), 0xFF2FA9F5.toInt(), 0xFF56E2FF.toInt()),
-            floatArrayOf(0f, 0.48f, 0.82f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r, fill)
-        fill.shader = null
-
-        // 2. Deep translucent inner glass core
-        fill.color = 0x54120C24
-        canvas.drawCircle(cx, cy, r * 0.86f, fill)
-
-        // 3. Concentric etched glass soundwave rings
-        stroke.color = 0x62FFFFFF
-        stroke.strokeWidth = (r * 0.032f).coerceAtLeast(1f)
-        for (frac in floatArrayOf(0.82f, 0.67f, 0.52f)) {
-            canvas.drawCircle(cx, cy, r * frac, stroke)
-        }
-
-        // 4. Sculpted Liquid-Glass Play Triangle
-        val tri = Path().apply {
-            moveTo(cx - r * 0.24f, cy - r * 0.35f)
-            lineTo(cx + r * 0.39f, cy)
-            lineTo(cx - r * 0.24f, cy + r * 0.35f)
-            close()
-        }
-        fill.shader = LinearGradient(
-            cx - r * 0.25f, cy - r * 0.35f, cx + r * 0.39f, cy + r * 0.35f,
-            intArrayOf(0xF0FFE3F2.toInt(), 0xE2E3C8FF.toInt(), 0xF0B8EEFF.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(tri, fill)
-        fill.shader = null
-
-        stroke.color = 0xF2FFFFFF.toInt()
-        stroke.strokeWidth = (r * 0.06f).coerceAtLeast(1.3f)
-        canvas.drawPath(tri, stroke)
-
-        // 5. Crisp Fresnel glass outer rim
-        stroke.shader = LinearGradient(
-            cx - r, cy - r, cx + r, cy + r,
-            intArrayOf(0xF0FFD6EC.toInt(), 0xCCFF4D9E.toInt(), 0xCC56E2FF.toInt(), 0xF0E0F8FF.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.2f)
-        canvas.drawCircle(cx, cy, r - r * 0.03f, stroke)
-        stroke.shader = null
-        return bmp
-    }
-
-    private fun renderWavesTile(sizePx: Int, cornerPx: Float): Bitmap {
+    private fun renderWavesTile(sizePx: Int, cornerPx: Float, colors: SongWidgetColors): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, sizePx.toFloat(), sizePx.toFloat(),
-                intArrayOf(0xFF2B1238.toInt(), 0xFF151028.toInt(), 0xFF0E2340.toInt()),
+                intArrayOf(colors.cardStart, colors.cardMid, colors.cardEnd),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRoundRect(rect, cornerPx, cornerPx, bgPaint)
-        val logoSize = (sizePx * 0.76f).toInt().coerceAtLeast(24)
-        val logoBmp = renderWavesLogo(logoSize, Color.WHITE, Color.BLACK)
-        val offset = (sizePx - logoSize) / 2f
-        canvas.drawBitmap(logoBmp, offset, offset, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        val orbSize = (sizePx * 0.78f).toInt().coerceAtLeast(24)
+        val orbBmp = renderDynamicPlayPauseOrb(orbSize, isPlaying = false, colors.orbStart, colors.orbMid, colors.orbEnd)
+        val offset = (sizePx - orbSize) / 2f
+        canvas.drawBitmap(orbBmp, offset, offset, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         return bmp
     }
 
-    private fun renderPlaceholderTile(sizePx: Int, cornerPx: Float, bgStart: Int, bgEnd: Int, isHeart: Boolean): Bitmap {
+    private fun renderPlaceholderTile(
+        sizePx: Int,
+        cornerPx: Float,
+        bgStart: Int,
+        bgMid: Int,
+        bgEnd: Int,
+        isHeart: Boolean
+    ): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        val w = sizePx.toFloat()
+        val rect = RectF(0f, 0f, w, w)
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgStart, bgEnd, Shader.TileMode.CLAMP)
+            shader = LinearGradient(
+                0f, 0f, w, w,
+                intArrayOf(bgStart, bgMid, bgEnd),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
         canvas.drawRoundRect(rect, cornerPx, cornerPx, bgPaint)
 
+        // Subtle glass rim on placeholder tiles so they match the card & orb
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (sizePx * 0.018f).coerceAtLeast(1.2f)
+            color = 0x3DFFFFFF
+        }
+        canvas.drawRoundRect(RectF(1f, 1f, w - 1f, w - 1f), cornerPx, cornerPx, rimPaint)
+
         val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
         if (isHeart) {
-            val w = sizePx.toFloat()
             val heart = Path().apply {
                 moveTo(w * 0.50f, w * 0.72f)
                 cubicTo(w * 0.20f, w * 0.52f, w * 0.22f, w * 0.28f, w * 0.38f, w * 0.28f)
@@ -592,4 +921,4 @@ class SonifyWidget : AppWidgetProvider() {
             ACTION_LIKE -> WidgetActionBridge.onLike?.invoke() ?: wakeAppIfDead(context)
         }
     }
-} 
+}
