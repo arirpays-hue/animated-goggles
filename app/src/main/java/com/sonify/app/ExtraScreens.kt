@@ -77,18 +77,6 @@ private fun stripRawBlendLinkFromText(text: String): String {
         .trim()
 }
 
-private val OmniBlue = Color(0xFF2FA9F5)
-private val OmniViolet = Color(0xFF8B5CF6)
-private val OmniPink = Color(0xFFFF4D9E)
-
-private fun omniGlassGradBrush(alpha: Float = 1f): Brush = Brush.linearGradient(
-    listOf(
-        OmniBlue.copy(alpha = alpha),
-        OmniViolet.copy(alpha = alpha),
-        OmniPink.copy(alpha = alpha)
-    )
-)
-
 // =====================================================================
 // 1. WRAPPED & LISTENING STATS SHEET
 // =====================================================================
@@ -110,7 +98,6 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
     }
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val accent = lgAccent()
     val secondary = lgSecondary()
     val onAccent = lgOnAccent()
@@ -119,7 +106,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
             Box(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp))
                     .background(
-                        if (lg.isActive) omniGlassGradBrush()
+                        if (lg.isActive) Brush.linearGradient(listOf(accent, secondary, Color(0xFF0E1B36)))
                         else Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF1E3264)))
                     )
                     .then(if (lg.isActive) Modifier.liquidGlassTopBevel(20.dp) else Modifier)
@@ -148,7 +135,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${idx + 1}", color = brandAccent, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp))
+                        Text("${idx + 1}", color = SpotifyGreen, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp))
                         Text(artist, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("$plays ${str.t("השמעות", "plays")}", color = SpotifySubtle, fontSize = 12.sp)
                     }
@@ -172,7 +159,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
                             Text(trk.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(trk.artist, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1)
                         }
-                        Text("${plays}x", color = brandAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("${plays}x", color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -204,8 +191,6 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
 // =====================================================================
 @Composable
 fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
-    val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val str = state.strings
     var histQuery by remember { mutableStateOf("") }
     var histFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Songs, 2=Podcasts
@@ -237,7 +222,7 @@ fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
                     value = histQuery,
                     onValueChange = { histQuery = it },
                     placeholder = { Text(str.t("חפש בהיסטוריית השמעות...", "Search listening history..."), fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = brandAccent, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (histQuery.isNotEmpty()) {
                             IconButton(onClick = { histQuery = "" }) {
@@ -264,14 +249,14 @@ fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
                         item {
                             AssistChip(
                                 onClick = { vm.setShowHistorySheet(false); vm.playTrack(filteredHistory.first(), filteredHistory) },
-                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                                 label = { Text(str.t("נגן הכל", "Play All"), fontSize = 11.5.sp) }
                             )
                         }
                         item {
                             AssistChip(
                                 onClick = { vm.saveRecentHistoryAsPlaylist(filteredHistory) },
-                                leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                                leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                                 label = { Text(str.t("שמור כפלייליסט", "Save Playlist"), fontSize = 11.5.sp) }
                             )
                         }
@@ -428,7 +413,6 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     val chatSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val accent = lgAccent()
     val onAccent = lgOnAccent()
     ModalBottomSheet(
@@ -461,10 +445,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.Person, null, tint = brandAccent, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Rounded.Person, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
                             Text(
                                 text = state.settings.jamUserDisplayName.ifBlank { str.t("הגדר שם", "Set Name") },
-                                color = if (state.settings.jamUserDisplayName.isNotBlank()) SpotifyWhite else brandAccent,
+                                color = if (state.settings.jamUserDisplayName.isNotBlank()) SpotifyWhite else SpotifyGreen,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -474,11 +458,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         }
                     }
                     IconButton(onClick = { showAddRoomPanel = !showAddRoomPanel }, modifier = Modifier.size(36.dp)) {
-                        Icon(if (showAddRoomPanel) Icons.Rounded.Close else Icons.Rounded.PersonAdd, "New Room", tint = brandAccent, modifier = Modifier.size(21.dp))
+                        Icon(if (showAddRoomPanel) Icons.Rounded.Close else Icons.Rounded.PersonAdd, "New Room", tint = SpotifyGreen, modifier = Modifier.size(21.dp))
                     }
                     if (isLiveRoomActive) {
                         IconButton(onClick = { showDiagnosticsPanel = !showDiagnosticsPanel }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.NetworkCheck, "Network", tint = if (diag.anyConnected) brandAccent else Color(0xFFFFB74D), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.NetworkCheck, "Network", tint = if (diag.anyConnected) SpotifyGreen else Color(0xFFFFB74D), modifier = Modifier.size(20.dp))
                         }
                     }
                     if (activeFriendName != "כללי") {
@@ -510,7 +494,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 .background(
                                     when {
                                         state.settings.offlineMode -> Color(0xFFFF6B6B)
-                                        diag.anyConnected -> brandAccent
+                                        diag.anyConnected -> SpotifyGreen
                                         else -> Color(0xFFFFB74D)
                                     }
                                 )
@@ -524,7 +508,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             diag.anyConnected -> "${str.t("מחובר", "Connected")}: ${state.chatTransportSummary.ifBlank { "Mesh" }} • ${str.t("ממתין לחבר", "Waiting for peer")}"
                             else -> str.t("מתחבר לרשת התקשורת...", "Connecting to real-time mesh...")
                         },
-                        color = if (onlinePeers.isNotEmpty() || (isLiveRoomActive && diag.anyConnected)) brandAccent else SpotifySubtle,
+                        color = if (onlinePeers.isNotEmpty() || (isLiveRoomActive && diag.anyConnected)) SpotifyGreen else SpotifySubtle,
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -549,7 +533,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(str.t("ערוצי תקשורת חיים (הצפנת AES-256 מקצה לקצה)", "Live Encrypted Mesh Transports (AES-256 E2EE)"), color = brandAccent, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        Text(str.t("ערוצי תקשורת חיים (הצפנת AES-256 מקצה לקצה)", "Live Encrypted Mesh Transports (AES-256 E2EE)"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TransportStatusPill("MQTT-WS", diag.mqttConnected, diag.mqttBrokerName, Modifier.weight(1f))
                             TransportStatusPill("Relay-WS", diag.ntfyWsConnected, "12h", Modifier.weight(1f))
@@ -558,7 +542,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         diag.lastPingMs?.let { ms ->
                             Text(
                                 str.t("פינג אחרון מאומת: ${ms}ms (${diag.lastPingVia})", "Last verified round-trip ping: ${ms}ms (${diag.lastPingVia})"),
-                                color = brandAccent,
+                                color = SpotifyGreen,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -587,7 +571,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 modifier = Modifier.weight(0.9f).height(34.dp)
                             ) {
-                                Text(str.t("חבר מחדש", "Reconnect"), color = brandAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text(str.t("חבר מחדש", "Reconnect"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -626,7 +610,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 Text(fr.name, fontSize = 12.sp)
                                 if (unread > 0) {
                                     Box(
-                                        modifier = Modifier.clip(CircleShape).then(if (lg.isActive) Modifier.background(omniGlassGradBrush()) else Modifier.background(brandAccent)).padding(horizontal = 5.dp, vertical = 1.dp)
+                                        modifier = Modifier.clip(CircleShape).background(SpotifyGreen).padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
                                         Text("$unread", color = onAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                                     }
@@ -656,7 +640,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Headphones, null, tint = brandAccent, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                     Text(
                         text = str.t("${peerActivity.first} שומע עכשיו: ${peerActivity.second}", "${peerActivity.first} is listening to: ${peerActivity.second}"),
                         color = SpotifyWhite,
@@ -665,7 +649,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Icon(Icons.Rounded.PlayArrow, null, tint = brandAccent, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                 }
             }
 
@@ -678,7 +662,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(str.t("פתח חדר צ'אט חי מוצפן (ללא חשבון)", "Open Encrypted Live Chat Room (Zero Accounts)"), color = brandAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(str.t("פתח חדר צ'אט חי מוצפן (ללא חשבון)", "Open Encrypted Live Chat Room (Zero Accounts)"), color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = newFriendName, onValueChange = { newFriendName = it },
@@ -740,7 +724,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.ContentPaste, null, tint = brandAccent, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.ContentPaste, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(str.t("הדבק", "Paste"), color = SpotifyWhite, fontSize = 12.sp)
                             }
@@ -757,7 +741,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1.2f)
                             ) {
-                                Icon(Icons.Rounded.QrCodeScanner, null, tint = brandAccent, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.QrCodeScanner, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(str.t("סרוק QR", "Scan QR"), color = SpotifyWhite, fontSize = 12.sp)
                             }
@@ -793,8 +777,8 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             vm.notifyStatus(str.t("קוד החדר $activeRoomCode הועתק!", "Room code $activeRoomCode copied!"))
                         }
                     ) {
-                        Icon(Icons.Rounded.Lock, null, tint = brandAccent, modifier = Modifier.size(14.dp))
-                        Text("${str.t("קוד חדר", "Room")}: $activeRoomCode", color = brandAccent, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        Icon(Icons.Rounded.Lock, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                        Text("${str.t("קוד חדר", "Room")}: $activeRoomCode", color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(
@@ -812,7 +796,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 }, "Chat Invite"))
                             },
                             modifier = Modifier.size(30.dp)
-                        ) { Icon(Icons.Rounded.Share, "Share", tint = brandAccent, modifier = Modifier.size(16.dp)) }
+                        ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyGreen, modifier = Modifier.size(16.dp)) }
                         IconButton(onClick = { vm.setShowMessagesSheet(false); vm.setShowCodeFor("${str.t("צ'אט", "Chat")} • $activeFriendName" to inviteLink) }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Rounded.QrCode2, "QR", tint = SpotifyWhite, modifier = Modifier.size(16.dp))
                         }
@@ -838,7 +822,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(str.t("שלח את קוד החדר לחבר כדי להתחיל לצ'וטט חי:", "Send this room code to your friend to chat live:"), color = SpotifySubtle, fontSize = 12.sp, textAlign = TextAlign.Center)
-                            Text(activeRoomCode, color = brandAccent, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                            Text(activeRoomCode, color = SpotifyGreen, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
@@ -930,7 +914,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                     ) {
                                         Text(
                                             text = if (isMe) str.t("אתה", "You") else m.sender.ifBlank { activeFriendName },
-                                            color = if (isMe) brandAccent.copy(alpha = 0.9f) else brandAccent,
+                                            color = if (isMe) SpotifyGreen.copy(alpha = 0.9f) else SpotifyGreen,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -942,7 +926,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 val (tickIcon, tickTint) = when {
                                                     m.deliveryFailed || m.deliveryStatus == "FAILED" -> Icons.Rounded.ErrorOutline to Color(0xFFFF8A80)
                                                     m.deliveryStatus == "SENDING" -> Icons.Rounded.Schedule to SpotifyMuted
-                                                    m.deliveryStatus == "DELIVERED" -> Icons.Rounded.DoneAll to brandAccent
+                                                    m.deliveryStatus == "DELIVERED" -> Icons.Rounded.DoneAll to SpotifyGreen
                                                     else -> Icons.Rounded.Done to SpotifySubtle
                                                 }
                                                 Icon(tickIcon, null, tint = tickTint, modifier = Modifier.size(13.dp))
@@ -980,7 +964,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 .background(Color.Black.copy(alpha = 0.28f))
                                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                                         ) {
-                                            Text(m.replyToSender.orEmpty(), color = brandAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Text(m.replyToSender.orEmpty(), color = SpotifyGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                             Text(m.replyToPreview, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
@@ -1037,11 +1021,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 vm.handleIncomingDeepLink(embeddedLink)
                                             },
                                             shape = RoundedCornerShape(50),
-                                            border = BorderStroke(1.dp, brandAccent),
+                                            border = BorderStroke(1.dp, SpotifyGreen),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                             modifier = Modifier.fillMaxWidth().height(34.dp)
                                         ) {
-                                            Icon(Icons.Rounded.OpenInNew, null, tint = brandAccent, modifier = Modifier.size(15.dp))
+                                            Icon(Icons.Rounded.OpenInNew, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text(
                                                 text = when {
@@ -1088,7 +1072,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                     modifier = Modifier.size(28.dp)
                                                 ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifySubtle, modifier = Modifier.size(15.dp)) }
                                             }
-                                            Icon(Icons.Rounded.PlayArrow, null, tint = brandAccent, modifier = Modifier.size(22.dp))
+                                            Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
                                         }
                                     }
 
@@ -1099,10 +1083,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                             OutlinedButton(
                                                 onClick = { vm.setShowMessagesSheet(false); vm.openSonifyCodeOrLink(m.sharedPlaylistCode) },
                                                 shape = RoundedCornerShape(50),
-                                                border = BorderStroke(1.dp, brandAccent.copy(alpha = 0.7f)),
+                                                border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
                                                 modifier = Modifier.weight(1f)
                                             ) {
-                                                Icon(Icons.Rounded.QueueMusic, null, tint = brandAccent, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.QueueMusic, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(m.sharedPlaylistName ?: str.t("פתח פלייליסט משותף", "Open Shared Playlist"), color = SpotifyWhite, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
@@ -1224,7 +1208,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(str.t("$typingPeer מקליד/ה...", "$typingPeer is typing..."), color = brandAccent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(str.t("$typingPeer מקליד/ה...", "$typingPeer is typing..."), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1271,7 +1255,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 )
                                 replyingToMsg = null
                             },
-                            leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                             label = { Text(str.t("שלח שיר נוכחי", "Send Now Playing"), fontSize = 11.5.sp) }
                         )
                     }
@@ -1281,7 +1265,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         FilterChip(
                             selected = showSharePlaylistPicker,
                             onClick = { showSharePlaylistPicker = !showSharePlaylistPicker },
-                            leadingIcon = { Icon(Icons.Rounded.QueueMusic, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.QueueMusic, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                             label = { Text(str.t("שלח פלייליסט", "Send Playlist"), fontSize = 11.5.sp) }
                         )
                     }
@@ -1297,7 +1281,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 sharedBlendCode = blendLink
                             )
                         },
-                        leadingIcon = { Icon(Icons.Rounded.Diversity2, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(Icons.Rounded.Diversity2, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                         label = { Text(str.t("שלח Blend", "Send Blend"), fontSize = 11.5.sp) }
                     )
                 }
@@ -1307,7 +1291,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             showSharePlaylistPicker = false
                             vm.inviteFriendToJam(activeFriendName)
                         },
-                        leadingIcon = { Icon(Icons.Rounded.Groups, null, tint = brandAccent, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(Icons.Rounded.Groups, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                         label = { Text(str.t("הזמן ל-Jam", "Invite to Jam"), fontSize = 11.5.sp) }
                     )
                 }
@@ -1336,7 +1320,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "${str.t("משיב ל-", "Replying to ")}${if (r.isFromMe) str.t("אתה", "You") else r.sender}",
-                            color = brandAccent,
+                            color = SpotifyGreen,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1394,7 +1378,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = { vm.updateDisplayNameQuick(myNameInput); showEditMyNameDialog = false }) {
-                    Text(str.save, color = brandAccent, fontWeight = FontWeight.Bold)
+                    Text(str.save, color = SpotifyGreen, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { showEditMyNameDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
@@ -1409,7 +1393,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             text = { OutlinedTextField(value = renameRoomInput, onValueChange = { renameRoomInput = it }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = { vm.renameFriend(activeFriendName, renameRoomInput); showRenameRoomDialog = false }) {
-                    Text(str.save, color = brandAccent, fontWeight = FontWeight.Bold)
+                    Text(str.save, color = SpotifyGreen, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { showRenameRoomDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
@@ -1442,7 +1426,6 @@ private fun ChatPlaylistPickerOverlay(
     modifier: Modifier = Modifier
 ) {
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
@@ -1452,7 +1435,7 @@ private fun ChatPlaylistPickerOverlay(
         Surface(
             color = if (lg.isActive) Color.Transparent else Color(0xF5181C1A),
             shape = RoundedCornerShape(if (lg.isActive) 16.dp else 14.dp),
-            border = if (lg.isActive) null else BorderStroke(1.dp, brandAccent.copy(alpha = 0.45f)),
+            border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
             shadowElevation = if (lg.isActive) 0.dp else 8.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1508,7 +1491,6 @@ private fun ChatPreparingShareOverlay(
         modifier = modifier
     ) {
         val lg = LocalLiquidGlass.current
-        val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1520,10 +1502,10 @@ private fun ChatPreparingShareOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CircularProgressIndicator(color = brandAccent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
             Text(
                 label,
-                color = brandAccent,
+                color = SpotifyGreen,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1533,8 +1515,6 @@ private fun ChatPreparingShareOverlay(
 
 @Composable
 private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, modifier: Modifier = Modifier) {
-    val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -1547,11 +1527,11 @@ private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, mod
             modifier = Modifier
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(if (isUp) brandAccent else Color(0xFF757575))
+                .background(if (isUp) SpotifyGreen else Color(0xFF757575))
         )
         Column {
             Text(name, color = if (isUp) SpotifyWhite else SpotifySubtle, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            if (detail.isNotBlank()) Text(detail, color = if (isUp) brandAccent else SpotifyMuted, fontSize = 9.sp, maxLines = 1)
+            if (detail.isNotBlank()) Text(detail, color = if (isUp) SpotifyGreen else SpotifyMuted, fontSize = 9.sp, maxLines = 1)
         }
     }
 }
@@ -1561,8 +1541,6 @@ private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, mod
 // =====================================================================
 @Composable
 fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
-    val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     val clipboard = LocalClipboardManager.current
     var nameInput by remember { mutableStateOf("") }
     var rawInput by remember { mutableStateOf("") }
@@ -1602,7 +1580,7 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.ContentPaste, null, tint = brandAccent, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.ContentPaste, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(str.t("הדבק מהלוח", "Paste"), color = SpotifyWhite, fontWeight = FontWeight.Bold)
                 }
@@ -1893,7 +1871,6 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
     }
 
     val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
@@ -1905,7 +1882,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                 Spacer(Modifier.height(4.dp))
                 Text(
                     str.t("פלייליסט מלא • $shareableCount שירים (ללא הגבלה)", "Full Playlist • $shareableCount songs (Unlimited)"),
-                    color = brandAccent,
+                    color = SpotifyGreen,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1919,7 +1896,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                     Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             str.t("סריקת פלייליסט אופליין: נסרקו $done מתוך $total חלקים", "Offline Playlist Scan: $done / $total parts scanned"),
-                            color = brandAccent,
+                            color = SpotifyGreen,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
                         )
@@ -1927,7 +1904,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                         LinearProgressIndicator(
                             progress = { (done.toFloat() / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
-                            color = brandAccent,
+                            color = SpotifyGreen,
                             trackColor = Color.White.copy(alpha = 0.2f)
                         )
                         Spacer(Modifier.height(8.dp))
@@ -1978,7 +1955,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
-                        CircularProgressIndicator(color = brandAccent, strokeWidth = 3.dp)
+                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
                         Text(
                             str.t("מכין ברקוד קצר וחד לכל $shareableCount השירים...", "Building crisp QR for all $shareableCount songs..."),
                             color = SpotifyWhite,
@@ -2014,7 +1991,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
 
                         Text(
                             str.t("ברקוד ${activeFrameIdx + 1} מתוך ${multiQrFrames.size}", "QR ${activeFrameIdx + 1} / ${multiQrFrames.size}"),
-                            color = brandAccent,
+                            color = SpotifyGreen,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
                         )
@@ -2033,10 +2010,10 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                     OutlinedButton(
                         onClick = { autoCycleMultiQr = !autoCycleMultiQr },
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (autoCycleMultiQr) brandAccent else SpotifyCard),
+                        border = BorderStroke(1.dp, if (autoCycleMultiQr) SpotifyGreen else SpotifyCard),
                         modifier = Modifier.fillMaxWidth().height(36.dp)
                     ) {
-                        Icon(if (autoCycleMultiQr) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = brandAccent, modifier = Modifier.size(16.dp))
+                        Icon(if (autoCycleMultiQr) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
                             if (autoCycleMultiQr) str.t("עצור מעבר אוטומטי", "Pause Auto-Cycle")
@@ -2106,7 +2083,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Rounded.QrCodeScanner, null, tint = brandAccent, modifier = Modifier.size(19.dp))
+                Icon(Icons.Rounded.QrCodeScanner, null, tint = SpotifyGreen, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(str.t("סרוק קוד QR במצלמה", "Scan QR with Camera"), fontWeight = FontWeight.Bold)
             }
@@ -2119,7 +2096,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                     placeholder = { Text(str.t("או הדבק קישור sonify:// / YouTube / קוד...", "Or paste sonify:// / YouTube / room code...")) },
                     trailingIcon = {
                         IconButton(onClick = { clipboard.getText()?.text?.trim()?.let { manualInput = it } }) {
-                            Icon(Icons.Rounded.ContentPaste, "Paste", tint = brandAccent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.ContentPaste, "Paste", tint = SpotifyGreen, modifier = Modifier.size(18.dp))
                         }
                     },
                     singleLine = true,
@@ -2145,8 +2122,6 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
 // =====================================================================
 @Composable
 fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) {
-    val lg = LocalLiquidGlass.current
-    val brandAccent = if (lg.isActive) OmniBlue else SpotifyGreen
     var selectedMode by remember(playlist.id) { mutableStateOf(playlist.coverMode.ifBlank { "AUTO" }) }
     var bgHex by remember(playlist.id) { mutableLongStateOf(playlist.customCoverBgHex ?: 0xFF1DB954L) }
     var customTitle by remember(playlist.id) { mutableStateOf(playlist.customCoverText) }
@@ -2225,7 +2200,7 @@ fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) 
                     items(stickers) { st ->
                         val sel = sticker == st
                         Box(
-                            modifier = Modifier.size(38.dp).clip(CircleShape).then(if (sel && lg.isActive) Modifier.background(omniGlassGradBrush()) else Modifier.background(if (sel) brandAccent else SpotifyCard))
+                            modifier = Modifier.size(38.dp).clip(CircleShape).background(if (sel) SpotifyGreen else SpotifyCard)
                                 .clickable { sticker = st },
                             contentAlignment = Alignment.Center
                         ) { Text(if (st.isEmpty()) "—" else st, color = if (sel) lgOnAccent() else SpotifyWhite, fontSize = 17.sp) }
