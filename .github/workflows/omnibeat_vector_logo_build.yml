@@ -1,0 +1,481 @@
+name: OmniBeat Vector Logo Auto-Replace + Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vector-logo-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OmniBeat Vector Logo & auto-replace old logo everywhere
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          RES_DRAWABLE = "app/src/main/res/drawable"
+          JAVA_ROOT = "app/src/main/java/com/sonify/app"
+          if not os.path.isdir(JAVA_ROOT):
+              JAVA_ROOT = "app/src/main/java"
+
+          os.makedirs(RES_DRAWABLE, exist_ok=True)
+          os.makedirs(JAVA_ROOT, exist_ok=True)
+
+          # ------------------------------------------------------------------
+          # 1. Write pure Android Vector Drawable: ic_omnibeat_vector.xml
+          # ------------------------------------------------------------------
+          VECTOR_XML = """<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+
+              <path android:pathData="M54,4 A50,50 0 1,1 53.99,4 Z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:startX="12"
+                          android:startY="12"
+                          android:endX="96"
+                          android:endY="96"
+                          android:type="linear">
+                          <item android:color="#FFFF4D9E" android:offset="0.0" />
+                          <item android:color="#FF9B51E0" android:offset="0.48" />
+                          <item android:color="#FF2FA9F5" android:offset="0.82" />
+                          <item android:color="#FF56E2FF" android:offset="1.0" />
+                      </gradient>
+                  </aapt:attr>
+              </path>
+
+              <path
+                  android:fillAlpha="0.34"
+                  android:fillColor="#FF120C24"
+                  android:pathData="M54,10 A44,44 0 1,1 53.99,10 Z" />
+
+              <path
+                  android:pathData="M54,12 A42,42 0 1,1 53.99,12 Z"
+                  android:strokeAlpha="0.45"
+                  android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="1.2" />
+              <path
+                  android:pathData="M54,19 A35,35 0 1,1 53.99,19 Z"
+                  android:strokeAlpha="0.35"
+                  android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="1.1" />
+              <path
+                  android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+                  android:strokeAlpha="0.28"
+                  android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="1.0" />
+
+              <path android:pathData="M22,36 C28,16 42,10 54,10 C66,10 80,16 86,36 C74,28 64,25 54,25 C44,25 34,28 22,36 Z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:startX="54"
+                          android:startY="10"
+                          android:endX="54"
+                          android:endY="36"
+                          android:type="linear">
+                          <item android:color="#66FFFFFF" android:offset="0.0" />
+                          <item android:color="#00FFFFFF" android:offset="1.0" />
+                      </gradient>
+                  </aapt:attr>
+              </path>
+
+              <path
+                  android:fillAlpha="0.35"
+                  android:fillColor="#FF090514"
+                  android:pathData="M43,34.5 L43,75.5 C43,78.6 46.4,80.5 49.1,78.9 L82.6,58.4 C85.2,56.8 85.2,53.2 82.6,51.6 L49.1,31.1 C46.4,29.5 43,31.4 43,34.5 Z" />
+
+              <path
+                  android:pathData="M41.5,33 L41.5,73 C41.5,76.1 44.9,78 47.6,76.4 L80.5,56.4 C83.1,54.8 83.1,51.2 80.5,49.6 L47.6,29.6 C44.9,28 41.5,29.9 41.5,33 Z"
+                  android:strokeColor="#F5FFFFFF"
+                  android:strokeLineJoin="round"
+                  android:strokeWidth="2.4">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:startX="41"
+                          android:startY="30"
+                          android:endX="82"
+                          android:endY="75"
+                          android:type="linear">
+                          <item android:color="#DDFFE3F2" android:offset="0.0" />
+                          <item android:color="#CCE3C8FF" android:offset="0.5" />
+                          <item android:color="#DDB8EEFF" android:offset="1.0" />
+                      </gradient>
+                  </aapt:attr>
+              </path>
+
+              <path
+                  android:pathData="M54,5.5 A48.5,48.5 0 1,1 53.99,5.5 Z"
+                  android:strokeWidth="2.6">
+                  <aapt:attr name="android:strokeColor">
+                      <gradient
+                          android:startX="10"
+                          android:startY="10"
+                          android:endX="98"
+                          android:endY="98"
+                          android:type="linear">
+                          <item android:color="#F0FFD6EC" android:offset="0.0" />
+                          <item android:color="#CCFF4D9E" android:offset="0.35" />
+                          <item android:color="#CC56E2FF" android:offset="0.8" />
+                          <item android:color="#F0E0F8FF" android:offset="1.0" />
+                      </gradient>
+                  </aapt:attr>
+              </path>
+          </vector>
+          """
+
+          vec_clean = "\n".join(
+              ln[10:] if ln.startswith("          ") else ln
+              for ln in VECTOR_XML.splitlines()
+          ) + "\n"
+          vec_path = os.path.join(RES_DRAWABLE, "ic_omnibeat_vector.xml")
+          with open(vec_path, "w", encoding="utf-8") as f:
+              f.write(vec_clean)
+          print(f"[VECTOR] Wrote {vec_path}")
+
+          # Redirect any legacy drawable XML logos to ic_omnibeat_vector
+          for legacy_xml in ("ic_splash_logo.xml", "ic_sonify_logo.xml", "ic_spotify_logo.xml", "ic_brand_logo.xml"):
+              lp = os.path.join(RES_DRAWABLE, legacy_xml)
+              if os.path.exists(lp):
+                  with open(lp, "w", encoding="utf-8") as f:
+                      f.write(vec_clean)
+                  print(f"[REDIRECT] Replaced legacy {lp} with OmniBeat vector")
+
+          # ------------------------------------------------------------------
+          # 2. Write Compose + Native Canvas Vector Helper: OmniBeatVectorLogo.kt
+          # ------------------------------------------------------------------
+          HELPER_FILENAME = "OmniBeatVectorLogo.kt"
+          HELPER_PATH = os.path.join(JAVA_ROOT, HELPER_FILENAME)
+          HELPER_KT = """package com.sonify.app
+
+          import android.graphics.Canvas as AndroidCanvas
+          import android.graphics.LinearGradient as AndroidLinearGradient
+          import android.graphics.Paint as AndroidPaint
+          import android.graphics.Path as AndroidPath
+          import android.graphics.Shader as AndroidShader
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.graphics.StrokeJoin
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.res.painterResource
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+
+          @Composable
+          fun OmniBeatVectorLogo(
+              size: Dp = 24.dp,
+              modifier: Modifier = Modifier
+          ) {
+              Image(
+                  painter = painterResource(id = R.drawable.ic_omnibeat_vector),
+                  contentDescription = "OmniBeat",
+                  contentScale = ContentScale.Fit,
+                  modifier = modifier.size(size)
+              )
+          }
+
+          fun DrawScope.drawOmniBeatVectorMark(cx: Float, cy: Float, radius: Float) {
+              val r = radius.coerceAtLeast(1f)
+              drawCircle(
+                  brush = Brush.linearGradient(
+                      colors = listOf(Color(0xFFFF4D9E), Color(0xFF9B51E0), Color(0xFF2FA9F5), Color(0xFF56E2FF)),
+                      start = Offset(cx - r, cy - r),
+                      end = Offset(cx + r, cy + r)
+                  ),
+                  radius = r,
+                  center = Offset(cx, cy)
+              )
+              drawCircle(color = Color(0x52120C24), radius = r * 0.86f, center = Offset(cx, cy))
+              listOf(0.82f, 0.68f, 0.54f).forEach { frac ->
+                  drawCircle(
+                      color = Color.White.copy(alpha = 0.34f),
+                      radius = r * frac,
+                      center = Offset(cx, cy),
+                      style = Stroke(width = (r * 0.025f).coerceAtLeast(0.8f))
+                  )
+              }
+              val tri = Path().apply {
+                  moveTo(cx - r * 0.24f, cy - r * 0.34f)
+                  lineTo(cx + r * 0.38f, cy)
+                  lineTo(cx - r * 0.24f, cy + r * 0.34f)
+                  close()
+              }
+              drawPath(
+                  path = tri,
+                  brush = Brush.linearGradient(
+                      colors = listOf(Color(0xEEFFE3F2), Color(0xDDE3C8FF), Color(0xEEB8EEFF)),
+                      start = Offset(cx - r * 0.25f, cy - r * 0.35f),
+                      end = Offset(cx + r * 0.38f, cy + r * 0.35f)
+                  )
+              )
+              drawPath(
+                  path = tri,
+                  color = Color.White.copy(alpha = 0.92f),
+                  style = Stroke(width = (r * 0.055f).coerceAtLeast(1.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+              )
+              drawCircle(
+                  color = Color.White.copy(alpha = 0.65f),
+                  radius = r - r * 0.03f,
+                  center = Offset(cx, cy),
+                  style = Stroke(width = (r * 0.05f).coerceAtLeast(1f))
+              )
+          }
+
+          fun drawOmniBeatVectorMarkNative(canvas: AndroidCanvas, cx: Float, cy: Float, radius: Float) {
+              val r = radius.coerceAtLeast(1f)
+              val fill = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { style = AndroidPaint.Style.FILL }
+              val stroke = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                  style = AndroidPaint.Style.STROKE
+                  strokeCap = AndroidPaint.Cap.ROUND
+                  strokeJoin = AndroidPaint.Join.ROUND
+              }
+
+              fill.shader = AndroidLinearGradient(
+                  cx - r, cy - r, cx + r, cy + r,
+                  intArrayOf(0xFFFF4D9E.toInt(), 0xFF9B51E0.toInt(), 0xFF2FA9F5.toInt(), 0xFF56E2FF.toInt()),
+                  floatArrayOf(0f, 0.48f, 0.82f, 1f),
+                  AndroidShader.TileMode.CLAMP
+              )
+              canvas.drawCircle(cx, cy, r, fill)
+              fill.shader = null
+
+              fill.color = 0x52120C24
+              canvas.drawCircle(cx, cy, r * 0.86f, fill)
+
+              stroke.color = 0x58FFFFFF
+              stroke.strokeWidth = (r * 0.025f).coerceAtLeast(0.8f)
+              for (frac in floatArrayOf(0.82f, 0.68f, 0.54f)) {
+                  canvas.drawCircle(cx, cy, r * frac, stroke)
+              }
+
+              val tri = AndroidPath().apply {
+                  moveTo(cx - r * 0.24f, cy - r * 0.34f)
+                  lineTo(cx + r * 0.38f, cy)
+                  lineTo(cx - r * 0.24f, cy + r * 0.34f)
+                  close()
+              }
+              fill.shader = AndroidLinearGradient(
+                  cx - r * 0.25f, cy - r * 0.35f, cx + r * 0.38f, cy + r * 0.35f,
+                  intArrayOf(0xEEFFE3F2.toInt(), 0xDDE3C8FF.toInt(), 0xEEB8EEFF.toInt()),
+                  null,
+                  AndroidShader.TileMode.CLAMP
+              )
+              canvas.drawPath(tri, fill)
+              fill.shader = null
+
+              stroke.color = 0xEEFFFFFF.toInt()
+              stroke.strokeWidth = (r * 0.055f).coerceAtLeast(1.2f)
+              canvas.drawPath(tri, stroke)
+
+              stroke.color = 0xA8FFFFFF.toInt()
+              stroke.strokeWidth = (r * 0.05f).coerceAtLeast(1f)
+              canvas.drawCircle(cx, cy, r - r * 0.03f, stroke)
+          }
+          """
+
+          helper_clean = "\n".join(
+              ln[10:] if ln.startswith("          ") else ln
+              for ln in HELPER_KT.splitlines()
+          ) + "\n"
+          with open(HELPER_PATH, "w", encoding="utf-8") as f:
+              f.write(helper_clean)
+          print(f"[HELPER] Wrote {HELPER_PATH}")
+
+          # ------------------------------------------------------------------
+          # 3. Scan all .kt files & auto-replace old logo references/drawings
+          # ------------------------------------------------------------------
+          OLD_DRAWABLE_RE = re.compile(
+              r"R\.drawable\.(?:ic_splash_logo|ic_sonify_logo|ic_spotify_logo|ic_brand_logo)\b"
+          )
+
+          def verify_balanced(text: str) -> bool:
+              stack = []
+              pairs = {"{": "}", "(": ")", "[": "]"}
+              closing = set(pairs.values())
+              i, n = 0, len(text)
+              while i < n:
+                  c = text[i]
+                  if text[i:i+2] == "//":
+                      while i < n and text[i] != "\n": i += 1
+                      continue
+                  if text[i:i+2] == "/*":
+                      i += 2
+                      while i < n - 1 and text[i:i+2] != "*/": i += 1
+                      i += 2; continue
+                  if text[i:i+3] == '"""':
+                      i += 3
+                      while i < n and text[i:i+3] != '"""': i += 1
+                      i += 3; continue
+                  if c == '"':
+                      i += 1
+                      while i < n and text[i] != '"':
+                          if text[i] == "\\": i += 2; continue
+                          i += 1
+                      i += 1; continue
+                  if c == "'":
+                      i += 1
+                      while i < n and text[i] != "'":
+                          if text[i] == "\\": i += 2; continue
+                          i += 1
+                      i += 1; continue
+                  if c in pairs: stack.append(c)
+                  elif c in closing:
+                      if not stack or pairs[stack[-1]] != c: return False
+                      stack.pop()
+                  i += 1
+              return not stack
+
+          # Detect & replace legacy Compose 3-wave green logo Canvas blocks
+          # (e.g. `Canvas(modifier = Modifier.size(22.dp)) { drawCircle(...); ... 3 wave paths ... }`)
+          OLD_COMPOSE_WAVE_FUNC_RE = re.compile(
+              r"((?:private\s+|internal\s+)?fun\s+DrawScope\.(?:drawClassicSonifyWaves|drawSpotifyWaves|drawSpotifyLogo|drawSonifyLogo)\s*\(([^)]*)\)\s*\{)",
+              re.MULTILINE
+          )
+
+          updated_files = 0
+          for dirpath, _, filenames in os.walk(JAVA_ROOT):
+              for fn in sorted(filenames):
+                  if not fn.endswith(".kt") or fn in (HELPER_FILENAME, "OmniBeatSplashOverlay.kt"):
+                      continue
+                  path = os.path.join(dirpath, fn)
+                  with open(path, "r", encoding="utf-8") as f:
+                      orig = f.read()
+
+                  new_text = orig
+                  hits = 0
+
+                  # 3a. Replace legacy R.drawable.ic_*_logo references with R.drawable.ic_omnibeat_vector
+                  cand = OLD_DRAWABLE_RE.sub("R.drawable.ic_omnibeat_vector", new_text)
+                  if cand != new_text:
+                      new_text = cand
+                      hits += 1
+
+                  # 3b. Replace body of any DrawScope.drawClassicSonifyWaves / drawSpotifyLogo helper
+                  for m in list(OLD_COMPOSE_WAVE_FUNC_RE.finditer(new_text)):
+                      start_brace = m.end() - 1
+                      depth = 0
+                      pos = start_brace
+                      while pos < len(new_text):
+                          if new_text[pos] == "{": depth += 1
+                          elif new_text[pos] == "}":
+                              depth -= 1
+                              if depth == 0:
+                                  break
+                          pos += 1
+                      if depth == 0:
+                          body = new_text[start_brace+1:pos]
+                          if "drawOmniBeatVectorMark" not in body:
+                              replacement = "\n    drawOmniBeatVectorMark(size.width / 2f, size.height / 2f, minOf(size.width, size.height) / 2f)\n"
+                              new_text = new_text[:start_brace+1] + replacement + new_text[pos:]
+                              hits += 1
+                              break
+
+                  # 3c. Replace inline Listening Summary Card / Widget / Receipt green-circle + 3-wave Canvas blocks
+                  # Match `Canvas(modifier = Modifier.size(X.dp))` whose body draws SpotifyGreen/0xFF1DB954 + >=2 cubicTo/quadraticBezierTo waves
+                  canvas_re = re.compile(r"Canvas\(\s*modifier\s*=\s*Modifier\.size\(([^)]+)\)\s*\)\s*\{")
+                  offset = 0
+                  while True:
+                      cm = canvas_re.search(new_text, offset)
+                      if not cm:
+                          break
+                      sb = cm.end() - 1
+                      depth = 0
+                      pos = sb
+                      while pos < len(new_text):
+                          if new_text[pos] == "{": depth += 1
+                          elif new_text[pos] == "}":
+                              depth -= 1
+                              if depth == 0:
+                                  break
+                          pos += 1
+                      if depth != 0:
+                          break
+                      body = new_text[sb+1:pos]
+                      is_old_green_wave_logo = (
+                          ("drawCircle" in body)
+                          and any(g in body for g in ("SpotifyGreen", "0xFF1DB954", "0xFF1ED760", "HolidayBrandGreen"))
+                          and (body.count("cubicTo") + body.count("quadraticBezierTo") >= 2)
+                          and ("drawOmniBeatVectorMark" not in body)
+                          and ("JewishHolidayType" not in body)
+                      )
+                      if is_old_green_wave_logo:
+                          sz_arg = cm.group(1).strip()
+                          repl = f"OmniBeatVectorLogo(size = {sz_arg})"
+                          new_text = new_text[:cm.start()] + repl + new_text[pos+1:]
+                          offset = cm.start() + len(repl)
+                          hits += 1
+                      else:
+                          offset = pos + 1
+
+                  if hits > 0 and new_text != orig:
+                      if verify_balanced(new_text):
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(new_text)
+                          updated_files += 1
+                          print(f"[REPLACED] {path} ({hits} old logo replacement(s))")
+                      else:
+                          print(f"[SKIP-UNSAFE] Balance check failed for {path}")
+
+          print(f"\nVector logo scan complete: {updated_files} Kotlin file(s) updated.")
+          PY
+
+      - name: Commit vector logo & replacements (manual runs only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/res/drawable app/src/main/java
+          if git diff --cached --quiet; then
+            echo "No vector logo changes to commit."
+          else
+            git commit -m "Add OmniBeat vector logo and auto-replace old logo references [skip ci]"
+            git push
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleRelease
+          else
+            gradle assembleRelease
+          fi
+
+      - name: Upload OmniBeat Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniBeat-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
