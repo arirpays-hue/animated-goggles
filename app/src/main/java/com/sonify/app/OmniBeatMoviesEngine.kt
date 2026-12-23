@@ -1790,7 +1790,7 @@ object DooPlayMoviesRepository {
         return html.contains("לצפייה בסרט יש להתחבר") ||
             html.contains("יש להתחבר כדי לצפות") ||
             html.contains("must be logged in", ignoreCase = true) ||
-            html.contains("class="login_box"", ignoreCase = true) ||
+            html.contains("class=\"login_box\"", ignoreCase = true) ||
             html.contains("class='login_box'", ignoreCase = true)
     }
 
@@ -1912,7 +1912,7 @@ object DooPlayMoviesRepository {
 
     private fun extractDooPlayServerOptions(html: String, base: String): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
-        val tagRegex = Regex("""<(?:li|div|a) [^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)</(?:li|div|a)>""", RegexOption.IGNORE_CASE)
+        val tagRegex = Regex("""<(?:li|div|a)\b[^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)</(?:li|div|a)>""", RegexOption.IGNORE_CASE)
         for ((idx, m) in tagRegex.findAll(html).withIndex()) {
             val full = m.value
             val postId = Regex("""data-post=["']([^"']+)["']""").find(full)?.groupValues?.getOrNull(1).orEmpty()
