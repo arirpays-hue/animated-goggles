@@ -1,26 +1,40 @@
 package com.sonify.app
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 // =====================================================================
-// OMNIBEAT MOVIES — DATA MODELS, SOURCES, SUBTITLES & PERSISTENCE
+// OMNIBEAT MOVIES — DATA MODELS, BRIDGE, SOURCES, SUBTITLES & DOWNLOADS
 // =====================================================================
 
 object OmniBeatMoviesBridge {
@@ -110,6 +124,38 @@ data class MovieContinueEntry(
         get() = if (durationSec > 10L) (positionSec.toFloat() / durationSec.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+data class DownloadedMovieRecord(
+    val movie: MovieItem,
+    val videoFilePath: String,
+    val publicVideoUri: String = "",
+    val subtitleFilePath: String = "",
+    val publicSubtitleUri: String = "",
+    val subtitleLabel: String = "",
+    val includesSubtitles: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val downloadedAtMs: Long = System.currentTimeMillis()
+) {
+    val sizeMbLabel: String
+        get() = if (sizeBytes > 0L) "%.1f MB".format(sizeBytes / (1024.0 * 1024.0)) else ""
+}
+
+data class MovieDownloadProgress(
+    val movieId: String,
+    val title: String,
+    val progressPct: Int = 0,
+    val statusLabel: String = "",
+    val includesSubtitles: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L
+)
+
+data class DetectedMovieMedia(
+    val streamUrl: String,
+    val referer: String = "",
+    val subtitleUrls: List<String> = emptyList(),
+    val capturedAtMs: Long = System.currentTimeMillis()
+)
+
 data class MovieSubtitleStylePrefs(
     val enabled: Boolean = true,
     val fontSizeSp: Float = 18f,
@@ -145,7 +191,51 @@ val OmniBeatMovieGenres: List<MovieGenreOption> = listOf(
 )
 
 // =====================================================================
-// SUBTITLE STREAMING PARSER (WebVTT + SRT + HTML Entity Cleaner)
+// LIVE DETECTED STREAM CACHE (Shared between Cinema Player & Downloader)
+// =====================================================================
+object OmniBeatDetectedStreamCache {
+    private val map = ConcurrentHashMap<String, DetectedMovieMedia>()
+
+    private fun keyFor(pageUrl: String): String = pageUrl.trim().trimEnd('/').lowercase()
+
+    fun recordStream(pageUrl: String, streamUrl: String, referer: String) {
+        val k = keyFor(pageUrl)
+        val cleanStream = streamUrl.trim()
+        if (k.isBlank() || cleanStream.isBlank()) return
+        val existing = map[k]
+        val chosen = when {
+            existing == null -> cleanStream
+            cleanStream.contains(".mp4", true) -> cleanStream
+            existing.streamUrl.contains(".mp4", true) && !cleanStream.contains(".mp4", true) -> existing.streamUrl
+            else -> cleanStream
+        }
+        map[k] = DetectedMovieMedia(
+            streamUrl = chosen,
+            referer = referer.ifBlank { existing?.referer ?: pageUrl },
+            subtitleUrls = existing?.subtitleUrls.orEmpty(),
+            capturedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun recordSubtitle(pageUrl: String, subUrl: String) {
+        val k = keyFor(pageUrl)
+        val cleanSub = subUrl.trim()
+        if (k.isBlank() || cleanSub.isBlank()) return
+        val existing = map[k]
+        val mergedSubs = ((existing?.subtitleUrls.orEmpty()) + cleanSub).distinct()
+        map[k] = DetectedMovieMedia(
+            streamUrl = existing?.streamUrl.orEmpty(),
+            referer = existing?.referer ?: pageUrl,
+            subtitleUrls = mergedSubs,
+            capturedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun get(pageUrl: String): DetectedMovieMedia? = map[keyFor(pageUrl)]
+}
+
+// =====================================================================
+// SUBTITLE STREAMING PARSER & SRT EXPORTER (WebVTT + SRT)
 // =====================================================================
 object MovieSubtitleParser {
 
@@ -188,6 +278,29 @@ object MovieSubtitleParser {
         return cues.sortedBy { it.startMs }
     }
 
+    fun formatToSrt(cues: List<MovieSubtitleCue>): String {
+        if (cues.isEmpty()) return ""
+        val sb = StringBuilder(cues.size * 64)
+        cues.forEachIndexed { idx, cue ->
+            sb.append(idx + 1).append('\n')
+            sb.append(formatSrtTimestamp(cue.startMs))
+                .append(" --> ")
+                .append(formatSrtTimestamp(cue.endMs))
+                .append('\n')
+            sb.append(cue.text).append("\n\n")
+        }
+        return sb.toString()
+    }
+
+    private fun formatSrtTimestamp(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val hours = safe / 3_600_000L
+        val minutes = (safe % 3_600_000L) / 60_000L
+        val seconds = (safe % 60_000L) / 1_000L
+        val millis = safe % 1_000L
+        return "%02d:%02d:%02d,%03d".format(hours, minutes, seconds, millis)
+    }
+
     private fun toMillis(hRaw: String, mRaw: String, sRaw: String, msRaw: String): Long {
         val h = hRaw.trimEnd(':').toLongOrNull() ?: 0L
         val m = mRaw.toLongOrNull() ?: 0L
@@ -216,7 +329,6 @@ object MovieSubtitleParser {
     fun activeCueAt(cues: List<MovieSubtitleCue>, positionMs: Long, offsetMs: Long): String {
         if (cues.isEmpty()) return ""
         val target = positionMs - offsetMs
-        // Binary search for fast 60fps lookup
         var lo = 0
         var hi = cues.lastIndex
         var candidate = -1
@@ -244,7 +356,7 @@ object MovieSubtitleParser {
 }
 
 // =====================================================================
-// PERSISTENT WATCHLIST, CONTINUE WATCHING, SOURCES & SUBTITLE PREFS
+// PERSISTENT LIKED MOVIES, DOWNLOADS, WATCHLIST, CONTINUE WATCHING & SOURCES
 // =====================================================================
 object OmniBeatMoviesStore {
     private const val PREF_NAME = "omnibeat_movies_hub_v1"
@@ -265,8 +377,14 @@ object OmniBeatMoviesStore {
     private val _activeSourceId = MutableStateFlow(defaultSources.first().id)
     val activeSourceId: StateFlow<String> = _activeSourceId.asStateFlow()
 
+    private val _likedMovies = MutableStateFlow<List<MovieItem>>(emptyList())
+    val likedMovies: StateFlow<List<MovieItem>> = _likedMovies.asStateFlow()
+
     private val _watchlist = MutableStateFlow<List<MovieItem>>(emptyList())
     val watchlist: StateFlow<List<MovieItem>> = _watchlist.asStateFlow()
+
+    private val _downloadedMovies = MutableStateFlow<List<DownloadedMovieRecord>>(emptyList())
+    val downloadedMovies: StateFlow<List<DownloadedMovieRecord>> = _downloadedMovies.asStateFlow()
 
     private val _continueWatching = MutableStateFlow<List<MovieContinueEntry>>(emptyList())
     val continueWatching: StateFlow<List<MovieContinueEntry>> = _continueWatching.asStateFlow()
@@ -294,7 +412,13 @@ object OmniBeatMoviesStore {
                 if (_sources.value.any { it.id == savedSrcId }) {
                     _activeSourceId.value = savedSrcId
                 }
+                _likedMovies.value = decodeMovies(p.getString("liked_movies_json", "[]").orEmpty())
                 _watchlist.value = decodeMovies(p.getString("watchlist_json", "[]").orEmpty())
+                val decodedDownloads = decodeDownloads(p.getString("downloaded_movies_json", "[]").orEmpty())
+                    .filter { rec ->
+                        rec.videoFilePath.isNotBlank() && File(rec.videoFilePath).let { it.exists() && it.length() > 1024L }
+                    }
+                _downloadedMovies.value = decodedDownloads
                 _continueWatching.value = decodeContinue(p.getString("continue_json", "[]").orEmpty())
                 _subtitleStyle.value = MovieSubtitleStylePrefs(
                     enabled = p.getBoolean("sub_enabled", true),
@@ -356,6 +480,25 @@ object OmniBeatMoviesStore {
         persistCustomSources(context, next.filterNot { it.isBuiltIn }, _activeSourceId.value)
     }
 
+    fun toggleLikedMovie(context: Context, movie: MovieItem): Boolean {
+        ensureLoaded(context)
+        val cur = _likedMovies.value
+        val exists = cur.any { it.id == movie.id || it.pageUrl == movie.pageUrl }
+        val next = if (exists) {
+            cur.filterNot { it.id == movie.id || it.pageUrl == movie.pageUrl }
+        } else {
+            (listOf(movie) + cur).take(120)
+        }
+        _likedMovies.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("liked_movies_json", encodeMovies(next)).apply()
+        return !exists
+    }
+
+    fun isMovieLiked(movie: MovieItem): Boolean {
+        return _likedMovies.value.any { it.id == movie.id || it.pageUrl == movie.pageUrl }
+    }
+
     fun toggleWatchlist(context: Context, movie: MovieItem): Boolean {
         ensureLoaded(context)
         val cur = _watchlist.value
@@ -373,6 +516,51 @@ object OmniBeatMoviesStore {
 
     fun isInWatchlist(movie: MovieItem): Boolean {
         return _watchlist.value.any { it.id == movie.id || it.pageUrl == movie.pageUrl }
+    }
+
+    fun saveDownloadedMovie(context: Context, record: DownloadedMovieRecord) {
+        ensureLoaded(context)
+        val next = (listOf(record) + _downloadedMovies.value.filterNot {
+            it.movie.id == record.movie.id || it.movie.pageUrl == record.movie.pageUrl
+        }).take(60)
+        _downloadedMovies.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("downloaded_movies_json", encodeDownloads(next)).apply()
+    }
+
+    fun getDownloadedMovie(movie: MovieItem): DownloadedMovieRecord? {
+        return _downloadedMovies.value.firstOrNull {
+            it.movie.id == movie.id || it.movie.pageUrl == movie.pageUrl
+        }
+    }
+
+    fun deleteDownloadedMovie(context: Context, movie: MovieItem): Boolean {
+        ensureLoaded(context)
+        val target = getDownloadedMovie(movie) ?: return false
+        val appCtx = context.applicationContext
+        runCatching {
+            if (target.videoFilePath.isNotBlank()) File(target.videoFilePath).delete()
+        }
+        runCatching {
+            if (target.subtitleFilePath.isNotBlank()) File(target.subtitleFilePath).delete()
+        }
+        runCatching {
+            if (target.publicVideoUri.isNotBlank()) {
+                appCtx.contentResolver.delete(Uri.parse(target.publicVideoUri), null, null)
+            }
+        }
+        runCatching {
+            if (target.publicSubtitleUri.isNotBlank()) {
+                appCtx.contentResolver.delete(Uri.parse(target.publicSubtitleUri), null, null)
+            }
+        }
+        val next = _downloadedMovies.value.filterNot {
+            it.movie.id == movie.id || it.movie.pageUrl == movie.pageUrl
+        }
+        _downloadedMovies.value = next
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("downloaded_movies_json", encodeDownloads(next)).apply()
+        return true
     }
 
     fun saveWatchProgress(context: Context, movie: MovieItem, positionSec: Long, durationSec: Long, serverIndex: Int = 0) {
@@ -506,6 +694,47 @@ object OmniBeatMoviesStore {
         }
     }.getOrDefault(emptyList())
 
+    private fun encodeDownloads(list: List<DownloadedMovieRecord>): String {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("movie", encodeMovie(r.movie))
+                put("videoPath", r.videoFilePath)
+                put("publicVideoUri", r.publicVideoUri)
+                put("subPath", r.subtitleFilePath)
+                put("publicSubUri", r.publicSubtitleUri)
+                put("subLabel", r.subtitleLabel)
+                put("withSubs", r.includesSubtitles)
+                put("sizeBytes", r.sizeBytes)
+                put("ts", r.downloadedAtMs)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun decodeDownloads(raw: String): List<DownloadedMovieRecord> = runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val m = o.optJSONObject("movie")?.let { decodeMovie(it) } ?: continue
+                add(
+                    DownloadedMovieRecord(
+                        movie = m,
+                        videoFilePath = o.optString("videoPath"),
+                        publicVideoUri = o.optString("publicVideoUri"),
+                        subtitleFilePath = o.optString("subPath"),
+                        publicSubtitleUri = o.optString("publicSubUri"),
+                        subtitleLabel = o.optString("subLabel"),
+                        includesSubtitles = o.optBoolean("withSubs", false),
+                        sizeBytes = o.optLong("sizeBytes", 0L),
+                        downloadedAtMs = o.optLong("ts", 0L)
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
     private fun encodeContinue(list: List<MovieContinueEntry>): String {
         val arr = JSONArray()
         list.forEach { e ->
@@ -533,8 +762,498 @@ object OmniBeatMoviesStore {
 }
 
 // =====================================================================
+// MOVIE & SUBTITLES DOWNLOAD MANAGER (Direct MP4 + HLS M3U8 + SRT Export to Device)
+// =====================================================================
+object OmniBeatMovieDownloadManager {
+
+    private val dlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    private val _activeDownloads = MutableStateFlow<Map<String, MovieDownloadProgress>>(emptyMap())
+    val activeDownloads: StateFlow<Map<String, MovieDownloadProgress>> = _activeDownloads.asStateFlow()
+
+    private val _lastNotice = MutableStateFlow<String?>(null)
+    val lastNotice: StateFlow<String?> = _lastNotice.asStateFlow()
+
+    fun clearNotice() {
+        _lastNotice.value = null
+    }
+
+    private val dlHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    fun isDownloading(movieId: String): Boolean = _activeDownloads.value.containsKey(movieId)
+
+    fun cancelDownload(movieId: String) {
+        activeJobs.remove(movieId)?.cancel()
+        _activeDownloads.update { it - movieId }
+    }
+
+    fun startMovieDownload(
+        context: Context,
+        detail: MovieDetailData,
+        source: MovieSourceSite,
+        serverIndex: Int = 0,
+        includeSubtitles: Boolean = true,
+        preferredSubtitleTrack: MovieSubtitleTrack? = null,
+        isEn: Boolean = false
+    ) {
+        val appCtx = context.applicationContext
+        val movie = detail.movie
+        if (activeJobs.containsKey(movie.id)) return
+
+        val job = dlScope.launch {
+            try {
+                updateProgress(
+                    MovieDownloadProgress(
+                        movieId = movie.id,
+                        title = movie.title,
+                        progressPct = -1,
+                        statusLabel = if (isEn) "Resolving stream..." else "מאתר זרם להורדה...",
+                        includesSubtitles = includeSubtitles
+                    )
+                )
+
+                val cached = OmniBeatDetectedStreamCache.get(movie.pageUrl)
+                var streamUrl = cached?.streamUrl.orEmpty()
+                var referer = cached?.referer?.ifBlank { movie.pageUrl } ?: movie.pageUrl
+                val candidateSubUrls = mutableListOf<String>()
+                cached?.subtitleUrls?.let { candidateSubUrls.addAll(it) }
+                detail.detectedSubtitles.mapNotNull { it.url.takeIf { u -> u.isNotBlank() } }.forEach {
+                    if (it !in candidateSubUrls) candidateSubUrls.add(it)
+                }
+
+                if (streamUrl.isBlank()) {
+                    val orderedServers = buildList {
+                        detail.servers.getOrNull(serverIndex)?.let { add(it) }
+                        detail.servers.forEachIndexed { i, s -> if (i != serverIndex) add(s) }
+                    }
+                    for (srv in orderedServers.take(4)) {
+                        if (!isActive) throw CancellationException()
+                        val embedUrl = DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, movie.pageUrl)
+                        if (embedUrl.isBlank()) continue
+                        if (looksLikeDirectVideoUrl(embedUrl)) {
+                            streamUrl = embedUrl
+                            referer = movie.pageUrl
+                            break
+                        }
+                        val extracted = DooPlayMoviesRepository.extractDirectMediaFromEmbed(embedUrl, movie.pageUrl)
+                        if (extracted != null) {
+                            extracted.subtitleUrls.forEach { if (it !in candidateSubUrls) candidateSubUrls.add(it) }
+                            if (extracted.streamUrl.isNotBlank()) {
+                                streamUrl = extracted.streamUrl
+                                referer = extracted.referer.ifBlank { embedUrl }
+                                OmniBeatDetectedStreamCache.recordStream(movie.pageUrl, streamUrl, referer)
+                                break
+                            }
+                        }
+                    }
+                }
+
+                if (streamUrl.isBlank()) {
+                    _lastNotice.value = if (isEn) {
+                        "Play the movie for 2 seconds first so OmniBeat captures the protected stream, then tap Download inside the player."
+                    } else {
+                        "השרת מוגן — פתח את הסרט ל-2 שניות בנגן כדי לאתר את הזרם ולחץ הורדה מתוך הנגן."
+                    }
+                    return@launch
+                }
+
+                val moviesDir = File(appCtx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: appCtx.filesDir, "omnibeat_offline_movies")
+                    .apply { if (!exists()) mkdirs() }
+                val safeBaseName = sanitizeFileName(movie.title.ifBlank { "OmniBeat_Movie" })
+                val filePrefix = "${safeBaseName}_${Integer.toHexString(movie.id.hashCode())}"
+                val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+                val ext = when {
+                    isHls -> "ts"
+                    streamUrl.contains(".webm", ignoreCase = true) -> "webm"
+                    streamUrl.contains(".mkv", ignoreCase = true) -> "mkv"
+                    else -> "mp4"
+                }
+                val tempVideo = File(moviesDir, "$filePrefix.$ext.part")
+                val finalVideo = File(moviesDir, "$filePrefix.$ext")
+                if (tempVideo.exists()) tempVideo.delete()
+
+                val downloadedBytes = if (isHls) {
+                    downloadHlsStream(
+                        m3u8Url = streamUrl,
+                        referer = referer,
+                        outFile = tempVideo,
+                        movieId = movie.id,
+                        title = movie.title,
+                        includeSubtitles = includeSubtitles,
+                        isEn = isEn
+                    )
+                } else {
+                    downloadDirectVideo(
+                        url = streamUrl,
+                        referer = referer,
+                        outFile = tempVideo,
+                        movieId = movie.id,
+                        title = movie.title,
+                        includeSubtitles = includeSubtitles,
+                        isEn = isEn
+                    )
+                }
+
+                if (downloadedBytes <= 8_192L || !tempVideo.exists()) {
+                    tempVideo.delete()
+                    _lastNotice.value = if (isEn) "Download failed. Try switching server." else "ההורדה נכשלה. נסה להחליף שרת הזרמה."
+                    return@launch
+                }
+                if (finalVideo.exists()) finalVideo.delete()
+                if (!tempVideo.renameTo(finalVideo)) {
+                    tempVideo.copyTo(finalVideo, overwrite = true)
+                    tempVideo.delete()
+                }
+
+                var finalSubPath = ""
+                var finalSubLabel = ""
+                var savedSubCues = false
+                if (includeSubtitles) {
+                    updateProgress(
+                        MovieDownloadProgress(
+                            movieId = movie.id,
+                            title = movie.title,
+                            progressPct = 97,
+                            statusLabel = if (isEn) "Saving subtitles..." else "מוריד ושומר כתוביות...",
+                            includesSubtitles = true,
+                            downloadedBytes = downloadedBytes,
+                            totalBytes = downloadedBytes
+                        )
+                    )
+                    val srtTextAndLabel = resolveSubtitleSrtForDownload(
+                        preferredTrack = preferredSubtitleTrack,
+                        candidateSubUrls = candidateSubUrls,
+                        referer = referer
+                    )
+                    if (srtTextAndLabel != null) {
+                        val subFile = File(moviesDir, "$filePrefix.srt")
+                        subFile.writeText(srtTextAndLabel.first, Charsets.UTF_8)
+                        finalSubPath = subFile.absolutePath
+                        finalSubLabel = srtTextAndLabel.second
+                        savedSubCues = true
+                    }
+                }
+
+                updateProgress(
+                    MovieDownloadProgress(
+                        movieId = movie.id,
+                        title = movie.title,
+                        progressPct = 99,
+                        statusLabel = if (isEn) "Saving to device Downloads..." else "שומר לתיקיית ההורדות במכשיר...",
+                        includesSubtitles = savedSubCues,
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = downloadedBytes
+                    )
+                )
+                val mime = when (ext) {
+                    "webm" -> "video/webm"
+                    "mkv" -> "video/x-matroska"
+                    "ts" -> "video/mp2t"
+                    else -> "video/mp4"
+                }
+                val publicVideoUri = exportFileToDeviceDownloads(appCtx, finalVideo, "$safeBaseName.$ext", mime)
+                val publicSubUri = if (savedSubCues && finalSubPath.isNotBlank()) {
+                    exportFileToDeviceDownloads(appCtx, File(finalSubPath), "$safeBaseName.srt", "application/x-subrip")
+                } else ""
+
+                OmniBeatMoviesStore.saveDownloadedMovie(
+                    appCtx,
+                    DownloadedMovieRecord(
+                        movie = movie,
+                        videoFilePath = finalVideo.absolutePath,
+                        publicVideoUri = publicVideoUri,
+                        subtitleFilePath = finalSubPath,
+                        publicSubtitleUri = publicSubUri,
+                        subtitleLabel = finalSubLabel,
+                        includesSubtitles = savedSubCues,
+                        sizeBytes = finalVideo.length(),
+                        downloadedAtMs = System.currentTimeMillis()
+                    )
+                )
+
+                _lastNotice.value = when {
+                    includeSubtitles && savedSubCues -> if (isEn) {
+                        "Downloaded \"${movie.title}\" + subtitles to device!"
+                    } else {
+                        "\"${movie.title}\" הורד למכשיר כולל כתוביות!"
+                    }
+                    includeSubtitles && !savedSubCues -> if (isEn) {
+                        "Downloaded \"${movie.title}\" (no external subtitle track found on source)."
+                    } else {
+                        "\"${movie.title}\" הורד למכשיר (לא נמצא קובץ כתוביות נפרד במקור)."
+                    }
+                    else -> if (isEn) "Downloaded \"${movie.title}\" to device!" else "\"${movie.title}\" הורד למכשיר בהצלחה!"
+                }
+            } catch (_: CancellationException) {
+                _lastNotice.value = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+            } catch (_: Throwable) {
+                _lastNotice.value = if (isEn) "Download error. Try another server." else "שגיאה בהורדת הסרט. נסה שרת אחר."
+            } finally {
+                activeJobs.remove(movie.id)
+                _activeDownloads.update { it - movie.id }
+            }
+        }
+        activeJobs[movie.id] = job
+    }
+
+    private suspend fun resolveSubtitleSrtForDownload(
+        preferredTrack: MovieSubtitleTrack?,
+        candidateSubUrls: List<String>,
+        referer: String
+    ): Pair<String, String>? {
+        if (preferredTrack != null && preferredTrack.cues.isNotEmpty()) {
+            val srt = MovieSubtitleParser.formatToSrt(preferredTrack.cues)
+            if (srt.isNotBlank()) return srt to preferredTrack.label
+        }
+        val orderedUrls = buildList {
+            preferredTrack?.url?.takeIf { it.isNotBlank() }?.let { add(it) }
+            candidateSubUrls.filter { it.contains("he", true) || it.contains("heb", true) || it.contains("iw", true) }.forEach {
+                if (it !in this) add(it)
+            }
+            candidateSubUrls.forEach { if (it !in this) add(it) }
+        }
+        for (u in orderedUrls) {
+            val loaded = DooPlayMoviesRepository.fetchSubtitleTrack(u, referer = referer)
+            if (loaded != null && loaded.cues.isNotEmpty()) {
+                val srt = MovieSubtitleParser.formatToSrt(loaded.cues)
+                if (srt.isNotBlank()) return srt to loaded.label
+            }
+        }
+        return null
+    }
+
+    private suspend fun downloadDirectVideo(
+        url: String,
+        referer: String,
+        outFile: File,
+        movieId: String,
+        title: String,
+        includeSubtitles: Boolean,
+        isEn: Boolean
+    ): Long = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+            .apply { if (referer.isNotBlank()) header("Referer", referer) }
+            .build()
+        dlHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use 0L
+            val body = resp.body ?: return@use 0L
+            val total = body.contentLength()
+            var copied = 0L
+            var lastUiMs = 0L
+            val buf = ByteArray(32 * 1024)
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output ->
+                    while (isActive) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        copied += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiMs >= 300L) {
+                            lastUiMs = now
+                            val pct = if (total > 0L) ((copied * 96L) / total).toInt().coerceIn(1, 96) else -1
+                            val mb = "%.1f MB".format(copied / (1024.0 * 1024.0))
+                            val lbl = if (total > 0L) "$pct% • $mb" else mb
+                            updateProgress(
+                                MovieDownloadProgress(
+                                    movieId = movieId,
+                                    title = title,
+                                    progressPct = pct,
+                                    statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
+                                    includesSubtitles = includeSubtitles,
+                                    downloadedBytes = copied,
+                                    totalBytes = total.coerceAtLeast(0L)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            copied
+        }
+    }
+
+    private suspend fun downloadHlsStream(
+        m3u8Url: String,
+        referer: String,
+        outFile: File,
+        movieId: String,
+        title: String,
+        includeSubtitles: Boolean,
+        isEn: Boolean
+    ): Long = withContext(Dispatchers.IO) {
+        var playlistUrl = m3u8Url
+        var manifest = fetchText(playlistUrl, referer) ?: return@withContext 0L
+
+        if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            val bestVariant = pickBestHlsVariant(manifest, playlistUrl)
+            if (bestVariant != null) {
+                playlistUrl = bestVariant
+                manifest = fetchText(playlistUrl, referer) ?: return@withContext 0L
+            }
+        }
+
+        val segmentUrls = manifest.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { resolveRelativeUrl(it, playlistUrl) }
+
+        if (segmentUrls.isEmpty()) return@withContext 0L
+
+        var totalCopied = 0L
+        val totalSegs = segmentUrls.size
+        val buf = ByteArray(32 * 1024)
+        FileOutputStream(outFile).use { output ->
+            segmentUrls.forEachIndexed { idx, segUrl ->
+                if (!isActive) throw CancellationException()
+                val req = Request.Builder()
+                    .url(segUrl)
+                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                    .build()
+                runCatching {
+                    dlHttp.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            resp.body?.byteStream()?.use { input ->
+                                while (isActive) {
+                                    val r = input.read(buf)
+                                    if (r == -1) break
+                                    output.write(buf, 0, r)
+                                    totalCopied += r
+                                }
+                            }
+                        }
+                    }
+                }
+                if (idx % 3 == 0 || idx == totalSegs - 1) {
+                    val pct = (((idx + 1) * 96) / totalSegs).coerceIn(1, 96)
+                    val mb = "%.1f MB".format(totalCopied / (1024.0 * 1024.0))
+                    updateProgress(
+                        MovieDownloadProgress(
+                            movieId = movieId,
+                            title = title,
+                            progressPct = pct,
+                            statusLabel = if (isEn) "Downloading $pct% • $mb" else "מוריד $pct% • $mb",
+                            includesSubtitles = includeSubtitles,
+                            downloadedBytes = totalCopied,
+                            totalBytes = 0L
+                        )
+                    )
+                }
+            }
+        }
+        totalCopied
+    }
+
+    private fun pickBestHlsVariant(masterText: String, baseUrl: String): String? {
+        val lines = masterText.lines().map { it.trim() }
+        var bestBw = -1L
+        var bestUrl: String? = null
+        for (i in lines.indices) {
+            val ln = lines[i]
+            if (ln.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val bw = Regex("""BANDWIDTH=(\d+)""").find(ln)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val nextUrl = lines.getOrNull(i + 1)?.takeIf { it.isNotBlank() && !it.startsWith("#") } ?: continue
+                if (bw >= bestBw) {
+                    bestBw = bw
+                    bestUrl = resolveRelativeUrl(nextUrl, baseUrl)
+                }
+            }
+        }
+        return bestUrl
+    }
+
+    private fun fetchText(url: String, referer: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                .build()
+            dlHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveRelativeUrl(candidate: String, baseUrl: String): String {
+        val c = candidate.trim()
+        if (c.startsWith("http://", true) || c.startsWith("https://", true)) return c
+        if (c.startsWith("//")) return "https:$c"
+        val parsed = runCatching { Uri.parse(baseUrl) }.getOrNull() ?: return c
+        val origin = "${parsed.scheme ?: "https"}://${parsed.authority.orEmpty()}"
+        if (c.startsWith("/")) return "$origin$c"
+        val pathDir = baseUrl.substringBefore("?").substringBeforeLast("/", origin)
+        return "$pathDir/$c"
+    }
+
+    private fun exportFileToDeviceDownloads(
+        context: Context,
+        srcFile: File,
+        displayName: String,
+        mimeType: String
+    ): String {
+        if (!srcFile.exists() || srcFile.length() <= 0L) return ""
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OmniBeat Movies")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching ""
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(srcFile).use { inp -> inp.copyTo(out, 32 * 1024) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                uri.toString()
+            } else {
+                @Suppress("DEPRECATION")
+                val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OmniBeat Movies")
+                    .apply { if (!exists()) mkdirs() }
+                val dst = File(dlDir, displayName)
+                srcFile.copyTo(dst, overwrite = true)
+                Uri.fromFile(dst).toString()
+            }
+        }.getOrDefault("")
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        return raw
+            .replace(Regex("""[\\/:*?"<>|]+"""), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(54)
+            .ifBlank { "OmniBeat_Movie" }
+    }
+
+    private fun looksLikeDirectVideoUrl(url: String): Boolean {
+        val low = url.lowercase()
+        return low.contains(".mp4") || low.contains(".m3u8") || low.contains(".webm") || low.contains(".mkv")
+    }
+
+    private fun updateProgress(p: MovieDownloadProgress) {
+        _activeDownloads.update { it + (p.movieId to p) }
+    }
+}
+
+// =====================================================================
 // DOOPLAY / WORDPRESS STREAMING SCRAPER, API RESOLVER & POSTER CACHE
-// Supports https://dooplay.milly-style.co.il/ and any DooPlay site!
 // =====================================================================
 object DooPlayMoviesRepository {
 
@@ -587,6 +1306,30 @@ object DooPlayMoviesRepository {
         }
     }
 
+    suspend fun extractDirectMediaFromEmbed(embedUrl: String, referer: String): DetectedMovieMedia? =
+        withContext(Dispatchers.IO) {
+            val html = httpGet(embedUrl, referer = referer) ?: return@withContext null
+            val parsedBase = runCatching {
+                val u = Uri.parse(embedUrl)
+                "${u.scheme ?: "https"}://${u.authority.orEmpty()}"
+            }.getOrDefault("")
+            val normalizedHtml = html.replace("\\/", "/")
+
+            val mp4Match = Regex("""https?://[^\s"'<>\\]+\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
+            val m3u8Match = Regex("""https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
+            val webmMatch = Regex("""https?://[^\s"'<>\\]+\.webm(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
+
+            val streamUrl = (mp4Match?.value ?: m3u8Match?.value ?: webmMatch?.value).orEmpty()
+            val subUrls = extractSubtitleUrlsFromHtml(normalizedHtml, parsedBase).map { it.url }.distinct()
+
+            if (streamUrl.isBlank() && subUrls.isEmpty()) return@withContext null
+            DetectedMovieMedia(
+                streamUrl = streamUrl,
+                referer = embedUrl,
+                subtitleUrls = subUrls
+            )
+        }
+
     suspend fun fetchCatalog(
         source: MovieSourceSite,
         genre: MovieGenreOption = OmniBeatMovieGenres.first(),
@@ -595,7 +1338,6 @@ object DooPlayMoviesRepository {
         val base = source.baseUrl.trimEnd('/')
         val results = mutableListOf<MovieItem>()
 
-        // 1. Primary DooPlay HTML pages (fast, rich posters + years + ratings + quality tags)
         val urlsToTry = buildList {
             if (genre.key == "all") {
                 if (page <= 1) {
@@ -627,7 +1369,6 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // 2. WordPress REST API fallback (`/wp-json/wp/v2/movies` or `/wp-json/wp/v2/posts`)
         if (results.size < 6) {
             val restUrls = listOf(
                 "$base/wp-json/wp/v2/movies?per_page=20&page=$page&_embed",
@@ -653,18 +1394,15 @@ object DooPlayMoviesRepository {
         val enc = URLEncoder.encode(cleanQ, "UTF-8")
         val collected = mutableListOf<MovieItem>()
 
-        // 1. DooPlay live JSON search endpoint (fastest!)
         httpGet("$base/wp-json/dooplay/search/?keyword=$enc", referer = "$base/")?.let { raw ->
             collected.addAll(parseDooPlayJsonSearch(raw, base, source.id))
         }
 
-        // 2. Standard WordPress/DooPlay HTML search page
         httpGet("$base/?s=$enc", referer = "$base/")?.let { html ->
             collected.addAll(parseDooPlaySearchHtml(html, base, source.id))
             collected.addAll(parseDooPlayMovieCards(html, base, source.id))
         }
 
-        // 3. WP REST search fallback
         if (collected.isEmpty()) {
             httpGet("$base/wp-json/wp/v2/movies?search=$enc&per_page=18&_embed", referer = "$base/")?.let { raw ->
                 collected.addAll(parseWpRestMovies(raw, base, source.id))
@@ -703,7 +1441,6 @@ object DooPlayMoviesRepository {
             .filterNot { it.pageUrl.equals(movie.pageUrl, ignoreCase = true) }
             .take(10)
 
-        // Extract DooPlay server options (`dooplay_player_option`) + direct iframes
         val rawServers = extractDooPlayServerOptions(html, base).toMutableList()
         val resolvedServers = mutableListOf<MovieServerOption>()
 
@@ -711,13 +1448,11 @@ object DooPlayMoviesRepository {
             if (srv.embedUrl.isNotBlank() || srv.directStreamUrl.isNotBlank()) {
                 resolvedServers.add(srv)
             } else if (srv.postId.isNotBlank()) {
-                // Resolve first 3 servers immediately, keep rest lazy-resolvable
                 val resolvedUrl = if (idx < 3) resolveDooPlayEmbedUrl(base, srv, movie.pageUrl) else ""
                 resolvedServers.add(srv.copy(embedUrl = resolvedUrl))
             }
         }
 
-        // Also capture any inline <iframe src="..."> on the movie page
         val inlineIframes = extractInlineIframes(html, base)
         inlineIframes.forEachIndexed { idx, iframeUrl ->
             if (resolvedServers.none { it.embedUrl.equals(iframeUrl, true) }) {
@@ -733,7 +1468,6 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // Always keep direct movie page fallback server so playback never dead-ends
         if (resolvedServers.isEmpty()) {
             resolvedServers.add(
                 MovieServerOption(
@@ -746,7 +1480,6 @@ object DooPlayMoviesRepository {
             )
         }
 
-        // Scan HTML for any .vtt / .srt subtitle links declared directly on the page
         val inlineSubs = extractSubtitleUrlsFromHtml(html, base)
 
         val enrichedMovie = movie.copy(
@@ -802,14 +1535,12 @@ object DooPlayMoviesRepository {
         }
 
     private fun resolveDooPlayEmbedUrl(base: String, srv: MovieServerOption, referer: String): String {
-        // Method 1: DooPlay REST v2 endpoint (`/wp-json/dooplayer/v2/{post}/{type}/{nume}`)
         val restUrl = "$base/wp-json/dooplayer/v2/${srv.postId}/${srv.mediaType}/${srv.nume}"
         httpGet(restUrl, referer = referer)?.let { jsonStr ->
             val extracted = extractEmbedUrlFromJsonOrHtml(jsonStr, base)
             if (extracted.isNotBlank()) return extracted
         }
 
-        // Method 2: DooPlay admin-ajax POST (`action=doo_player_ajax`)
         runCatching {
             val form = FormBody.Builder()
                 .add("action", "doo_player_ajax")
@@ -869,8 +1600,6 @@ object DooPlayMoviesRepository {
             }
         }.getOrNull()
     }
-
-    // ---------- HTML / JSON Parsers for DooPlay & WordPress Movie Sites ----------
 
     private fun parseDooPlayMovieCards(html: String, base: String, sourceId: String): List<MovieItem> {
         val out = mutableListOf<MovieItem>()
