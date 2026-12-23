@@ -2936,7 +2936,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val rebuildPlaylist = Playlist(
                 id = REDOWNLOAD_OFFLINE_PLAYLIST_ID,
                 name = s.t("עדכון כל ההורדות ($qualityLabel)", "Update All Downloads ($qualityLabel)"),
-                creator = "Sonify",
+                creator = "OmniBeat",
                 tracks = tracksToRedownload,
                 isRemote = false
             )
@@ -3198,3 +3198,5 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 }
+
+// OmniBeat — Every Sound. One Place.
