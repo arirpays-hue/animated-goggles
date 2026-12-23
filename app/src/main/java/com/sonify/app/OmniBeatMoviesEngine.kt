@@ -23,6 +23,19 @@ import java.util.concurrent.TimeUnit
 // OMNIBEAT MOVIES — DATA MODELS, SOURCES, SUBTITLES & PERSISTENCE
 // =====================================================================
 
+object OmniBeatMoviesBridge {
+    private val _showMoviesHub = MutableStateFlow(false)
+    val showMoviesHub: StateFlow<Boolean> = _showMoviesHub.asStateFlow()
+
+    fun open() {
+        _showMoviesHub.value = true
+    }
+
+    fun close() {
+        _showMoviesHub.value = false
+    }
+}
+
 data class MovieSourceSite(
     val id: String,
     val name: String,
