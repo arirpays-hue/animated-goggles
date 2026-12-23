@@ -48,10 +48,11 @@
 
                     <ImageView
                         android:id="@+id/widget_logo_btn"
+                        android:src="@drawable/ic_omnibeat_vector"
                         android:layout_width="24dp"
                         android:layout_height="24dp"
                         android:scaleType="fitCenter"
-                        android:contentDescription="Sonify" />
+                        android:contentDescription="OmniBeat" />
 
                     <!-- Compact inline controls (shown only in 4x1 compact mode) -->
                     <LinearLayout
@@ -97,7 +98,7 @@
                             android:ellipsize="end"
                             android:gravity="end"
                             android:maxLines="1"
-                            android:text="Sonify"
+                            android:text="OmniBeat"
                             android:textColor="#FFFFFF"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -220,3 +221,4 @@
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
+
