@@ -5,6 +5,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,36 +30,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 
-/**
- * Full-screen OmniBeat launch splash overlay:
- * - Displays the round 3D liquid-glass logo centered on screen
- * - Displays the 3D liquid-glass slogan ("Every Sound. One Place.") at the bottom of the screen
- * - Plays smoothly on every app launch and fades out cleanly without blocking startup.
- */
 @Composable
 fun OmniBeatSplashOverlay(
-    holdDurationMs: Long = 950L,
-    fadeDurationMs: Int = 380
+    holdDurationMs: Long = 850L,
+    fadeDurationMs: Int = 340,
+    onFinished: () -> Unit = {}
 ) {
     var visible by remember { mutableStateOf(true) }
     if (!visible) return
 
     val containerAlpha = remember { Animatable(1f) }
-    val logoScale = remember { Animatable(0.92f) }
+    val logoScale = remember { Animatable(0.94f) }
     val sloganAlpha = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
         logoScale.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
         )
     }
 
     LaunchedEffect(Unit) {
-        delay(120L)
+        delay(80L)
         sloganAlpha.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
         )
         delay(holdDurationMs)
         containerAlpha.animateTo(
@@ -65,6 +62,7 @@ fun OmniBeatSplashOverlay(
             animationSpec = tween(durationMillis = fadeDurationMs, easing = FastOutSlowInEasing)
         )
         visible = false
+        onFinished()
     }
 
     Box(
@@ -73,6 +71,11 @@ fun OmniBeatSplashOverlay(
             .zIndex(999f)
             .alpha(containerAlpha.value)
             .background(Color(0xFF101211))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     ) {
         Image(
             painter = painterResource(id = R.drawable.splash_logo_round),
