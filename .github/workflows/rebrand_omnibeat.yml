@@ -1,0 +1,137 @@
+name: Auto Rebrand Repo to OmniBeat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rebrand:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run full safe OmniBeat rebrand across all Kotlin & XML files
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          ROOT = "app/src/main"
+          TECH_PREFIXES = ("com.", "theme.", ".")
+          TECH_SUFFIXES = ("_", "://", ":", ".")
+
+          def replace_in_literal(match):
+              full = match.group(0)
+              inner = match.group(1)
+              if not re.search(r"sonify|סוניפיי|שתף כרטיס מילים|lyrics card", inner, re.I):
+                  return full
+
+              parts = re.split(r"(\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)", inner)
+              changed = False
+              for idx in range(0, len(parts), 2):
+                  seg = parts[idx]
+                  new_seg = seg
+
+                  def _sub_sonify(m):
+                      word = m.group(0)
+                      s, e = m.start(), m.end()
+                      before = new_seg[max(0, s - 6):s].lower()
+                      after = new_seg[e:min(len(new_seg), e + 4)].lower()
+                      if before.endswith(TECH_PREFIXES) or after.startswith(TECH_SUFFIXES):
+                          return word
+                      return "OMNIBEAT" if word.isupper() else "OmniBeat"
+
+                  new_seg = re.sub(r"\b(?:SONIFY|Sonify)\b", _sub_sonify, new_seg)
+                  new_seg = new_seg.replace("סוניפיי", "OmniBeat")
+                  new_seg = new_seg.replace("שתף כרטיס מילים (ספוטיפיי)", "שתף כרטיס מילים (OmniBeat)")
+                  new_seg = new_seg.replace("Share Lyrics Card (Spotify)", "Share Lyrics Card (OmniBeat)")
+                  new_seg = new_seg.replace("Spotify Lyrics Card", "OmniBeat Lyrics Card")
+
+                  if new_seg != seg:
+                      parts[idx] = new_seg
+                      changed = True
+
+              return '"' + "".join(parts) + '"' if changed else full
+
+          updated_files = 0
+          updated_lines = 0
+          old_logo_refs = []
+
+          for dirpath, _, filenames in os.walk(ROOT):
+              for fn in sorted(filenames):
+                  path = os.path.join(dirpath, fn)
+                  if fn.endswith(".kt"):
+                      with open(path, "r", encoding="utf-8") as f:
+                          lines = f.readlines()
+                      out = []
+                      file_changed = 0
+                      for lineno, ln in enumerate(lines, 1):
+                          stripped = ln.lstrip()
+                          if "drawClassicSonifyWaves" in ln:
+                              old_logo_refs.append(f"{path}:{lineno}: {stripped.strip()[:90]}")
+                          if stripped.startswith(("package ", "import ", "//", "*", "/*")):
+                              out.append(ln)
+                              continue
+                          new_ln = re.sub(r'"([^"\\]*(?:\\.[^"\\]*)*)"', replace_in_literal, ln)
+                          new_ln = new_ln.replace('?: "S"', '?: "O"')
+                          if new_ln != ln:
+                              file_changed += 1
+                          out.append(new_ln)
+                      if file_changed:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.writelines(out)
+                          updated_files += 1
+                          updated_lines += file_changed
+                          print(f"[KT] Updated {path} ({file_changed} lines)")
+
+                  elif fn.endswith(".xml") and ("strings" in fn or fn == "AndroidManifest.xml"):
+                      with open(path, "r", encoding="utf-8") as f:
+                          src = f.read()
+                      new_src = re.sub(
+                          r'(<string\s+name="app_name"[^>]*>)[^<]+(</string>)',
+                          r'\1OmniBeat\2',
+                          src,
+                      )
+                      new_src = re.sub(r'android:label="Sonify([^"]*)"', r'android:label="OmniBeat\1"', new_src)
+                      if new_src != src:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(new_src)
+                          updated_files += 1
+                          print(f"[XML] Updated {path}")
+
+          drawable_dir = os.path.join(ROOT, "res", "drawable")
+          # 1. Remove old green vector ic_launcher.xml if ic_launcher.png exists
+          if os.path.exists(os.path.join(drawable_dir, "ic_launcher.png")):
+              old_launcher_xml = os.path.join(drawable_dir, "ic_launcher.xml")
+              if os.path.exists(old_launcher_xml):
+                  os.remove(old_launcher_xml)
+                  print(f"[DEL] Removed old {old_launcher_xml}")
+
+          # 2. Redirect old green ic_splash_logo.xml to the new 3D round OmniBeat logo if present
+          old_splash_xml = os.path.join(drawable_dir, "ic_splash_logo.xml")
+          if os.path.exists(old_splash_xml) and os.path.exists(os.path.join(drawable_dir, "splash_logo_round.png")):
+              with open(old_splash_xml, "w", encoding="utf-8") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/splash_logo_round" />\n')
+              updated_files += 1
+              print(f"[XML] Redirected {old_splash_xml} -> @drawable/splash_logo_round")
+
+          print(f"\nTOTAL: {updated_files} files updated ({updated_lines} Kotlin lines).")
+          if old_logo_refs:
+              print("\nOld green logo draw calls still found (upload the updated JewishHolidaySplashIcons.kt):")
+              for r in old_logo_refs:
+                  print("  -", r)
+          PY
+
+      - name: Commit and push rebranded files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Rebrand all remaining Sonify UI strings and icons to OmniBeat"
+            git push
+          fi
