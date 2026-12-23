@@ -103,7 +103,7 @@ fun NeonBrickBreakerGameDialog(
         bricks.clear(); capsules.clear()
         val rng = Random(lvl.toLong() * 4421L + 909L)
         val pattern = lvl % 6
-        val rowColors = listOf(Color(0xFFFF5286), Color(0xFFFF9E44), Color(0xFFFFD54F), Color(0xFF2EE6A6), Color(0xFF38C6FF), Color(0xFFC084FC), Color(0xFFFF52B5), Color(0xFF00E5FF))
+        val rowColors = listOf(Color(0xFFFF5286), Color(0xFFFF9E44), Color(0xFFFFD54F), omniBeatGlassSafeColor(Color(0xFF2EE6A6)), Color(0xFF38C6FF), Color(0xFFC084FC), Color(0xFFFF52B5), Color(0xFF00E5FF))
         for (r in 0 until brickRows) for (c in 0 until brickCols) {
             val dc = abs(c - 3.5f); val dr = abs(r - 3.5f)
             val include = when (pattern) {
@@ -317,7 +317,7 @@ fun NeonBrickBreakerGameDialog(
                         if (br.hp > 1 || br.isExplosive) drawRoundRect(Color.White.copy(alpha = 0.85f), Offset(bx, by), Size(sw, sh), CornerRadius(6.dp.toPx(), 6.dp.toPx()), style = Stroke(1.8.dp.toPx()))
                     }
                     for (cap in capsules) {
-                        val col = when (cap.kind) { 0 -> Color(0xFF38C6FF); 1 -> Color(0xFF2EE6A6); else -> Color(0xFFFF6E40) }
+                        val col = when (cap.kind) { 0 -> Color(0xFF38C6FF); 1 -> omniBeatGlassSafeColor(Color(0xFF2EE6A6)); else -> Color(0xFFFF6E40) }
                         drawRoundRect(col, Offset(cap.x * w - 16.dp.toPx(), cap.y * h - 8.dp.toPx()), Size(32.dp.toPx(), 16.dp.toPx()), CornerRadius(10.dp.toPx(), 10.dp.toPx()))
                         drawCircle(Color.White, 3.dp.toPx(), Offset(cap.x * w, cap.y * h))
                     }

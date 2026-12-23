@@ -450,7 +450,7 @@ fun DidYouMeanOfflineScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
-                modifier = Modifier.size(48.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.16f)),
+                modifier = Modifier.size(48.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Rounded.ManageSearch, null, tint = SpotifyGreen, modifier = Modifier.size(26.dp))
@@ -477,7 +477,7 @@ fun DidYouMeanOfflineScreen(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF1A3A2E))
+                                    .omniBeatGlassSafeBackground(Color(0xFF1A3A2E))
                                     .clickable { onSelectSuggestion(keyboardFixedQuery) }
                             }
                         )

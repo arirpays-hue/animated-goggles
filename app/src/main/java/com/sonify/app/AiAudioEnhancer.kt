@@ -568,7 +568,7 @@ fun AiMusicEnhanceSettingsCard(
                             .fillMaxWidth()
                             .then(
                                 if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintColor = lgAccent(), tintStrength = 0.22f, activeGlow = true)
-                                else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF172D23))
+                                else Modifier.clip(RoundedCornerShape(10.dp)).omniBeatGlassSafeBackground(Color(0xFF172D23))
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically

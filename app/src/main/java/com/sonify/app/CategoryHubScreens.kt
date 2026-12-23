@@ -725,7 +725,7 @@ private fun GamingHeroHeader(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val lime = Color(0xFFC8F542)
+            val lime = omniBeatGlassSafeColor(Color(0xFFC8F542))
             drawPath(
                 path = Path().apply {
                     moveTo(0f, 0f)
@@ -754,7 +754,7 @@ private fun GamingHeroHeader(
                     lineTo(w * 0.68f, h)
                     close()
                 },
-                color = Color(0xFF7CA820)
+                color = omniBeatGlassSafeColor(Color(0xFF7CA820))
             )
         }
         Box(

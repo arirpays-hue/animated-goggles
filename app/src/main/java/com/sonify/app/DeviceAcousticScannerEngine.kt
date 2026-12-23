@@ -1214,7 +1214,7 @@ fun DeviceAcousticScannerSettingsCard(
                                 tintColor = accent,
                                 tintStrength = 0.24f,
                                 activeGlow = true
-                            ) else Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF152922))
+                            ) else Modifier.clip(RoundedCornerShape(12.dp)).omniBeatGlassSafeBackground(Color(0xFF152922))
                         )
                         .padding(12.dp)
                 ) {

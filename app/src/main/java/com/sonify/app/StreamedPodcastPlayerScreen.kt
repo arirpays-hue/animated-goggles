@@ -449,7 +449,7 @@ fun LovedPodcastsLibraryScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1DB954))
+                                    .omniBeatGlassSafeBackground(Color(0xFF1DB954))
                                     .clickable {
                                         val first = displayedEpisodes.first()
                                         vm.playTrack(first, displayedEpisodes)
@@ -491,7 +491,7 @@ fun LovedPodcastsLibraryScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFF1DB954),
+                        focusedBorderColor = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                         unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
                         focusedContainerColor = Color.White.copy(alpha = 0.06f),
                         unfocusedContainerColor = Color.White.copy(alpha = 0.05f)
@@ -514,7 +514,7 @@ fun LovedPodcastsLibraryScreen(
                     items(chips) { (mode, label, icon) ->
                         val active = filterMode == mode
                         Surface(
-                            color = if (active) Color(0xFF1DB954) else Color.White.copy(alpha = 0.10f),
+                            color = if (active) omniBeatGlassSafeColor(Color(0xFF1DB954)) else Color.White.copy(alpha = 0.10f),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.clip(RoundedCornerShape(50)).clickable { filterMode = mode }
                         ) {
@@ -584,7 +584,7 @@ fun LovedPodcastsLibraryScreen(
                     val progressFrac = if (ep.durationMs > 0L && savedPos > 0L) (savedPos.toFloat() / ep.durationMs.toFloat()).coerceIn(0.03f, 1f) else 0f
 
                     Surface(
-                        color = if (isCurrent) Color(0xFF1DB954).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f),
+                        color = if (isCurrent) omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -612,7 +612,7 @@ fun LovedPodcastsLibraryScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = ep.title,
-                                        color = if (isCurrent) Color(0xFF4ADE80) else Color.White,
+                                        color = if (isCurrent) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 2,
@@ -624,7 +624,7 @@ fun LovedPodcastsLibraryScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         if (isOffline) {
-                                            Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)), modifier = Modifier.size(14.dp))
                                         }
                                         val durTxt = if (ep.durationMs > 0L) " • ${formatPodcastClock(ep.durationMs)}" else ""
                                         Text(
@@ -640,7 +640,7 @@ fun LovedPodcastsLibraryScreen(
                                         if (mb > 0.05f) {
                                             Text(
                                                 text = if (isEn) "Offline • ${String.format(Locale.US, "%.1f", mb)} MB" else "שמור באופליין • ${String.format(Locale.US, "%.1f", mb)} MB",
-                                                color = Color(0xFF4ADE80),
+                                                color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -657,11 +657,11 @@ fun LovedPodcastsLibraryScreen(
                                     }
                                 }) {
                                     when {
-                                        isOffline -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF1DB954))
+                                        isOffline -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = omniBeatGlassSafeColor(Color(0xFF1DB954)))
                                         isDownloading -> Box(contentAlignment = Alignment.Center) {
                                             CircularProgressIndicator(
                                                 progress = { (dlPct / 100f).coerceIn(0.05f, 1f) },
-                                                color = Color(0xFF1DB954),
+                                                color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                                 strokeWidth = 2.5.dp,
                                                 modifier = Modifier.size(26.dp)
                                             )
@@ -680,7 +680,7 @@ fun LovedPodcastsLibraryScreen(
                                     Icon(
                                         imageVector = if (isLovedEp) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                         contentDescription = null,
-                                        tint = if (isLovedEp) Color(0xFF1DB954) else Color.White.copy(alpha = 0.7f)
+                                        tint = if (isLovedEp) omniBeatGlassSafeColor(Color(0xFF1DB954)) else Color.White.copy(alpha = 0.7f)
                                     )
                                 }
                             }
@@ -697,20 +697,20 @@ fun LovedPodcastsLibraryScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LinearProgressIndicator(
                                         progress = { (dlPct / 100f).coerceIn(0.03f, 1f) },
-                                        color = Color(0xFF1DB954),
+                                        color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                         trackColor = Color.White.copy(alpha = 0.15f),
                                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50))
                                     )
                                     Text(
                                         text = "${directDl?.statusText.orEmpty()} $dlPct% $sizeInfo".trim(),
-                                        color = Color(0xFF4ADE80),
+                                        color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                         fontSize = 11.sp
                                     )
                                 }
                             } else if (progressFrac > 0f) {
                                 LinearProgressIndicator(
                                     progress = { progressFrac },
-                                    color = Color(0xFF1DB954),
+                                    color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                     trackColor = Color.White.copy(alpha = 0.15f),
                                     modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50))
                                 )
@@ -948,7 +948,7 @@ fun StreamedPodcastPlayerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)), modifier = Modifier.size(15.dp))
                                     Text(codecBadge, color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
@@ -1024,7 +1024,7 @@ fun StreamedPodcastPlayerScreen(
                                 Icon(
                                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = if (isLiked) Color(0xFF1DB954) else Color.White,
+                                    tint = if (isLiked) omniBeatGlassSafeColor(Color(0xFF1DB954)) else Color.White,
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
@@ -1043,13 +1043,13 @@ fun StreamedPodcastPlayerScreen(
                                     isDownloaded -> Icon(
                                         Icons.Rounded.CheckCircle,
                                         contentDescription = null,
-                                        tint = Color(0xFF1DB954),
+                                        tint = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                         modifier = Modifier.size(26.dp)
                                     )
                                     isDownloading -> Box(contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator(
                                             progress = { (dlPct / 100f).coerceIn(0.05f, 1f) },
-                                            color = Color(0xFF1DB954),
+                                            color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                             strokeWidth = 2.6.dp,
                                             modifier = Modifier.size(28.dp)
                                         )
@@ -1075,7 +1075,7 @@ fun StreamedPodcastPlayerScreen(
                                 else -> ""
                             }
                             Surface(
-                                color = Color(0xFF1DB954).copy(alpha = 0.14f),
+                                color = omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1087,7 +1087,7 @@ fun StreamedPodcastPlayerScreen(
                                     ) {
                                         Text(
                                             text = "${directDlState?.statusText.orEmpty().ifBlank { if (isEn) "Downloading..." else "מוריד פרק..." }} $dlPct% $sizeLabel".trim(),
-                                            color = Color(0xFF4ADE80),
+                                            color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1104,7 +1104,7 @@ fun StreamedPodcastPlayerScreen(
                                     }
                                     LinearProgressIndicator(
                                         progress = { (dlPct / 100f).coerceIn(0.03f, 1f) },
-                                        color = Color(0xFF1DB954),
+                                        color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                         trackColor = Color.White.copy(alpha = 0.16f),
                                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50))
                                     )
@@ -1241,12 +1241,12 @@ fun StreamedPodcastPlayerScreen(
                             Icon(
                                 imageVector = outputVisual.icon,
                                 contentDescription = outputVisual.shortLabel,
-                                tint = if (outputVisual.isExternal) Color(0xFF4ADE80) else Color.White,
+                                tint = if (outputVisual.isExternal) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
                             Text(
                                 text = outputVisual.shortLabel,
-                                color = if (outputVisual.isExternal) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.7f),
+                                color = if (outputVisual.isExternal) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White.copy(alpha = 0.7f),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -1274,7 +1274,7 @@ fun StreamedPodcastPlayerScreen(
                                 Text(if (isEn) "Prev" else "הקודם", color = Color.White, fontSize = 12.sp)
                             }
                             TextButton(onClick = { vm.toggleEpisodePlayed(track) }) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)), modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (isEn) "Mark Played" else "סמן כנשמע", color = Color.White, fontSize = 12.sp)
                             }
@@ -1345,7 +1345,7 @@ fun StreamedPodcastPlayerScreen(
                                     ) {
                                         Text(
                                             text = formatPodcastClock(ch.timeMs),
-                                            color = Color(0xFF4ADE80),
+                                            color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -1454,7 +1454,7 @@ fun StreamedPodcastPlayerScreen(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(formatPodcastClock(tsMs), color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(formatPodcastClock(tsMs), color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     Text(line, color = Color.White.copy(alpha = if (isActiveLine) 1f else 0.78f), fontSize = 13.5.sp, modifier = Modifier.weight(1f))
                                 }
                             }
@@ -1468,7 +1468,7 @@ fun StreamedPodcastPlayerScreen(
             // Floating Toast Banner inside the Dialog (always visible!)
             inlineBanner?.let { (msg, showOpenLibrary) ->
                 Surface(
-                    color = Color(0xFF1A2420),
+                    color = omniBeatGlassSafeColor(Color(0xFF1A2420)),
                     shape = RoundedCornerShape(16.dp),
                     shadowElevation = 10.dp,
                     modifier = Modifier
@@ -1492,7 +1492,7 @@ fun StreamedPodcastPlayerScreen(
                         if (showOpenLibrary) {
                             Spacer(Modifier.width(8.dp))
                             Surface(
-                                color = Color(0xFF1DB954),
+                                color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                                     inlineBanner = null
@@ -1546,7 +1546,7 @@ fun StreamedPodcastPlayerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDownloadDialog = false }) {
-                    Text(if (isEn) "Keep" else "השאר", color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold)
+                    Text(if (isEn) "Keep" else "השאר", color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontWeight = FontWeight.Bold)
                 }
             }
         )

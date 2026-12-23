@@ -1298,7 +1298,7 @@ private fun LocalVideoQuickPlayerWithEditDialog(
                         Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
                     }
                     Box(
-                        modifier = Modifier.size(54.dp).clip(CircleShape).background(SpotifyGreen)
+                        modifier = Modifier.size(54.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen)
                             .clickable { if (exo.isPlaying) exo.pause() else exo.play() },
                         contentAlignment = Alignment.Center
                     ) {

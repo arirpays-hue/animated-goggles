@@ -129,8 +129,8 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.WAVE_BARS, 14f
             )
             k == "podcasts" -> CategoryVisualTheme(
-                Color(0xFF007A5E), Color(0xFF004A39), Color(0xFF061B16),
-                Color(0xFF6FFFE0), Color(0x44000000), Icons.Rounded.Podcasts,
+                omniBeatGlassSafeColor(Color(0xFF007A5E)), omniBeatGlassSafeColor(Color(0xFF004A39)), omniBeatGlassSafeColor(Color(0xFF061B16)),
+                omniBeatGlassSafeColor(Color(0xFF6FFFE0)), Color(0x44000000), Icons.Rounded.Podcasts,
                 CategoryBackdropMotif.RADAR_PULSE, 18f
             )
             k.contains("live events") -> CategoryVisualTheme(
@@ -144,18 +144,18 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.HORIZON_LINES, 12f
             )
             k.contains("made for you") -> CategoryVisualTheme(
-                Color(0xFF1DB954), Color(0xFF1E3264), Color(0xFF0E162B),
-                Color(0xFFB5FFCF), Color(0x44000000), Icons.Rounded.AutoAwesome,
+                omniBeatGlassSafeColor(Color(0xFF1DB954)), Color(0xFF1E3264), Color(0xFF0E162B),
+                omniBeatGlassSafeColor(Color(0xFFB5FFCF)), Color(0x44000000), Icons.Rounded.AutoAwesome,
                 CategoryBackdropMotif.ORBIT_ARCS, 20f
             )
             k.contains("what's new") -> CategoryVisualTheme(
-                Color(0xFF5D8F19), Color(0xFF33520C), Color(0xFF121E05),
-                Color(0xFFD6FF8C), Color(0x44000000), Icons.Rounded.NewReleases,
+                omniBeatGlassSafeColor(Color(0xFF5D8F19)), omniBeatGlassSafeColor(Color(0xFF33520C)), omniBeatGlassSafeColor(Color(0xFF121E05)),
+                omniBeatGlassSafeColor(Color(0xFFD6FF8C)), Color(0x44000000), Icons.Rounded.NewReleases,
                 CategoryBackdropMotif.STARBURST_RAYS, 15f
             )
             k.contains("upcoming") -> CategoryVisualTheme(
-                Color(0xFF0F7C6C), Color(0xFF16434E), Color(0xFF091B21),
-                Color(0xFF7CF7E4), Color(0x44000000), Icons.Rounded.EventAvailable,
+                omniBeatGlassSafeColor(Color(0xFF0F7C6C)), Color(0xFF16434E), Color(0xFF091B21),
+                omniBeatGlassSafeColor(Color(0xFF7CF7E4)), Color(0x44000000), Icons.Rounded.EventAvailable,
                 CategoryBackdropMotif.DIAGONAL_RIBBONS, 14f
             )
             k.contains("charts") -> CategoryVisualTheme(
@@ -196,8 +196,8 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.DIAGONAL_RIBBONS, 20f
             )
             k == "rock" -> CategoryVisualTheme(
-                Color(0xFF0F7A54), Color(0xFF08422D), Color(0xFF041911),
-                Color(0xFF80FFD0), Color(0x44000000), Icons.Rounded.Bolt,
+                omniBeatGlassSafeColor(Color(0xFF0F7A54)), omniBeatGlassSafeColor(Color(0xFF08422D)), omniBeatGlassSafeColor(Color(0xFF041911)),
+                omniBeatGlassSafeColor(Color(0xFF80FFD0)), Color(0x44000000), Icons.Rounded.Bolt,
                 CategoryBackdropMotif.TRIANGLE_SHARDS, 18f
             )
             k.contains("latin") -> CategoryVisualTheme(
@@ -216,8 +216,8 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.ORBIT_ARCS, 17f
             )
             k.contains("indie") -> CategoryVisualTheme(
-                Color(0xFF6B9412), Color(0xFF3B5407), Color(0xFF141E02),
-                Color(0xFFDFFF8F), Color(0x44000000), Icons.Rounded.Album,
+                omniBeatGlassSafeColor(Color(0xFF6B9412)), omniBeatGlassSafeColor(Color(0xFF3B5407)), omniBeatGlassSafeColor(Color(0xFF141E02)),
+                omniBeatGlassSafeColor(Color(0xFFDFFF8F)), Color(0x44000000), Icons.Rounded.Album,
                 CategoryBackdropMotif.VINYL_GROOVES, 15f
             )
             k.contains("country") -> CategoryVisualTheme(
@@ -256,7 +256,7 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.HALFTONE_ARC, 15f
             )
             k.contains("reggae") -> CategoryVisualTheme(
-                Color(0xFF128046), Color(0xFF7D6B09), Color(0xFF1A1503),
+                omniBeatGlassSafeColor(Color(0xFF128046)), Color(0xFF7D6B09), Color(0xFF1A1503),
                 Color(0xFFFFEB75), Color(0x44000000), Icons.Rounded.WbSunny,
                 CategoryBackdropMotif.DIAGONAL_RIBBONS, 16f
             )
@@ -278,7 +278,7 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.DIAGONAL_RIBBONS, 20f
             )
             k.contains("gaming") -> CategoryVisualTheme(
-                Color(0xFF6BA600), Color(0xFF254708), Color(0xFF0D1A04),
+                omniBeatGlassSafeColor(Color(0xFF6BA600)), omniBeatGlassSafeColor(Color(0xFF254708)), omniBeatGlassSafeColor(Color(0xFF0D1A04)),
                 Color(0xFFD6FF47), Color(0x44000000), Icons.Rounded.SportsEsports,
                 CategoryBackdropMotif.PIXEL_GRID, 15f
             )
@@ -318,8 +318,8 @@ object CategoryDesignRegistry {
                 CategoryBackdropMotif.HALFTONE_ARC, 13f
             )
             k.contains("wellness") -> CategoryVisualTheme(
-                Color(0xFF0F7A61), Color(0xFF074234), Color(0xFF031A14),
-                Color(0xFF94FFE3), Color(0x44000000), Icons.Rounded.SelfImprovement,
+                omniBeatGlassSafeColor(Color(0xFF0F7A61)), omniBeatGlassSafeColor(Color(0xFF074234)), omniBeatGlassSafeColor(Color(0xFF031A14)),
+                omniBeatGlassSafeColor(Color(0xFF94FFE3)), Color(0x44000000), Icons.Rounded.SelfImprovement,
                 CategoryBackdropMotif.RADAR_PULSE, 11f
             )
             k.contains("romance") -> CategoryVisualTheme(

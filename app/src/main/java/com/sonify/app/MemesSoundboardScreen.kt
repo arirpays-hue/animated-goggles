@@ -266,7 +266,7 @@ fun MemesSoundboardScreen(
     val neonCyan = Color(0xFF00D2FF)
     val neonPink = Color(0xFFFF4D6D)
     val neonAmber = Color(0xFFFFB703)
-    val neonGreen = Color(0xFF10B981)
+    val neonGreen = omniBeatGlassSafeColor(Color(0xFF10B981))
 
     val bgBrush = remember {
         Brush.verticalGradient(
@@ -1040,7 +1040,7 @@ private fun MemeSoundGridCard(
 ) {
     val accent = Color(meme.accentColorHex)
     val pinkHeart = Color(0xFFFF4D6D)
-    val greenSaved = Color(0xFF10B981)
+    val greenSaved = omniBeatGlassSafeColor(Color(0xFF10B981))
 
     Surface(
         color = if (isPlaying) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.065f),
@@ -1202,7 +1202,7 @@ private fun MemeSoundListRow(
 ) {
     val accent = Color(meme.accentColorHex)
     val pinkHeart = Color(0xFFFF4D6D)
-    val greenSaved = Color(0xFF10B981)
+    val greenSaved = omniBeatGlassSafeColor(Color(0xFF10B981))
 
     Surface(
         color = if (isPlaying) accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.065f),

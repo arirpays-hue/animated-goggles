@@ -726,7 +726,7 @@ fun SoundCapsuleAndTimeCapsuleSheet(
                     .background(
                         Brush.linearGradient(
                             if (lg.isActive) listOf(lgAccent(), Color(0xFF1E3264), lgSecondary())
-                            else listOf(Color(0xFF1DB954), Color(0xFF1E3264), Color(0xFF8D67AB))
+                            else listOf(omniBeatGlassSafeColor(Color(0xFF1DB954)), Color(0xFF1E3264), Color(0xFF8D67AB))
                         )
                     )
                     .then(if (lg.isActive) Modifier.liquidGlassTopBevel(22.dp) else Modifier)

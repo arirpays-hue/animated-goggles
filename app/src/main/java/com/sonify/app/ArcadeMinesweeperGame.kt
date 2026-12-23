@@ -192,7 +192,7 @@ fun QuantumMinesweeperGameDialog(
             ArcadeProgressStore.recordWin(ctx, "minesweeper", stage, score)
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.VICTORY, volume = 0.90f)
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            spawnMineSparks(spec.cols / 2, spec.rows / 2, Color(0xFF2EE6A6), 36)
+            spawnMineSparks(spec.cols / 2, spec.rows / 2, omniBeatGlassSafeColor(Color(0xFF2EE6A6)), 36)
         }
     }
 
@@ -296,8 +296,8 @@ fun QuantumMinesweeperGameDialog(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (hintsLeft > 0) Color(0xFF2EE6A6).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
-                        .border(1.dp, if (hintsLeft > 0) Color(0xFF2EE6A6) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                        .background(if (hintsLeft > 0) omniBeatGlassSafeColor(Color(0xFF2EE6A6)).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+                        .border(1.dp, if (hintsLeft > 0) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                         .clickable(enabled = hintsLeft > 0 && gameStatus == "PLAYING") {
                             if (!minesGenerated) revealCell(spec.cols / 2, spec.rows / 2)
                             else {
@@ -307,7 +307,7 @@ fun QuantumMinesweeperGameDialog(
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) { Text(if (isEn) "Scan ($hintsLeft)" else "סורק ($hintsLeft)", color = if (hintsLeft > 0) Color(0xFF2EE6A6) else SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.Black) }
+                ) { Text(if (isEn) "Scan ($hintsLeft)" else "סורק ($hintsLeft)", color = if (hintsLeft > 0) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.Black) }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
@@ -340,7 +340,7 @@ fun QuantumMinesweeperGameDialog(
                         val rad = CornerRadius(cell * 0.18f, cell * 0.18f)
 
                         numPaint.textSize = cell * 0.54f
-                        val numColors = intArrayOf(0, Color(0xFF38E8FF).toArgb(), Color(0xFF2EE6A6).toArgb(), Color(0xFFFF5286).toArgb(), Color(0xFFC084FC).toArgb(), Color(0xFFFFD54F).toArgb(), Color(0xFF00E5FF).toArgb(), Color(0xFFFF80AB).toArgb(), Color.White.toArgb())
+                        val numColors = intArrayOf(0, Color(0xFF38E8FF).toArgb(), omniBeatGlassSafeColor(Color(0xFF2EE6A6)).toArgb(), Color(0xFFFF5286).toArgb(), Color(0xFFC084FC).toArgb(), Color(0xFFFFD54F).toArgb(), Color(0xFF00E5FF).toArgb(), Color(0xFFFF80AB).toArgb(), Color.White.toArgb())
 
                         for (r in 0 until spec.rows) for (c in 0 until spec.cols) {
                             val x = ox + c * cell + pad; val y = oy + r * cell + pad
@@ -392,13 +392,13 @@ fun QuantumMinesweeperGameDialog(
                 }
 
                 if (gameStatus != "PLAYING") {
-                    Card(modifier = Modifier.fillMaxWidth(0.84f).border(1.5.dp, if (gameStatus == "WON") Color(0xFF2EE6A6) else Color(0xFFFF5286), RoundedCornerShape(24.dp)), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xEE0B1024))) {
+                    Card(modifier = Modifier.fillMaxWidth(0.84f).border(1.5.dp, if (gameStatus == "WON") omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color(0xFFFF5286), RoundedCornerShape(24.dp)), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xEE0B1024))) {
                         Column(modifier = Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(if (gameStatus == "WON") Icons.Rounded.EmojiEvents else Icons.Rounded.WarningAmber, null, tint = if (gameStatus == "WON") Color(0xFFFFD54F) else Color(0xFFFF5286), modifier = Modifier.size(44.dp))
                             Text(if (gameStatus == "WON") (if (isEn) "GRID #$stage CLEARED!" else "לוח #$stage פוצח בהצלחה!") else (if (isEn) "PLASMA MINE DETONATED!" else "מוקש פלזמה התפוצץ!"), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
                             Button(
                                 onClick = { if (gameStatus == "WON") startStage((stage + 1).coerceAtMost(ARCADE_MAX_STAGES)) else startStage(stage) },
-                                colors = ButtonDefaults.buttonColors(containerColor = if (gameStatus == "WON") Color(0xFF2EE6A6) else Color(0xFFFF5286), contentColor = Color(0xFF050812)),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (gameStatus == "WON") omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color(0xFFFF5286), contentColor = Color(0xFF050812)),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth().height(46.dp)
                             ) { Text(if (gameStatus == "WON") (if (isEn) "Next Grid (${stage + 1})" else "לשלב הבא (${stage + 1})") else (if (isEn) "Try Again" else "נסה שוב"), fontWeight = FontWeight.Black) }

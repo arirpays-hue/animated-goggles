@@ -1031,7 +1031,7 @@ fun WhatsNewCategoryScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyGreen)
+                                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).omniBeatGlassSafeBackground(SpotifyGreen)
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Text(

@@ -37,7 +37,7 @@ enum class WhatsNewCategoryTag(
     val labelEn: String,
     val accentColor: Color
 ) {
-    NEW("חדש", "New", Color(0xFF1DB954)),
+    NEW("חדש", "New", omniBeatGlassSafeColor(Color(0xFF1DB954))),
     SPEED("מהירות", "Speed", Color(0xFF38BDF8)),
     FIX("תיקון", "Fix", Color(0xFFFBBF24)),
     DESIGN("ממשק", "UI", Color(0xFFC084FC));
@@ -436,7 +436,7 @@ private fun WhatsNewVersionSectionBlock(
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (release.isLatest) Color(0xFF15241C) else Color(0xFF171717))
+                        .background(if (release.isLatest) omniBeatGlassSafeColor(Color(0xFF15241C)) else Color(0xFF171717))
                 }
             )
             .animateContentSize()
@@ -574,7 +574,7 @@ fun SonifyAboutSectionContent(
                 .fillMaxWidth()
                 .then(
                     if (lg.isActive) Modifier
-                    else Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF142E20), SpotifyDarkSurface)))
+                    else Modifier.background(Brush.horizontalGradient(listOf(omniBeatGlassGradientStop(Color(0xFF142E20), isEnd = false), SpotifyDarkSurface)))
                 )
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -663,7 +663,7 @@ fun SonifyAboutSectionContent(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF172D22))
+                                    .omniBeatGlassSafeBackground(Color(0xFF172D22))
                             }
                         )
                         .padding(10.dp)

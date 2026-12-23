@@ -304,7 +304,7 @@ fun SonifyCreateHubCoolLabCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF4ADE80))
+                                .omniBeatGlassSafeBackground(Color(0xFF4ADE80))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
@@ -526,7 +526,7 @@ private fun SonifyCoolLabDialogScreen(
     val isEn = state.strings.isEn
     val selectedTool by SonifyCoolLabController.selectedTool.collectAsState()
     val mixerState by ProceduralSoundscapeEngine.state.collectAsState()
-    val accent = Color(state.dynamicAccentColor).takeIf { state.dynamicAccentColor != 0L } ?: Color(0xFF1DB954)
+    val accent = Color(state.dynamicAccentColor).takeIf { state.dynamicAccentColor != 0L } ?: omniBeatGlassSafeColor(Color(0xFF1DB954))
 
     val bgBrush = remember(accent, selectedTool) {
         val topTint = selectedTool?.let { Color(it.gradStart).copy(alpha = 0.28f) } ?: accent.copy(alpha = 0.26f)
@@ -675,7 +675,7 @@ private fun CoolLabOverviewGrid(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFF4ADE80))
+                                        .omniBeatGlassSafeBackground(Color(0xFF4ADE80))
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Text(if (isEn) "ON" else "פועל", color = Color.Black, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
@@ -843,7 +843,7 @@ private fun WorkoutBeatCoachPanel(
     val rawProgress = (secondsLeft.toFloat() / phaseTotal.toFloat()).coerceIn(0f, 1f)
     val animProgress by animateFloatAsState(targetValue = rawProgress, label = "workout_ring")
     val phaseColor = when {
-        finished -> Color(0xFF4ADE80)
+        finished -> omniBeatGlassSafeColor(Color(0xFF4ADE80))
         isWorkPhase -> Color(0xFFF97316)
         else -> Color(0xFF38BDF8)
     }
@@ -1038,7 +1038,7 @@ private fun WorkoutBeatCoachPanel(
                             Text(
                                 text = if (isEn) "Today: $todayReps • Best Day: $bestDayReps"
                                 else "היום: $todayReps • שיא יומי: $bestDayReps",
-                                color = Color(0xFF4ADE80),
+                                color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -1056,7 +1056,7 @@ private fun WorkoutBeatCoachPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = Color(0xFF1DB954).copy(alpha = 0.22f),
+                            color = omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.22f),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1.4f)
@@ -1069,7 +1069,7 @@ private fun WorkoutBeatCoachPanel(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Text("$sessionReps", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                                Text(if (isEn) "Tap +1" else "הקש +1", color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Tap +1" else "הקש +1", color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                         listOf(10, 25, 50).forEach { inc ->
@@ -1256,7 +1256,7 @@ private fun FocusSoundscapePanel(isEn: Boolean) {
                     MixerSliderRow(
                         label = if (isEn) "Master Volume" else "עוצמה ראשית",
                         value = st.masterVolume,
-                        accent = Color(0xFF4ADE80),
+                        accent = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                         onChange = { v -> ProceduralSoundscapeEngine.update { it.copy(masterVolume = v) } }
                     )
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
@@ -1577,7 +1577,7 @@ private fun GuessTheSongPanel(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TriviaStatChip(if (isEn) "Score" else "ניקוד", "$score", Color(0xFF4ADE80), Modifier.weight(1f))
+                TriviaStatChip(if (isEn) "Score" else "ניקוד", "$score", omniBeatGlassSafeColor(Color(0xFF4ADE80)), Modifier.weight(1f))
                 TriviaStatChip(if (isEn) "Streak" else "רצף", "$streak", Color(0xFFF59E0B), Modifier.weight(1f))
                 TriviaStatChip(if (isEn) "Best" else "שיא", "$highScore", Color(0xFF38BDF8), Modifier.weight(1f))
             }
@@ -1623,7 +1623,7 @@ private fun GuessTheSongPanel(
                             modifier = Modifier
                                 .size(92.dp)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF047857)))),
+                                .background(Brush.linearGradient(listOf(omniBeatGlassGradientStop(Color(0xFF10B981), isEnd = false), omniBeatGlassGradientStop(Color(0xFF047857), isEnd = true)))),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.SportsEsports, null, tint = Color.White, modifier = Modifier.size(46.dp))
@@ -1644,7 +1644,7 @@ private fun GuessTheSongPanel(
                         )
                         Button(
                             onClick = { startNewRound() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = omniBeatGlassSafeColor(Color(0xFF1DB954)), contentColor = Color.Black),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
@@ -1680,7 +1680,7 @@ private fun GuessTheSongPanel(
                                 modifier = Modifier.size(120.dp).clip(RoundedCornerShape(18.dp))
                             )
                             Text(activeTarget.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
-                            Text(activeTarget.artist, color = Color(0xFF4ADE80), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(activeTarget.artist, color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         } else {
                             Box(
                                 modifier = Modifier
@@ -1690,7 +1690,7 @@ private fun GuessTheSongPanel(
                                     .background(
                                         Brush.linearGradient(
                                             if (clipLoadError) listOf(Color(0xFFEF4444), Color(0xFF991B1B))
-                                            else listOf(Color(0xFF10B981), Color(0xFF065F46))
+                                            else listOf(omniBeatGlassSafeColor(Color(0xFF10B981)), omniBeatGlassSafeColor(Color(0xFF065F46)))
                                         )
                                     ),
                                 contentAlignment = Alignment.Center
@@ -1753,11 +1753,11 @@ private fun GuessTheSongPanel(
                                     OutlinedButton(
                                         onClick = { startNewRound(countRound = false) },
                                         shape = RoundedCornerShape(50),
-                                        border = BorderStroke(1.dp, Color(0xFF4ADE80).copy(alpha = 0.6f))
+                                        border = BorderStroke(1.dp, omniBeatGlassSafeColor(Color(0xFF4ADE80)).copy(alpha = 0.6f))
                                     ) {
-                                        Icon(Icons.Rounded.SkipNext, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.SkipNext, null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(if (isEn) "Other Song" else "שיר אחר", color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(if (isEn) "Other Song" else "שיר אחר", color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
                                 } else {
                                     OutlinedButton(
@@ -1786,12 +1786,12 @@ private fun GuessTheSongPanel(
                 val isPicked = opt.id == selectedOptionId
                 val cardBg = when {
                     isEliminated -> Color.White.copy(alpha = 0.02f)
-                    revealed && isCorrect -> Color(0xFF1DB954).copy(alpha = 0.28f)
+                    revealed && isCorrect -> omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.28f)
                     revealed && isPicked && !isCorrect -> Color(0xFFEF4444).copy(alpha = 0.28f)
                     else -> Color.White.copy(alpha = 0.08f)
                 }
                 val borderCol = when {
-                    revealed && isCorrect -> Color(0xFF4ADE80)
+                    revealed && isCorrect -> omniBeatGlassSafeColor(Color(0xFF4ADE80))
                     revealed && isPicked && !isCorrect -> Color(0xFFF87171)
                     else -> Color.White.copy(alpha = 0.10f)
                 }
@@ -1841,7 +1841,7 @@ private fun GuessTheSongPanel(
                             )
                         }
                         if (revealed && isCorrect) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF4ADE80))
+                            Icon(Icons.Rounded.CheckCircle, null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)))
                         } else if (revealed && isPicked && !isCorrect) {
                             Icon(Icons.Rounded.Close, null, tint = Color(0xFFF87171))
                         }
@@ -1853,7 +1853,7 @@ private fun GuessTheSongPanel(
                 item {
                     Button(
                         onClick = { startNewRound() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = omniBeatGlassSafeColor(Color(0xFF1DB954)), contentColor = Color.Black),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
@@ -2046,7 +2046,7 @@ private fun TapBpmMatcherPanel(
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text("${targetBpm.roundToInt()} BPM", color = Color(0xFF4ADE80), fontWeight = FontWeight.ExtraBold)
+                        Text("${targetBpm.roundToInt()} BPM", color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontWeight = FontWeight.ExtraBold)
                     }
                     Slider(
                         value = targetBpm,
@@ -2108,7 +2108,7 @@ private fun TapBpmMatcherPanel(
                         items(vibes) { (spd, label) ->
                             val active = abs(state.settings.playbackSpeed - spd) < 0.03f
                             Surface(
-                                color = if (active) Color(0xFF1DB954) else Color.White.copy(alpha = 0.10f),
+                                color = if (active) omniBeatGlassSafeColor(Color(0xFF1DB954)) else Color.White.copy(alpha = 0.10f),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                                     vm.updateSettings(state.settings.copy(playbackSpeed = spd))
@@ -2559,7 +2559,7 @@ private fun CoolToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = Color(0xFF4ADE80))
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = omniBeatGlassSafeColor(Color(0xFF4ADE80)))
         )
     }
 }

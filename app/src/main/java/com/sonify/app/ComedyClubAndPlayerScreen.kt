@@ -1768,7 +1768,7 @@ fun ComedyClubHubScreen(
                             ComedyShowShelf(
                                 title = if (isEn) "Classic Comedy & Radio Archives (Archive.org)" else "קלאסיקות קומדיה ורדיו (Archive.org)",
                                 shows = classics,
-                                accent = Color(0xFF4ADE80),
+                                accent = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                 onOpenShow = { card -> openComedyShow(card.playlistId, card.title, card.subtitle, card.artworkUrl) }
                             )
                         }
@@ -2132,7 +2132,7 @@ fun ComedyNowPlayingScreen(
                             // Like
                             item(key = "cchip_like") {
                                 Surface(
-                                    color = if (isLiked) Color(0xFF1DB954).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
+                                    color = if (isLiked) omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable { vm.toggleLike(track) }
                                 ) {
@@ -2144,7 +2144,7 @@ fun ComedyNowPlayingScreen(
                                         Icon(
                                             if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                             null,
-                                            tint = if (isLiked) Color(0xFF4ADE80) else Color.White,
+                                            tint = if (isLiked) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Text(if (isLiked) (if (isEn) "Liked" else "אהוב") else (if (isEn) "Like" else "אהבתי"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2155,7 +2155,7 @@ fun ComedyNowPlayingScreen(
                             // Download Offline
                             item(key = "cchip_dl") {
                                 Surface(
-                                    color = if (isOffline) Color(0xFF10B981).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
+                                    color = if (isOffline) omniBeatGlassSafeColor(Color(0xFF10B981)).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                                         if (track.source != StreamSource.LOCAL) vm.downloadOffline(track)
@@ -2172,7 +2172,7 @@ fun ComedyNowPlayingScreen(
                                             Icon(
                                                 if (isOffline) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline,
                                                 null,
-                                                tint = if (isOffline) Color(0xFF4ADE80) else Color.White,
+                                                tint = if (isOffline) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }

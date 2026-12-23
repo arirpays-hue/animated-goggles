@@ -59,7 +59,7 @@ fun AiSoundLabAdvancedSettingsCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(38.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)),
+                    modifier = Modifier.size(38.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
@@ -327,7 +327,7 @@ fun OfficialClipApiSettingsCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(38.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)),
+                    modifier = Modifier.size(38.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.OndemandVideo, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))

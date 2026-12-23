@@ -719,7 +719,7 @@ fun PlaylistMultiSelectBar(
     ) {
         val lg = LocalLiquidGlass.current
         Card(
-            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) lgSheetBg() else Color(0xF51A251F)),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) lgSheetBg() else omniBeatGlassSafeColor(Color(0xF51A251F))),
             shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
             border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.55f)),
             modifier = Modifier

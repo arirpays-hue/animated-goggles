@@ -353,7 +353,7 @@ fun AiQuotaSaverSettingsCard(
                         } else {
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (cooldownLeft > 0) Color(0xFF3E2715) else Color(0xFF172D23))
+                                .background(if (cooldownLeft > 0) Color(0xFF3E2715) else omniBeatGlassSafeColor(Color(0xFF172D23)))
                         }
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),

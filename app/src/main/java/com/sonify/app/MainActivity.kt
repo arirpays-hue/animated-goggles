@@ -435,6 +435,7 @@ fun SonifyRootApp(
         lgRuntimeState.glassTransparency = lgDesignPrefs.glassTransparency
         lgRuntimeState.ambientAuraEnabled = lgDesignPrefs.ambientAuraBackdropEnabled
         LiquidGlassGlobalPalette.syncFrom(lgRuntimeState)
+        OmniBeatGlassGuardState.isLiquidGlassActive = lgRuntimeState.isActive
     }
     val miniAnimStatus = remember(usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
         SonifyMiniPlayerAnimGuard.evaluate(rootContext, usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)

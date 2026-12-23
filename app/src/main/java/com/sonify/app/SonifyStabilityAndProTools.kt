@@ -321,7 +321,7 @@ fun StabilityAndResilienceSettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(34.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.16f)),
+                        modifier = Modifier.size(34.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Shield, null, tint = SpotifyGreen, modifier = Modifier.size(19.dp))

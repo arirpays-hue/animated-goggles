@@ -1044,7 +1044,7 @@ fun ClipboardMusicLinkBanner(
         val link = detectedLink ?: return@AnimatedVisibility
         val lg = LocalLiquidGlass.current
         Card(
-            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xF515261D)),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else omniBeatGlassSafeColor(Color(0xF515261D))),
             shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
             border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
             modifier = Modifier

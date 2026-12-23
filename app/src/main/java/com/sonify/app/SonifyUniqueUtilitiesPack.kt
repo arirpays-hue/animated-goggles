@@ -1044,8 +1044,8 @@ fun SurpriseRouletteSheet(
 
     val sliceColors = remember {
         listOf(
-            Color(0xFF1DB954), Color(0xFF2D7FF9), Color(0xFFE8115B), Color(0xFFFF9800),
-            Color(0xFF8E24AA), Color(0xFF00ACC1), Color(0xFFD84315), Color(0xFF43A047)
+            omniBeatGlassSafeColor(Color(0xFF1DB954)), Color(0xFF2D7FF9), Color(0xFFE8115B), Color(0xFFFF9800),
+            Color(0xFF8E24AA), Color(0xFF00ACC1), Color(0xFFD84315), omniBeatGlassSafeColor(Color(0xFF43A047))
         )
     }
 

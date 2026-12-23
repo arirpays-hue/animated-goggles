@@ -102,7 +102,7 @@ enum class LiquidGlassColorTheme(val labelHe: String, val labelEn: String, val s
     CRYSTAL_AQUA("אורורה ספיר", "Aurora Sapphire", 0xFF38C6FFL, 0xFF8B7AFFL),
     DYNAMIC_ALBUM("פריזמה לפי השיר", "Album Prism", 0xFF7B9CFFL, 0xFFC084FCL),
     PLATINUM_FROST("כסף קריסטלי", "Liquid Silver", 0xFFC7E0F8L, 0xFF7C94C0L),
-    EMERALD_GLASS("אורורה מנטה", "Aurora Mint", 0xFF2EE6A6L, 0xFF38BDF8L);
+    EMERALD_GLASS("אורורה מנטה", "Aurora Mint", 0xFF2FA9F5L, 0xFF38BDF8L);
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
@@ -779,7 +779,7 @@ val ClassicSpotifyGreen = Color(0xFF1DB954)
 val ClassicSpotifyBlack = Color(0xFF121212)
 val ClassicSpotifyDarkSurface = Color(0xFF181818)
 val ClassicSpotifyCard = Color(0xFF282828)
-val ClassicSpotifyHighlight = Color(0xFF1A3A2E)
+val ClassicSpotifyHighlight = Color(0xFF1A1638)
 
 /**
  * Global Compose-observable palette synced live with LiquidGlassRuntimeState.
@@ -840,7 +840,7 @@ class LiquidGlassRuntimeState {
             when (colorTheme) {
                 LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF38C6FF)
                 LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFFBBD9F8)
-                LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF2EE6A6)
+                LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF2FA9F5)
                 LiquidGlassColorTheme.DYNAMIC_ALBUM -> {
                     val lum = 0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue
                     if (lum < 0.45f) lerp(accentColor, Color(0xFF7CD4FF), 0.62f)
@@ -872,7 +872,7 @@ class LiquidGlassRuntimeState {
         get() = when (colorTheme) {
             LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF0A1224)
             LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF0D111A)
-            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF061614)
+            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF0A0D1C)
             LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(Color(0xFF0B1120), accentColor, 0.16f)
         }
 
@@ -880,7 +880,7 @@ class LiquidGlassRuntimeState {
         get() = when (colorTheme) {
             LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF040710)
             LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF06080E)
-            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF030A09)
+            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF0A0D1C)
             LiquidGlassColorTheme.DYNAMIC_ALBUM -> Color(0xFF04070F)
         }
 }
@@ -1039,7 +1039,7 @@ fun LiquidGlassAmbientBackdrop(
     val primarySeed = when (lg.colorTheme) {
         LiquidGlassColorTheme.CRYSTAL_AQUA -> lerp(Color(0xFF1A9BFF), accentColor, 0.22f)
         LiquidGlassColorTheme.PLATINUM_FROST -> lerp(Color(0xFF6B85AD), accentColor, 0.20f)
-        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF16B882), accentColor, 0.22f)
+        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF2FA9F5), accentColor, 0.22f)
         LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(accentColor, Color(0xFF42A8FF), 0.20f)
     }
     val secondarySeed = lg.resolvedSecondary
@@ -2599,7 +2599,7 @@ fun BottomNavLiquidGlassSlidersCard(
                 listOf(
                     Color(0xFFD9178B) to Color(0xFF591447),
                     Color(0xFF0E74E8) to Color(0xFF0D2857),
-                    Color(0xFF1F825A) to Color(0xFF0A3322),
+                    Color(0xFF2FA9F5) to Color(0xFF0A0D1C),
                     Color(0xFFE67E22) to Color(0xFF4D2407)
                 ).forEachIndexed { idx, (c1, c2) ->
                     Box(

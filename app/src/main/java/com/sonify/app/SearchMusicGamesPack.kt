@@ -125,7 +125,7 @@ private enum class SongAudioLayer(
 ) {
     BASS(0, "באס", "BASS", "שכבת באס ועומק", "Sub-Bass & Kick", Color(0xFFFF5286)),
     VOCALS(1, "שירה", "VOCAL", "שכבת שירה ומרכז", "Vocals & Mid Body", Color(0xFF38C6FF)),
-    CLARITY(2, "בהירות", "AIR HD", "שכבת בהירות ופרטים", "HD Clarity & Air", Color(0xFF2EE6A6)),
+    CLARITY(2, "בהירות", "AIR HD", "שכבת בהירות ופרטים", "HD Clarity & Air", omniBeatGlassSafeColor(Color(0xFF2EE6A6))),
     SPATIAL(3, "3D", "3D STAGE", "שכבת סראונד ומאסטרינג", "3D Spatial Master", Color(0xFFC084FC));
 
     fun shortLabel(isEn: Boolean) = if (isEn) shortEn else shortHe
@@ -1384,7 +1384,7 @@ fun SearchGamesDiscoveryCard(
                             .background(Color(0xFF090D1A))
                             .border(
                                 width = 1.5.dp,
-                                brush = Brush.linearGradient(listOf(Color(0xFFFF5286), Color(0xFF38C6FF), Color(0xFF2EE6A6), Color(0xFFC084FC))),
+                                brush = Brush.linearGradient(listOf(Color(0xFFFF5286), Color(0xFF38C6FF), omniBeatGlassGradientStop(Color(0xFF2EE6A6), isEnd = false), Color(0xFFC084FC))),
                                 shape = RoundedCornerShape(16.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -1611,7 +1611,7 @@ fun MagicTilesLikedSongsDialog(
     val qualityTierColor = when {
         activeHoldLaneForHud >= 0 -> SongAudioLayer.forLane(activeHoldLaneForHud).color
         avgLayerQualityPct >= 85 -> Color(0xFFFFD54F)
-        avgLayerQualityPct >= 62 -> Color(0xFF2EE6A6)
+        avgLayerQualityPct >= 62 -> omniBeatGlassSafeColor(Color(0xFF2EE6A6))
         avgLayerQualityPct >= 38 -> Color(0xFF38C6FF)
         else -> Color(0xFFFF8A80)
     }
@@ -3316,7 +3316,7 @@ fun MagicTilesLikedSongsDialog(
                             .background(Color.Black.copy(alpha = 0.56f))
                             .border(
                                 1.dp,
-                                if (hasRealAudioLock) Color(0xFF2EE6A6).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                                if (hasRealAudioLock) omniBeatGlassSafeColor(Color(0xFF2EE6A6)).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
                                 RoundedCornerShape(50)
                             )
                             .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -3347,7 +3347,7 @@ fun MagicTilesLikedSongsDialog(
                                 }
                                 Text(
                                     text = syncSub,
-                                    color = if (hasRealAudioLock) Color(0xFF2EE6A6) else Color(0xFF7CE8FF),
+                                    color = if (hasRealAudioLock) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color(0xFF7CE8FF),
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -3527,8 +3527,8 @@ fun MagicTilesLikedSongsDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (endlessPracticeMode) {
-                            Icon(Icons.Rounded.Shield, null, tint = Color(0xFF2EE6A6), modifier = Modifier.size(16.dp))
-                            Text(str.t("חופשי", "FREE"), color = Color(0xFF2EE6A6), fontSize = 11.sp, fontWeight = FontWeight.Black)
+                            Icon(Icons.Rounded.Shield, null, tint = omniBeatGlassSafeColor(Color(0xFF2EE6A6)), modifier = Modifier.size(16.dp))
+                            Text(str.t("חופשי", "FREE"), color = omniBeatGlassSafeColor(Color(0xFF2EE6A6)), fontSize = 11.sp, fontWeight = FontWeight.Black)
                         } else {
                             repeat(3) { idx ->
                                 val alive = idx < lives
@@ -3785,14 +3785,14 @@ fun MagicTilesLikedSongsDialog(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(if (endlessPracticeMode) Color(0xFF2EE6A6) else Color.White.copy(alpha = 0.10f))
-                                .border(1.dp, if (endlessPracticeMode) Color.White else Color(0xFF2EE6A6).copy(alpha = 0.45f), RoundedCornerShape(50))
+                                .background(if (endlessPracticeMode) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color.White.copy(alpha = 0.10f))
+                                .border(1.dp, if (endlessPracticeMode) Color.White else omniBeatGlassSafeColor(Color(0xFF2EE6A6)).copy(alpha = 0.45f), RoundedCornerShape(50))
                                 .clickable { endlessPracticeMode = !endlessPracticeMode }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Rounded.Shield, null, tint = if (endlessPracticeMode) Color(0xFF050812) else Color(0xFF2EE6A6), modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.Shield, null, tint = if (endlessPracticeMode) Color(0xFF050812) else omniBeatGlassSafeColor(Color(0xFF2EE6A6)), modifier = Modifier.size(14.dp))
                             Text(
                                 text = if (endlessPracticeMode) str.t("חופשי", "Free") else str.t("3 חיים", "3 Lives"),
                                 color = if (endlessPracticeMode) Color(0xFF050812) else Color.White,
@@ -3967,7 +3967,7 @@ fun MagicTilesLikedSongsDialog(
                                 Text(str.t("רצף שיא", "Max Combo"), color = SpotifySubtle, fontSize = 11.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("$accuracyPct%", color = Color(0xFF2EE6A6), fontSize = 18.sp, fontWeight = FontWeight.Black)
+                                Text("$accuracyPct%", color = omniBeatGlassSafeColor(Color(0xFF2EE6A6)), fontSize = 18.sp, fontWeight = FontWeight.Black)
                                 Text(str.t("דיוק", "Accuracy"), color = SpotifySubtle, fontSize = 11.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {

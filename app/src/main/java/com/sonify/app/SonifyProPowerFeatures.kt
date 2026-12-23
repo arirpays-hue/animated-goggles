@@ -432,7 +432,7 @@ fun LyricsQuickOffsetBar(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(SpotifyGreen.copy(alpha = 0.25f))
+                        .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.25f))
                         .clickable { SonifyPowerPrefsStore.resetTrackLyricsOffset(context, trackId) }
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {

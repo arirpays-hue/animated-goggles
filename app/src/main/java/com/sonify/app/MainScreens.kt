@@ -298,7 +298,7 @@ fun EnhancedPlaylistCoverArt(
             Box(
                 modifier = modifier
                     .clip(RoundedCornerShape(cornerRadius))
-                    .background(Brush.linearGradient(listOf(Color(0xFF007A5E), Color(0xFF004D40)))),
+                    .background(Brush.linearGradient(listOf(omniBeatGlassGradientStop(Color(0xFF007A5E), isEnd = false), omniBeatGlassGradientStop(Color(0xFF004D40), isEnd = true)))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1194,7 +1194,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                         )
                                     )
                                 } else {
-                                    Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF0D47A1)))
+                                    Brush.linearGradient(listOf(omniBeatGlassGradientStop(Color(0xFF1DB954), isEnd = false), Color(0xFF0D47A1)))
                                 }
                             )
                             .padding(12.dp)
@@ -4203,7 +4203,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     shadowElevation = 18f
                 }
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (lgPl.isActive) lgHighlightTint() else Color(0xFF233229))
+                .background(if (lgPl.isActive) lgHighlightTint() else omniBeatGlassSafeColor(Color(0xFF233229)))
                 .border(1.dp, lgAccent().copy(alpha = 0.72f), RoundedCornerShape(12.dp))
         ) {
             TrackRowItem(

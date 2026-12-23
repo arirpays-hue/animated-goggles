@@ -1096,7 +1096,7 @@ fun LyricsProvidersPrioritySettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(34.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.16f)),
+                        modifier = Modifier.size(34.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.QueueMusic, null, tint = SpotifyGreen, modifier = Modifier.size(19.dp))
@@ -1606,7 +1606,7 @@ private fun LyricsProviderPriorityRow(
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             when {
-                                isFloatingCard -> Color(0xFF23382C)
+                                isFloatingCard -> omniBeatGlassSafeColor(Color(0xFF23382C))
                                 enabled -> SpotifyCard
                                 else -> Color(0xFF161616)
                             }

@@ -220,7 +220,7 @@ fun TrackBookmarksSheet(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(SpotifyGreen.copy(alpha = 0.2f))
+                                    .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.2f))
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(formatBookmarkTime(bm.positionMs), color = SpotifyGreen, fontWeight = FontWeight.Black, fontSize = 12.sp)
@@ -457,9 +457,9 @@ fun AudioAuraAndCapsuleSheet(
             sig.contains("eminem") || sig.contains("kendrick") || sig.contains("travis") || sig.contains("טונה") ->
                 Triple(Color(0xFFFF4D00), Color(0xFFE8115B), str.t("אנרגטי, חד וקצבי", "Bold & High-Energy"))
             sig.contains("עידן רייכל") || sig.contains("ישי ריבו") || sig.contains("billie") || sig.contains("acoustic") ->
-                Triple(Color(0xFF1DB954), Color(0xFF64E6B8), str.t("חם, רגשי ואינטימי", "Warm & Introspective"))
+                Triple(omniBeatGlassSafeColor(Color(0xFF1DB954)), omniBeatGlassSafeColor(Color(0xFF64E6B8)), str.t("חם, רגשי ואינטימי", "Warm & Introspective"))
             else ->
-                Triple(Color(0xFF1DB954), Color(0xFF8B3DFF), str.t("מאוזן, מגוון ודינמי", "Vibrant & Eclectic"))
+                Triple(omniBeatGlassSafeColor(Color(0xFF1DB954)), Color(0xFF8B3DFF), str.t("מאוזן, מגוון ודינמי", "Vibrant & Eclectic"))
         }
     }
 

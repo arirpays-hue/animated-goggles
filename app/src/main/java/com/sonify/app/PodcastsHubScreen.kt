@@ -298,7 +298,7 @@ fun PodcastsHubView(
         }
 
         Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
-            LiquidGlassAmbientBackdrop(accentColor = Color(0xFF0D4D33))
+            LiquidGlassAmbientBackdrop(accentColor = omniBeatGlassSafeColor(Color(0xFF0D4D33)))
         Column(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack)) {
             Row(
                 modifier = Modifier
@@ -470,7 +470,7 @@ fun PodcastsHubView(
     val tileRows = remember { SpotifyPodcastCatalog.primaryTiles.chunked(2) }
 
     Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
-        LiquidGlassAmbientBackdrop(accentColor = Color(0xFF0D4D33))
+        LiquidGlassAmbientBackdrop(accentColor = omniBeatGlassSafeColor(Color(0xFF0D4D33)))
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 180.dp)
@@ -482,8 +482,8 @@ fun PodcastsHubView(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color(0xFF0D4D33).copy(alpha = if (lg.isActive) 0.72f else 1f),
-                                Color(0xFF0A241A).copy(alpha = if (lg.isActive) 0.30f else 1f),
+                                omniBeatGlassSafeColor(Color(0xFF0D4D33)).copy(alpha = if (lg.isActive) 0.72f else 1f),
+                                omniBeatGlassSafeColor(Color(0xFF0A241A)).copy(alpha = if (lg.isActive) 0.30f else 1f),
                                 if (lg.isActive) Color.Transparent else SpotifyBlack
                             )
                         )

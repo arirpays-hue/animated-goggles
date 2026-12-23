@@ -84,7 +84,7 @@ fun MatrixDigitalRainSecretDialog(
                 modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { off -> touchPos = off; ripples.add(ArcadeRipple(off.x, off.y, 0f, 260f, Color(0xFF00E5FF))); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                        onDrag = { change, _ -> touchPos = change.position; if (Random.nextFloat() < 0.25f) ripples.add(ArcadeRipple(change.position.x, change.position.y, 0f, 180f, Color(0xFF00E676))) },
+                        onDrag = { change, _ -> touchPos = change.position; if (Random.nextFloat() < 0.25f) ripples.add(ArcadeRipple(change.position.x, change.position.y, 0f, 180f, omniBeatGlassSafeColor(Color(0xFF00E676)))) },
                         onDragEnd = { touchPos = null }
                     )
                 }
@@ -103,7 +103,7 @@ fun MatrixDigitalRainSecretDialog(
                             if (dist < 170f) { val push = (1f - dist / 170f) * 48f; drawX += if (baseX >= tp.x) push else -push; highlightCyan = true }
                         }
                         val fade = ((1f - trail / 14f) * 255f).roundToInt().coerceIn(20, 255)
-                        glyphPaint.color = when { trail == 0 -> Color.White.toArgb(); highlightCyan -> Color(0xFF00E5FF).copy(alpha = fade / 255f).toArgb(); else -> Color(0xFF00E676).copy(alpha = fade / 255f).toArgb() }
+                        glyphPaint.color = when { trail == 0 -> Color.White.toArgb(); highlightCyan -> Color(0xFF00E5FF).copy(alpha = fade / 255f).toArgb(); else -> omniBeatGlassSafeColor(Color(0xFF00E676)).copy(alpha = fade / 255f).toArgb() }
                         val chIdx = ((c * 13 + trail * 7 + (elapsedSec * 9f).toInt()) % glyphs.length + glyphs.length) % glyphs.length
                         drawContext.canvas.nativeCanvas.drawText(glyphs[chIdx].toString(), drawX, gy, glyphPaint)
                     }
@@ -112,9 +112,9 @@ fun MatrixDigitalRainSecretDialog(
             }
 
             Row(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.60f))) { Icon(Icons.Rounded.Close, null, tint = Color(0xFF00E676)) }
-                Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).border(1.dp, Color(0xFF00E676), RoundedCornerShape(50)).padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    Text(if (isEn) "MATRIX SECRET • DRAG TO BEND CODE" else "סוד המטריקס • גרור את האצבע על הקוד", color = Color(0xFF00E676), fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.60f))) { Icon(Icons.Rounded.Close, null, tint = omniBeatGlassSafeColor(Color(0xFF00E676))) }
+                Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).border(1.dp, omniBeatGlassSafeColor(Color(0xFF00E676)), RoundedCornerShape(50)).padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Text(if (isEn) "MATRIX SECRET • DRAG TO BEND CODE" else "סוד המטריקס • גרור את האצבע על הקוד", color = omniBeatGlassSafeColor(Color(0xFF00E676)), fontSize = 11.5.sp, fontWeight = FontWeight.Black)
                 }
                 Spacer(Modifier.size(38.dp))
             }
@@ -141,7 +141,7 @@ fun ZeroGravitySecretPlaygroundDialog(
     var frameTick by remember { mutableLongStateOf(0L) }
 
     val orbs = remember {
-        val palette = listOf(Color(0xFF38C6FF), Color(0xFFFF52B5), Color(0xFF2EE6A6), Color(0xFFFFD54F), Color(0xFFC084FC), Color(0xFFFF6E40))
+        val palette = listOf(Color(0xFF38C6FF), Color(0xFFFF52B5), omniBeatGlassSafeColor(Color(0xFF2EE6A6)), Color(0xFFFFD54F), Color(0xFFC084FC), Color(0xFFFF6E40))
         List(26) { i -> ZeroGOrb(120f + Random.nextFloat() * 700f, 200f + Random.nextFloat() * 1100f, (Random.nextFloat() - 0.5f) * 320f, (Random.nextFloat() - 0.5f) * 320f, 22f + Random.nextFloat() * 34f, palette[i % palette.size]) }
     }
 

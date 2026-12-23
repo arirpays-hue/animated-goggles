@@ -3912,7 +3912,7 @@ private fun DeviceMoviePlayerContent(
                                     modifier = Modifier
                                         .size(topActionBtnSize)
                                         .clip(CircleShape)
-                                        .background(SpotifyGreen.copy(alpha = 0.18f))
+                                        .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.18f))
                                         .clickable { switchToBackgroundAudioOnly() },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -4111,7 +4111,7 @@ private fun DeviceMoviePlayerContent(
                                                 fontWeight = FontWeight.ExtraBold,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(50))
-                                                    .background(SpotifyGreen)
+                                                    .omniBeatGlassSafeBackground(SpotifyGreen)
                                                     .clickable { videoZoomScale = 1f; videoPanX = 0f; videoPanY = 0f; controlsTouchTick++ }
                                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                                             )
@@ -4260,7 +4260,7 @@ private fun DeviceMoviePlayerContent(
                                         modifier = Modifier
                                             .size(playSize)
                                             .clip(CircleShape)
-                                            .background(SpotifyGreen)
+                                            .omniBeatGlassSafeBackground(SpotifyGreen)
                                             .clickable {
                                                 if (moviePlayer.isPlaying) moviePlayer.pause() else moviePlayer.play()
                                                 controlsTouchTick++
@@ -4380,7 +4380,7 @@ private fun DeviceMoviePlayerContent(
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(50))
-                                                    .background(SpotifyGreen.copy(alpha = 0.20f))
+                                                    .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f))
                                                     .clickable { switchToBackgroundAudioOnly() }
                                                     .padding(horizontal = if (isTinyScreen) 7.dp else 10.dp, vertical = 3.5.dp)
                                             )

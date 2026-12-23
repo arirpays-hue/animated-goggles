@@ -887,7 +887,7 @@ fun WorkoutNowPlayingScreen(
                             // Like button
                             item(key = "chip_like") {
                                 Surface(
-                                    color = if (isLiked) Color(0xFF1DB954).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.09f),
+                                    color = if (isLiked) omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.09f),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
@@ -901,7 +901,7 @@ fun WorkoutNowPlayingScreen(
                                         Icon(
                                             imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                             contentDescription = null,
-                                            tint = if (isLiked) Color(0xFF4ADE80) else Color.White,
+                                            tint = if (isLiked) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Text(
@@ -917,7 +917,7 @@ fun WorkoutNowPlayingScreen(
                             // Offline Download button
                             item(key = "chip_dl") {
                                 Surface(
-                                    color = if (isOffline) Color(0xFF10B981).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.09f),
+                                    color = if (isOffline) omniBeatGlassSafeColor(Color(0xFF10B981)).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.09f),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
@@ -936,7 +936,7 @@ fun WorkoutNowPlayingScreen(
                                             Icon(
                                                 imageVector = if (isOffline) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline,
                                                 contentDescription = null,
-                                                tint = if (isOffline) Color(0xFF4ADE80) else Color.White,
+                                                tint = if (isOffline) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
@@ -1280,7 +1280,7 @@ fun WorkoutNowPlayingScreen(
                                     valueRange = 0f..1f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = Color.White,
-                                        activeTrackColor = Color(0xFF4ADE80),
+                                        activeTrackColor = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                         inactiveTrackColor = Color.White.copy(alpha = 0.14f)
                                     ),
                                     modifier = Modifier.weight(1f)
@@ -1470,7 +1470,7 @@ private fun WorkoutIntervalsDeckCard(
     val rawProg = (eng.secondsLeft.toFloat() / totalPhase.toFloat()).coerceIn(0f, 1f)
     val animProg by animateFloatAsState(targetValue = rawProg, label = "wrk_ring")
     val phaseCol = when {
-        eng.timerFinished -> Color(0xFF4ADE80)
+        eng.timerFinished -> omniBeatGlassSafeColor(Color(0xFF4ADE80))
         eng.isWorkPhase -> Color(0xFFF97316)
         else -> Color(0xFF38BDF8)
     }
@@ -1641,7 +1641,7 @@ private fun WorkoutRepsDeckCard(
             // Stats Row
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WorkoutStatTile(if (isEn) "Sets" else "סטים", "${eng.completedSets}", accentColor, Modifier.weight(1f))
-                WorkoutStatTile(if (isEn) "Today Reps" else "חזרות היום", "${eng.todayReps}", Color(0xFF4ADE80), Modifier.weight(1f))
+                WorkoutStatTile(if (isEn) "Today Reps" else "חזרות היום", "${eng.todayReps}", omniBeatGlassSafeColor(Color(0xFF4ADE80)), Modifier.weight(1f))
                 WorkoutStatTile(if (isEn) "Best Day" else "שיא יומי", "${eng.bestDayReps}", Color(0xFF38BDF8), Modifier.weight(1f))
                 WorkoutStatTile("kcal", "$estKcal", Color(0xFFFACC15), Modifier.weight(1f))
             }
@@ -1688,7 +1688,7 @@ private fun WorkoutRepsDeckCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { WorkoutSessionEngine.completeSetAndStartRest(vm, eng.restSec.coerceAtLeast(30), isEn) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4ADE80), contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = omniBeatGlassSafeColor(Color(0xFF4ADE80)), contentColor = Color.Black),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) {
@@ -1765,7 +1765,7 @@ private fun WorkoutDeckSwitch(label: String, checked: Boolean, onChange: (Boolea
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = Color(0xFF4ADE80))
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = omniBeatGlassSafeColor(Color(0xFF4ADE80)))
         )
     }
 }

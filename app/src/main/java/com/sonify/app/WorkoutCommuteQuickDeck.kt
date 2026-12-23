@@ -1444,7 +1444,7 @@ private fun QuickDeckFavoritePlaylistPickerSheet(
                                         tintColor = if (sel) accent else Color.White,
                                         tintStrength = if (sel) 0.32f else 0.06f,
                                         activeGlow = sel
-                                    ) else Modifier.clip(RoundedCornerShape(12.dp)).background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    ) else Modifier.clip(RoundedCornerShape(12.dp)).background(if (sel) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyCard)
                                 )
                                 .clickable { onPicked(opt) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1524,7 +1524,7 @@ fun WorkoutCommuteSettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.20f)),
+                        modifier = Modifier.size(40.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.DirectionsCar, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))

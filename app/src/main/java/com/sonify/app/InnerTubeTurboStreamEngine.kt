@@ -1874,7 +1874,7 @@ fun InnerTubeStreamSourcesCard(
                                     } else {
                                         Modifier
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                                            .background(if (enabled) omniBeatGlassSafeColor(Color(0xFF1A2A22)) else SpotifyCard)
                                     }
                                 )
                                 .padding(horizontal = 10.dp, vertical = 8.dp),

@@ -84,7 +84,7 @@ private val DjRed = Color(0xFFFF3B30)
 private val DjViolet = Color(0xFF8B5CF6)
 
 private val HotCuePalette = listOf(
-    Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFCC00), Color(0xFF34C759),
+    Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFCC00), omniBeatGlassSafeColor(Color(0xFF34C759)),
     Color(0xFF00E5FF), Color(0xFF3B82F6), Color(0xFFA855F7), Color(0xFFFF2E93)
 )
 
@@ -929,7 +929,7 @@ private fun SingleDeckRgbWaveformLane(
                     val hiH = wf.highBins[i] * (h * 0.25f)
                     val aM = if (binFrac <= progress) 0.40f else 0.95f
                     drawLine(Color(0xFFFF4D4D).copy(alpha = 0.85f * aM), Offset(x, midY - lowH), Offset(x, midY + lowH), barW * 0.85f)
-                    drawLine(Color(0xFF00E5A0).copy(alpha = 0.85f * aM), Offset(x, midY - midH), Offset(x, midY + midH), barW * 0.65f)
+                    drawLine(omniBeatGlassSafeColor(Color(0xFF00E5A0)).copy(alpha = 0.85f * aM), Offset(x, midY - midH), Offset(x, midY + midH), barW * 0.65f)
                     drawLine(Color(0xFF7DD3FC).copy(alpha = 0.90f * aM), Offset(x, midY - hiH), Offset(x, midY + hiH), barW * 0.40f)
                 }
             }

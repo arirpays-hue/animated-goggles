@@ -428,7 +428,7 @@ fun SoundCapsuleSummaryCard(
                 .fillMaxWidth()
                 .then(
                     if (lg.isActive) Modifier
-                    else Modifier.background(Brush.linearGradient(listOf(Color(0xFF1D4D35), Color(0xFF15192B))))
+                    else Modifier.background(Brush.linearGradient(listOf(omniBeatGlassGradientStop(Color(0xFF1D4D35), isEnd = false), Color(0xFF15192B))))
                 )
                 .padding(16.dp)
         ) {

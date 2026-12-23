@@ -307,7 +307,7 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .background(if (sel) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyCard)
                             }
                         )
                         .clickable { updateAa { it.copy(carAudioProfile = prof) } }

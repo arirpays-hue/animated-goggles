@@ -345,7 +345,7 @@ fun NowPlayingVisibilityChecklistCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.20f)),
+                        modifier = Modifier.size(40.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Checklist, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
@@ -503,7 +503,7 @@ private fun ChecklistOptionRow(
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (checked) Color(0xFF172B22) else SpotifyCard)
+                        .background(if (checked) omniBeatGlassSafeColor(Color(0xFF172B22)) else SpotifyCard)
                 }
             )
             .clickable { onCheckedChange(!checked) }

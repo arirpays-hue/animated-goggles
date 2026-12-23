@@ -468,7 +468,7 @@ fun AudiobooksHubScreen(
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Box(
-                                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyGreen)
+                                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).omniBeatGlassSafeBackground(SpotifyGreen)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(str.t("ספר מומלץ", "FEATURED BOOK"), color = lgOnAccent(), fontSize = 9.5.sp, fontWeight = FontWeight.Black)

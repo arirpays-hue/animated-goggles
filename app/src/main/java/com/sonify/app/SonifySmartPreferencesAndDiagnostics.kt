@@ -199,7 +199,7 @@ fun SonifySmartUxSettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.20f)),
+                        modifier = Modifier.size(40.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
@@ -299,7 +299,7 @@ fun SonifySmartUxSettingsCard(
                                     } else {
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                            .background(if (sel) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyCard)
                                     }
                                 )
                                 .clickable { SonifySmartPrefsStore.update(context) { it.copy(performanceMode = pm) } }
@@ -418,7 +418,7 @@ fun AppDiagnosticsSettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.20f)),
+                        modifier = Modifier.size(40.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.HealthAndSafety, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))

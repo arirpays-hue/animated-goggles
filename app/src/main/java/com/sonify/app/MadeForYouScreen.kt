@@ -81,7 +81,7 @@ fun SpotifyMixCoverArt(
     artworkUrl: String,
     style: SpotifyMixCoverStyle,
     accentColor: Color,
-    secondaryColor: Color = Color(0xFF1DB954),
+    secondaryColor: Color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
     badgeNumber: String = "01",
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 8.dp

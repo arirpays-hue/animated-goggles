@@ -806,7 +806,7 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen).padding(horizontal = 12.dp, vertical = 5.dp)
+                                        modifier = Modifier.clip(RoundedCornerShape(50)).omniBeatGlassSafeBackground(SpotifyGreen).padding(horizontal = 12.dp, vertical = 5.dp)
                                     ) {
                                         Text(str.t("לדף ההופעה", "Event Details"), color = lgOnAccent(), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                                     }

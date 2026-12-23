@@ -1778,7 +1778,7 @@ fun PlaylistCoverStudioProSheet(
                                 modifier = Modifier
                                     .size(62.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(SpotifyGreen.copy(alpha = 0.18f))
+                                    .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.18f))
                                     .border(1.5.dp, SpotifyGreen, RoundedCornerShape(10.dp))
                                     .clickable {
                                         galleryPickerLauncher.launch(

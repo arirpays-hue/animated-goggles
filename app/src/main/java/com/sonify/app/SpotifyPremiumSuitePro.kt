@@ -2429,7 +2429,7 @@ fun AmbientSoundscapesSheet(
                             if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintColor = lgAccent(), tintStrength = 0.22f, activeGlow = true)
                             else Modifier
                         ),
-                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF14281E)),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else omniBeatGlassSafeColor(Color(0xFF14281E))),
                     shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
                     border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.4f))
                 ) {
@@ -2472,7 +2472,7 @@ fun AmbientSoundscapesSheet(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(SpotifyGreen.copy(alpha = 0.22f))
+                                        .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.22f))
                                         .clickable { AmbientSoundscapeEngine.togglePaused() },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -2531,7 +2531,7 @@ fun AmbientSoundscapesSheet(
                                                 modifier = Modifier
                                                     .size(26.dp)
                                                     .clip(CircleShape)
-                                                    .background(SpotifyGreen.copy(alpha = 0.14f))
+                                                    .omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.14f))
                                                     .clickable { AmbientSoundscapeEngine.switchToNextRealRecording(context, layerType) },
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -2616,7 +2616,7 @@ fun AmbientSoundscapesSheet(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isLayerOn) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .background(if (isLayerOn) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyCard)
                             }
                         )
                         .clickable {

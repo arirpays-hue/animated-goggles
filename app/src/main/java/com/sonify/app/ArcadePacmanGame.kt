@@ -96,7 +96,7 @@ private enum class PacGhostType(
     FROST_WARDEN("שומר כפור", "Warden", "הילת כפור שמאטה סביבו", "Chilling 2.3-tile frost slow aura", Color(0xFF26A69A), 8),
     MAGMA_BOMBER("מפציץ מגמה", "Magma", "מטיל מוקשי לבה בצמתים", "Drops timed lava mines at junctions", Color(0xFFFF5722), 12),
     STORM_MAGNET("מגנט סערה", "Magnet", "שדה משיכה חשמלי", "Pulls Pac-Man with arc tethers", Color(0xFF2979FF), 16),
-    SHADOW_MIRAGE("משכפל צל", "Mirage", "יוצר כפיל הולוגרמה מטעה", "Spawns holographic decoy clone", Color(0xFF00E676), 20),
+    SHADOW_MIRAGE("משכפל צל", "Mirage", "יוצר כפיל הולוגרמה מטעה", "Spawns holographic decoy clone", omniBeatGlassSafeColor(Color(0xFF00E676)), 20),
     CHRONO_WARDEN("אדון הזמן", "Chrono", "גל עיוות זמן שמאיץ רוחות", "Temporal pulse boosting ghost squad", Color(0xFFE040FB), 25);
 
     fun label(isEn: Boolean) = if (isEn) nameEn else nameHe
@@ -916,7 +916,7 @@ fun NeonPacmanGameDialog(
                                         g.abilityCooldownSec = 6.2f
                                         if (decoys.size < 3) {
                                             decoys.add(PacDecoyClone(g.x, g.y, -g.dirX, -g.dirY, g.ghostType.color, 4.5f))
-                                            spawnPacSparks(g.x, g.y, Color(0xFF00E676), 10)
+                                            spawnPacSparks(g.x, g.y, omniBeatGlassSafeColor(Color(0xFF00E676)), 10)
                                         }
                                     }
                                     PacGhostType.CHRONO_WARDEN -> {
@@ -1632,7 +1632,7 @@ fun NeonPacmanGameDialog(
                                     }
                                     Text(
                                         text = if (isUnlocked) (if (isEn) "UNLOCKED" else "פתוח") else "LVL ${gt.unlockStage}",
-                                        color = if (isUnlocked) Color(0xFF2EE6A6) else Color(0xFFFFD54F),
+                                        color = if (isUnlocked) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color(0xFFFFD54F),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Black
                                     )

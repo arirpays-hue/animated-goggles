@@ -657,14 +657,14 @@ internal data class ArcadeBiomePalette(
 private val ARCADE_BIOMES = listOf(
     ArcadeBiomePalette("מקדש ספיר", "Sapphire Temple", Color(0xFF0A1224), Color(0xFF040710), Color(0xFF1A3C6E), Color(0xFF5FA8FF), Color(0xFF0B1C3A), Color(0xFF38E8FF)),
     ArcadeBiomePalette("בזלת מגמה", "Obsidian Magma", Color(0xFF1E0B0E), Color(0xFF090406), Color(0xFF6B222C), Color(0xFFFF8A65), Color(0xFF2D0A10), Color(0xFFFF6E40)),
-    ArcadeBiomePalette("אבן אמרלד", "Emerald Sanctum", Color(0xFF071A15), Color(0xFF030B08), Color(0xFF165645), Color(0xFF69F0AE), Color(0xFF08261E), Color(0xFF2EE6A6)),
+    ArcadeBiomePalette("אבן אמרלד", "Emerald Sanctum", omniBeatGlassSafeColor(Color(0xFF071A15)), Color(0xFF030B08), omniBeatGlassSafeColor(Color(0xFF165645)), omniBeatGlassSafeColor(Color(0xFF69F0AE)), omniBeatGlassSafeColor(Color(0xFF08261E)), omniBeatGlassSafeColor(Color(0xFF2EE6A6))),
     ArcadeBiomePalette("ארמון זהב", "Gilded Citadel", Color(0xFF1D1508), Color(0xFF0A0703), Color(0xFF6E5019), Color(0xFFFFE082), Color(0xFF2E1F07), Color(0xFFFFD54F)),
     ArcadeBiomePalette("קריסטל אמטיסט", "Amethyst Keep", Color(0xFF150A24), Color(0xFF07030F), Color(0xFF4B2378), Color(0xFFD1A4FF), Color(0xFF1F0C38), Color(0xFFC084FC)),
     ArcadeBiomePalette("קרחון ארקטי", "Arctic Glacier", Color(0xFF071926), Color(0xFF030A12), Color(0xFF1A5870), Color(0xFF84FFFF), Color(0xFF0B2736), Color(0xFF40C4FF)),
     ArcadeBiomePalette("ארגמן מלכותי", "Royal Crimson", Color(0xFF210716), Color(0xFF0A0207), Color(0xFF701B46), Color(0xFFFF80AB), Color(0xFF30091E), Color(0xFFFF52B5)),
     ArcadeBiomePalette("אבן נחושת", "Bronze Foundry", Color(0xFF1F1209), Color(0xFF0B0603), Color(0xFF6B3E20), Color(0xFFFFCC80), Color(0xFF2E180B), Color(0xFFFFAB40)),
     ArcadeBiomePalette("מצולת ים", "Abyssal Steel", Color(0xFF051524), Color(0xFF020810), Color(0xFF1E4466), Color(0xFF80D8FF), Color(0xFF0A1E33), Color(0xFF00E5FF)),
-    ArcadeBiomePalette("פלדה ופלטינה", "Titanium Core", Color(0xFF101521), Color(0xFF05070D), Color(0xFF37475A), Color(0xFFCFD8DC), Color(0xFF17202B), Color(0xFF69F0AE))
+    ArcadeBiomePalette("פלדה ופלטינה", "Titanium Core", Color(0xFF101521), Color(0xFF05070D), Color(0xFF37475A), Color(0xFFCFD8DC), Color(0xFF17202B), omniBeatGlassSafeColor(Color(0xFF69F0AE)))
 )
 
 internal fun biomeForStage(stage: Int): ArcadeBiomePalette =
@@ -748,7 +748,7 @@ fun SearchArcadeSecretHostCard(
             title = state.strings.t("הטבעת ספינות HD • 12 זירות ים ו-5,000 קרבות", "Naval Warfare HD • 12 Ocean Theaters"),
             subtitle = state.strings.t("איים, מגדלור, שחפים ולווייתנים, מוקשים ימיים, ארגזי אספקה, טורפדו, מטוסים ולוויין!", "Islands, lighthouse, wildlife, sea mines, supply crates, torpedoes, jets & satellite!"),
             badgeText = state.strings.t("קרב ${ArcadeProgressStore.getStage(ctx, "battleship")} / 5,000", "Battle ${ArcadeProgressStore.getStage(ctx, "battleship")} / 5,000"),
-            accent = Color(0xFF2EE6A6),
+            accent = omniBeatGlassSafeColor(Color(0xFF2EE6A6)),
             secondary = Color(0xFF00B8D4),
             previewKind = SearchSecretTarget.BATTLESHIP,
             isEn = state.strings.isEn,
@@ -781,7 +781,7 @@ fun SearchArcadeSecretHostCard(
             title = state.strings.t("סוד המטריקס • גשם קוד אינטראקטיבי", "Matrix Secret • Interactive Code Rain"),
             subtitle = state.strings.t("גילית קוד סודי! גע במסך כדי לעקם ולפוצץ גלי קוד ירוקים בזמן אמת.", "Secret unlocked! Touch & drag to bend and shatter live digital code rain."),
             badgeText = state.strings.t("סוד נסתר ★", "SECRET ★"),
-            accent = Color(0xFF00E676),
+            accent = omniBeatGlassSafeColor(Color(0xFF00E676)),
             secondary = Color(0xFF00B8D4),
             previewKind = SearchSecretTarget.SECRET_MATRIX,
             isEn = state.strings.isEn,
@@ -917,7 +917,7 @@ private fun ArcadeHeroLaunchCard(
                                     drawCircle(Color.White.copy(alpha = 0.85f), w * 0.09f, Offset(c.x - w * 0.08f, c.y - h * 0.08f))
                                 }
                                 SearchSecretTarget.BRICK_BREAKER -> {
-                                    val colors = listOf(Color(0xFFFF5286), Color(0xFFFFD54F), Color(0xFF2EE6A6))
+                                    val colors = listOf(Color(0xFFFF5286), Color(0xFFFFD54F), omniBeatGlassSafeColor(Color(0xFF2EE6A6)))
                                     for (r in 0..2) for (c in 0..2) {
                                         drawRoundRect(colors[r], Offset(c * (w / 3f) + 2f, r * (h * 0.18f) + 2f), Size(w / 3f - 4f, h * 0.14f), CornerRadius(3f, 3f))
                                     }
@@ -928,7 +928,7 @@ private fun ArcadeHeroLaunchCard(
                                     for (col in 0..4) {
                                         val x = (col + 0.5f) * (w / 5f)
                                         val yStart = ((pulse + col * 0.23f) % 1f) * h * 0.4f
-                                        drawLine(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF00E676), Color.White)), Offset(x, yStart), Offset(x, (yStart + h * 0.58f).coerceAtMost(h)), 2.5.dp.toPx(), StrokeCap.Round)
+                                        drawLine(Brush.verticalGradient(listOf(Color.Transparent, omniBeatGlassGradientStop(Color(0xFF00E676), isEnd = false), Color.White)), Offset(x, yStart), Offset(x, (yStart + h * 0.58f).coerceAtMost(h)), 2.5.dp.toPx(), StrokeCap.Round)
                                     }
                                 }
                             }

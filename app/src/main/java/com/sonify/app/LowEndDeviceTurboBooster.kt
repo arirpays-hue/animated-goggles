@@ -502,7 +502,7 @@ fun LowEndDeviceTurboSettingsCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.size(36.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.16f)),
+                        modifier = Modifier.size(36.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
@@ -657,7 +657,7 @@ fun LowEndDeviceTurboSettingsCard(
                     .fillMaxWidth()
                     .then(
                         if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 12.dp, tintColor = accent, tintStrength = 0.24f)
-                        else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A2A22))
+                        else Modifier.clip(RoundedCornerShape(10.dp)).omniBeatGlassSafeBackground(Color(0xFF1A2A22))
                     )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically

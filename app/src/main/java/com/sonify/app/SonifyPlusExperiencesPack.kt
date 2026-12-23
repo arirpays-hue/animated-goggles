@@ -707,7 +707,7 @@ fun PlaylistInABottleSheet(
                                         } else {
                                             Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(if (picked) Color(0xFF1A3A2E) else SpotifyDarkSurface)
+                                                .background(if (picked) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyDarkSurface)
                                         }
                                     )
                                     .clickable {
@@ -886,7 +886,7 @@ fun OnlyYouPersonalitySheet(
                     .background(
                         Brush.linearGradient(
                             if (lg.isActive) listOf(lgSecondary(), Color(0xFF8B3DFF), lgAccent())
-                            else listOf(Color(0xFF6A1B9A), Color(0xFFE8115B), Color(0xFF1DB954))
+                            else listOf(Color(0xFF6A1B9A), Color(0xFFE8115B), omniBeatGlassSafeColor(Color(0xFF1DB954)))
                         )
                     )
                     .then(if (lg.isActive) Modifier.liquidGlassTopBevel(22.dp) else Modifier)
@@ -1077,7 +1077,7 @@ fun EatThisPlaylistGameDialog(
 
     val lg = LocalLiquidGlass.current
     val snakeAccent = lgAccent()
-    val snakeHeadColor = if (lg.isActive) Color.White else Color(0xFF2EFF7B)
+    val snakeHeadColor = if (lg.isActive) Color.White else omniBeatGlassSafeColor(Color(0xFF2EFF7B))
 
     Dialog(
         onDismissRequest = onDismiss,

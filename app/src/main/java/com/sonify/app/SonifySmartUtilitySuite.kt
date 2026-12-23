@@ -401,7 +401,7 @@ fun DriveModeBigScreenPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = Color(0xFF1DB954).copy(alpha = 0.20f),
+                    color = omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.20f),
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
@@ -409,10 +409,10 @@ fun DriveModeBigScreenPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.DirectionsCar, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.DirectionsCar, null, tint = omniBeatGlassSafeColor(Color(0xFF4ADE80)), modifier = Modifier.size(18.dp))
                         Text(
                             text = if (isEn) "Screen Awake • Drive HUD" else "מסך דולק • מצב נהיגה",
-                            color = Color(0xFF4ADE80),
+                            color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -473,7 +473,7 @@ fun DriveModeBigScreenPanel(
 
                     LinearProgressIndicator(
                         progress = { progress },
-                        color = Color(0xFF1DB954),
+                        color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                         trackColor = Color.White.copy(alpha = 0.16f),
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
                     )
@@ -502,7 +502,7 @@ fun DriveModeBigScreenPanel(
                     }
                 }
                 Surface(
-                    color = Color(0xFF1DB954),
+                    color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.weight(1.35f).height(106.dp).clip(RoundedCornerShape(28.dp)).clickable { vm.togglePlayPause() }
                 ) {
@@ -542,7 +542,7 @@ fun DriveModeBigScreenPanel(
                 DriveQuickActionTile(
                     icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     label = if (isEn) "Like" else "אהבתי",
-                    tint = if (isLiked) Color(0xFF4ADE80) else Color.White,
+                    tint = if (isLiked) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                     modifier = Modifier.weight(1f)
                 ) { cur?.let { vm.toggleLike(it) } }
 
@@ -573,7 +573,7 @@ fun DriveModeBigScreenPanel(
                             volFrac = it
                             vm.audioEngine.setSystemVolumeFraction(it)
                         },
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFF1DB954)),
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = omniBeatGlassSafeColor(Color(0xFF1DB954))),
                         modifier = Modifier.weight(1f)
                     )
                     Text("${(volFrac * 100).roundToInt()}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -763,7 +763,7 @@ fun StudyPomodoroMusicPanel(
     val totalSec = (if (isFocusPhase) focusMin else breakMin).coerceAtLeast(1) * 60
     val frac = (secondsLeft.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
     val animFrac by animateFloatAsState(targetValue = frac, label = "pomo_ring")
-    val ringColor = if (isFocusPhase) Color(0xFF38BDF8) else Color(0xFF4ADE80)
+    val ringColor = if (isFocusPhase) Color(0xFF38BDF8) else omniBeatGlassSafeColor(Color(0xFF4ADE80))
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -781,7 +781,7 @@ fun StudyPomodoroMusicPanel(
                 }
                 Surface(color = Color.White.copy(alpha = 0.07f), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${focusedMinutesToday}m", color = Color(0xFF4ADE80), fontSize = 22.sp, fontWeight = FontWeight.Black)
+                        Text("${focusedMinutesToday}m", color = omniBeatGlassSafeColor(Color(0xFF4ADE80)), fontSize = 22.sp, fontWeight = FontWeight.Black)
                         Text(if (isEn) "Focused Time" else "דקות ריכוז היום", color = Color.White.copy(alpha = 0.68f), fontSize = 11.5.sp)
                     }
                 }
@@ -1023,10 +1023,10 @@ fun TimestampNotesBookmarksPanel(
                                 Text(cur.artist, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Surface(color = Color(0xFF1DB954).copy(alpha = 0.22f), shape = RoundedCornerShape(50)) {
+                        Surface(color = omniBeatGlassSafeColor(Color(0xFF1DB954)).copy(alpha = 0.22f), shape = RoundedCornerShape(50)) {
                             Text(
                                 text = formatUtilityClock(state.positionMs),
-                                color = Color(0xFF4ADE80),
+                                color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                 fontWeight = FontWeight.Black,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1200,7 +1200,7 @@ fun TimestampNotesBookmarksPanel(
                             ) {
                                 Text(
                                     text = formatUtilityClock(note.positionMs),
-                                    color = Color(0xFF4ADE80),
+                                    color = omniBeatGlassSafeColor(Color(0xFF4ADE80)),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Black
                                 )
@@ -1277,7 +1277,7 @@ fun AudioHardwareTestLabPanel(isEn: Boolean) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val stereoBtns = listOf(
                             Triple(HardwareTestMode.LEFT_EAR, if (isEn) "Left (L)" else "שמאל (L)", Color(0xFF38BDF8)),
-                            Triple(HardwareTestMode.STEREO_CENTER, if (isEn) "Both (L+R)" else "סטריאו", Color(0xFF4ADE80)),
+                            Triple(HardwareTestMode.STEREO_CENTER, if (isEn) "Both (L+R)" else "סטריאו", omniBeatGlassSafeColor(Color(0xFF4ADE80))),
                             Triple(HardwareTestMode.RIGHT_EAR, if (isEn) "Right (R)" else "ימין (R)", Color(0xFFF472B6))
                         )
                         stereoBtns.forEach { (m, lbl, col) ->
@@ -1419,12 +1419,12 @@ fun AudioHardwareTestLabPanel(isEn: Boolean) {
                                 else AudioHardwareTestEngine.startMode(HardwareTestMode.BASS_SWEEP)
                             },
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, if (sweepActive) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.25f)),
+                            border = BorderStroke(1.dp, if (sweepActive) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White.copy(alpha = 0.25f)),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = if (sweepActive) (if (isEn) "Stop Sweep" else "עצור סריקה") else (if (isEn) "Bass Sweep" else "סריקת באס"),
-                                color = if (sweepActive) Color(0xFF4ADE80) else Color.White,
+                                color = if (sweepActive) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color.White,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1488,7 +1488,7 @@ fun LibrarySmartAnalyzerPanel(
         // Overview Stats Grid
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnalyzerStatBox("${allLibraryTracks.size}", if (isEn) "Unique Songs" else "שירים בספרייה", Color(0xFF4ADE80), Modifier.weight(1f))
+                AnalyzerStatBox("${allLibraryTracks.size}", if (isEn) "Unique Songs" else "שירים בספרייה", omniBeatGlassSafeColor(Color(0xFF4ADE80)), Modifier.weight(1f))
                 AnalyzerStatBox("${state.playlists.size}", if (isEn) "Playlists" else "פלייליסטים", Color(0xFF38BDF8), Modifier.weight(1f))
                 AnalyzerStatBox("${listeningHours}h", if (isEn) "Listened" else "שעות האזנה", Color(0xFFF59E0B), Modifier.weight(1f))
             }
@@ -1539,7 +1539,7 @@ fun LibrarySmartAnalyzerPanel(
                         icon = Icons.Rounded.DownloadDone,
                         title = if (isEn) "Zero-Buffer Offline Roadtrip (${offlinePlayable.size})" else "מיקס אופליין ללא תקיעות (${offlinePlayable.size})",
                         subtitle = if (isEn) "100% downloaded & local tracks shuffled" else "רק שירים שהורדו למכשיר — עובד גם בלי קליטה",
-                        accent = Color(0xFF4ADE80)
+                        accent = omniBeatGlassSafeColor(Color(0xFF4ADE80))
                     ) {
                         val picks = offlinePlayable.shuffled().take(40)
                         if (picks.isNotEmpty()) {
@@ -1578,7 +1578,7 @@ fun LibrarySmartAnalyzerPanel(
                                 }
                                 LinearProgressIndicator(
                                     progress = { frac },
-                                    color = Color(0xFF1DB954),
+                                    color = omniBeatGlassSafeColor(Color(0xFF1DB954)),
                                     trackColor = Color.White.copy(alpha = 0.12f),
                                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
                                 )
@@ -1687,7 +1687,7 @@ private fun UtilityToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = Color(0xFF4ADE80))
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = omniBeatGlassSafeColor(Color(0xFF4ADE80)))
         )
     }
 }

@@ -79,7 +79,7 @@ fun computeLyricsContrastPalette(accentColorLong: Long, isPodcast: Boolean = fal
             activeLine = Color(0xFF0A0A0A),
             pastLine = Color(0xFF181818).copy(alpha = 0.74f),
             upcomingLine = Color(0xFF181818).copy(alpha = 0.46f),
-            translationActive = Color(0xFF0A2416),
+            translationActive = omniBeatGlassSafeColor(Color(0xFF0A2416)),
             translationInactive = Color(0xFF181818).copy(alpha = 0.64f),
             pillBackground = Color.White.copy(alpha = 0.42f),
             pillText = Color(0xFF0A0A0A)

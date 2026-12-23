@@ -2834,7 +2834,7 @@ fun SampleProvidersSettingsCard(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .background(if (sel) omniBeatGlassSafeColor(Color(0xFF1A3A2E)) else SpotifyCard)
                             }
                         )
                         .clickable {
@@ -2885,7 +2885,7 @@ fun SampleProvidersSettingsCard(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                                    .background(if (enabled) omniBeatGlassSafeColor(Color(0xFF1A2A22)) else SpotifyCard)
                             }
                         )
                         .padding(horizontal = 10.dp, vertical = 8.dp),

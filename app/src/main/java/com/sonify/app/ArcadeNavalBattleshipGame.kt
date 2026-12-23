@@ -156,7 +156,7 @@ private enum class NavalSeaAtmosphere(
     STORM("סערה", "Storm", Color(0xFF08121B), Color(0xFF04080E), Color(0xFF0A1B27), 0.34f, Color(0xFF94A3B8), 1.55f, 0.72f, 0.79f, 0.86f, rainAmt = 1.0f, fogAmt = 0.30f, stormAmt = 1.0f),
     NIGHT_OPS("לילה", "Night", Color(0xFF020714), Color(0xFF01040B), Color(0xFF031022), 0.45f, Color(0xFF38BDF8), 0.90f, 0.50f, 0.62f, 0.76f, nightAmt = 1.0f),
     SNOW("שלג", "Snowfall", Color(0xFF0B1F30), Color(0xFF05111C), Color(0xFF1B3F59), 0.22f, Color(0xFFE0F2FE), 1.18f, 0.86f, 0.93f, 1.00f, snowAmt = 1.0f, fogAmt = 0.35f),
-    AURORA("זוהר צפוני", "Aurora", Color(0xFF03111C), Color(0xFF010811), Color(0xFF06202C), 0.40f, Color(0xFF5EEAD4), 0.88f, 0.56f, 0.76f, 0.82f, snowAmt = 0.28f, auroraAmt = 1.0f, nightAmt = 0.88f);
+    AURORA("זוהר צפוני", "Aurora", Color(0xFF03111C), Color(0xFF010811), Color(0xFF06202C), 0.40f, omniBeatGlassSafeColor(Color(0xFF5EEAD4)), 0.88f, 0.56f, 0.76f, 0.82f, snowAmt = 0.28f, auroraAmt = 1.0f, nightAmt = 0.88f);
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
@@ -211,57 +211,57 @@ private data class NavalTheaterBiome(
 
 private val NAVAL_THEATERS = listOf(
     // --- CORE 17 GLOBAL BIOME THEATERS ---
-    NavalTheaterBiome("לגונה טרופית", "Tropical Lagoon", BiomeRegion.TROPICAL, Color(0xFF077280), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("לגונה טרופית", "Tropical Lagoon", BiomeRegion.TROPICAL, Color(0xFF077280), Color(0xFFF4DFB0), omniBeatGlassSafeColor(Color(0xFF2E7D32)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("ים הפינגווינים האנטארקטי", "Antarctic Penguin Sea", BiomeRegion.ANTARCTIC, Color(0xFF0E4164), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
-    NavalTheaterBiome("הים התיכון", "Mediterranean", BiomeRegion.MEDITERRANEAN, Color(0xFF0B5884), Color(0xFFE6C88C), Color(0xFF2D6A4F), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)),
-    NavalTheaterBiome("פיורד האמרלד", "Emerald Fjord", BiomeRegion.FJORD, Color(0xFF0B4D4B), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("הים התיכון", "Mediterranean", BiomeRegion.MEDITERRANEAN, Color(0xFF0B5884), Color(0xFFE6C88C), omniBeatGlassSafeColor(Color(0xFF2D6A4F)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("פיורד האמרלד", "Emerald Fjord", BiomeRegion.FJORD, Color(0xFF0B4D4B), Color(0xFF78909C), omniBeatGlassSafeColor(Color(0xFF265344)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("ים סוף הזהוב", "Red Sea Coast", BiomeRegion.DESERT, Color(0xFF14596B), Color(0xFFD9A679), Color(0xFF8C4A32), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.SUNSET)),
     NavalTheaterBiome("שונית הגעש", "Magma Archipelago", BiomeRegion.VOLCANIC, Color(0xFF2B1C24), Color(0xFF475569), Color(0xFF1E293B), IslandStyle.VOLCANO, isVolcanic = true, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("מצולת הזוהר", "Bioluminescent Abyss", BiomeRegion.BIOLUMINESCENT, Color(0xFF04243D), Color(0xFF1E3A5F), Color(0xFF0F2540), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM)),
-    NavalTheaterBiome("ארכיפלג האלמוגים", "Coral Atoll", BiomeRegion.TROPICAL, Color(0xFF086E7D), Color(0xFFF4DFB0), Color(0xFF388E3C), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("ארכיפלג האלמוגים", "Coral Atoll", BiomeRegion.TROPICAL, Color(0xFF086E7D), Color(0xFFF4DFB0), omniBeatGlassSafeColor(Color(0xFF388E3C)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
     NavalTheaterBiome("מצר הקרחונים", "Glacier Passage", BiomeRegion.ARCTIC, Color(0xFF0D4463), Color(0xFFCCF0FF), Color(0xFFE8F7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.SNOW)),
     NavalTheaterBiome("מצר הסערה", "North Atlantic", BiomeRegion.ATLANTIC, Color(0xFF0C2E46), Color(0xFF64748B), Color(0xFF334155), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.DAYLIGHT)),
-    NavalTheaterBiome("מפרץ התוכים", "Parrot Bay", BiomeRegion.TROPICAL, Color(0xFF076178), Color(0xFFEAD4A2), Color(0xFF2F7D4E), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מפרץ התוכים", "Parrot Bay", BiomeRegion.TROPICAL, Color(0xFF076178), Color(0xFFEAD4A2), omniBeatGlassSafeColor(Color(0xFF2F7D4E)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("צוקי המדבר", "Crimson Desert Coast", BiomeRegion.DESERT, Color(0xFF294A5A), Color(0xFFD6A074), Color(0xFF6D4C41), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("הים הארקטי הצפוני", "Arctic Icefields", BiomeRegion.ARCTIC, Color(0xFF10466A), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
-    NavalTheaterBiome("אי התוכים הטרופי", "Tropical Macaw Isles", BiomeRegion.TROPICAL, Color(0xFF07798A), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("אי התוכים הטרופי", "Tropical Macaw Isles", BiomeRegion.TROPICAL, Color(0xFF07798A), Color(0xFFF4DFB0), omniBeatGlassSafeColor(Color(0xFF2E7D32)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
     NavalTheaterBiome("תעלת המדוזות", "Jellyfish Trench", BiomeRegion.BIOLUMINESCENT, Color(0xFF051C33), Color(0xFF334155), Color(0xFF1E293B), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM)),
-    NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT)),
+    NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), omniBeatGlassSafeColor(Color(0xFF265344)), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT)),
     NavalTheaterBiome("מדף הקרח האנטארקטי", "Antarctic Ice Shelf", BiomeRegion.ANTARCTIC, Color(0xFF0C3E5E), Color(0xFFCCF0FF), Color(0xFFE8F7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
 
     // --- V14 EXPANSION: 38 NEW UNIQUE WORLD LOCATIONS ACROSS 8 BRAND-NEW BIOMES (+ EXPANDED REGIONS)! ---
     // 1. GIANT KELP FORESTS (Pacific / Patagonian / Tasmanian)
-    NavalTheaterBiome("יער האצות של מונטריי", "Monterey Kelp Bay", BiomeRegion.KELP_FOREST, Color(0xFF0B4E49), Color(0xFF8CA08A), Color(0xFF2A5E46), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("חוף ביג סור", "Big Sur Kelp Coast", BiomeRegion.KELP_FOREST, Color(0xFF0D5652), Color(0xFF94A396), Color(0xFF2F644B), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.SUNSET)),
-    NavalTheaterBiome("ערוץ פטגוניה", "Patagonian Kelp Channel", BiomeRegion.KELP_FOREST, Color(0xFF0A4346), Color(0xFF7A8F99), Color(0xFF264D43), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("יער האצות של טסמניה", "Tasmanian Kelp Reef", BiomeRegion.KELP_FOREST, Color(0xFF0C524E), Color(0xFF839C8E), Color(0xFF2C6049), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM)),
-    NavalTheaterBiome("איי התעלה בקליפורניה", "Channel Islands Kelp", BiomeRegion.KELP_FOREST, Color(0xFF0E5C57), Color(0xFF9FB29E), Color(0xFF336B50), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("יער האצות של מונטריי", "Monterey Kelp Bay", BiomeRegion.KELP_FOREST, Color(0xFF0B4E49), Color(0xFF8CA08A), omniBeatGlassSafeColor(Color(0xFF2A5E46)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף ביג סור", "Big Sur Kelp Coast", BiomeRegion.KELP_FOREST, Color(0xFF0D5652), Color(0xFF94A396), omniBeatGlassSafeColor(Color(0xFF2F644B)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("ערוץ פטגוניה", "Patagonian Kelp Channel", BiomeRegion.KELP_FOREST, Color(0xFF0A4346), Color(0xFF7A8F99), omniBeatGlassSafeColor(Color(0xFF264D43)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("יער האצות של טסמניה", "Tasmanian Kelp Reef", BiomeRegion.KELP_FOREST, Color(0xFF0C524E), Color(0xFF839C8E), omniBeatGlassSafeColor(Color(0xFF2C6049)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("איי התעלה בקליפורניה", "Channel Islands Kelp", BiomeRegion.KELP_FOREST, Color(0xFF0E5C57), Color(0xFF9FB29E), omniBeatGlassSafeColor(Color(0xFF336B50)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
 
     // 2. TROPICAL MANGROVE DELTAS & ESTUARIES
-    NavalTheaterBiome("דלתת האמזונס", "Amazon Mangrove Delta", BiomeRegion.MANGROVE_DELTA, Color(0xFF155347), Color(0xFF9C9A6E), Color(0xFF265C32), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET)),
-    NavalTheaterBiome("ביצות הסונדרבאנס", "Sundarbans Estuary", BiomeRegion.MANGROVE_DELTA, Color(0xFF17584A), Color(0xFFA29E72), Color(0xFF2B6336), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("איי האברגליידס", "Everglades Mangrove Keys", BiomeRegion.MANGROVE_DELTA, Color(0xFF125A50), Color(0xFFA8A67A), Color(0xFF2F693A), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST)),
-    NavalTheaterBiome("מפרץ פנג נגה", "Phang Nga Mangroves", BiomeRegion.MANGROVE_DELTA, Color(0xFF0F6056), Color(0xFFB4B084), Color(0xFF2E703E), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("דלתת האמזונס", "Amazon Mangrove Delta", BiomeRegion.MANGROVE_DELTA, omniBeatGlassSafeColor(Color(0xFF155347)), Color(0xFF9C9A6E), omniBeatGlassSafeColor(Color(0xFF265C32)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("ביצות הסונדרבאנס", "Sundarbans Estuary", BiomeRegion.MANGROVE_DELTA, omniBeatGlassSafeColor(Color(0xFF17584A)), Color(0xFFA29E72), omniBeatGlassSafeColor(Color(0xFF2B6336)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("איי האברגליידס", "Everglades Mangrove Keys", BiomeRegion.MANGROVE_DELTA, omniBeatGlassSafeColor(Color(0xFF125A50)), Color(0xFFA8A67A), omniBeatGlassSafeColor(Color(0xFF2F693A)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("מפרץ פנג נגה", "Phang Nga Mangroves", BiomeRegion.MANGROVE_DELTA, Color(0xFF0F6056), Color(0xFFB4B084), omniBeatGlassSafeColor(Color(0xFF2E703E)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
 
     // 3. JAPANESE SAKURA COAST & ARCHIPELAGO
-    NavalTheaterBiome("אי הסאקורה מיאג'ימה", "Miyajima Sakura Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0E4D6B), Color(0xFFCBB8B0), Color(0xFF3B6652), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("הים הפנימי סטו", "Seto Inland Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF105474), Color(0xFFD2C0B8), Color(0xFF3E6C56), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("מצר אוקינאווה", "Okinawa Coral Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C617D), Color(0xFFE0CFC2), Color(0xFF3B7358), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("חוף הוקאידו", "Hokkaido Northern Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C425E), Color(0xFFB5B8BE), Color(0xFF32594C), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("מצר צושימה", "Tsushima Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0D4966), Color(0xFFBFC0C4), Color(0xFF365E50), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("אי הסאקורה מיאג'ימה", "Miyajima Sakura Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0E4D6B), Color(0xFFCBB8B0), omniBeatGlassSafeColor(Color(0xFF3B6652)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("הים הפנימי סטו", "Seto Inland Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF105474), Color(0xFFD2C0B8), omniBeatGlassSafeColor(Color(0xFF3E6C56)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מצר אוקינאווה", "Okinawa Coral Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C617D), Color(0xFFE0CFC2), omniBeatGlassSafeColor(Color(0xFF3B7358)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף הוקאידו", "Hokkaido Northern Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C425E), Color(0xFFB5B8BE), omniBeatGlassSafeColor(Color(0xFF32594C)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מצר צושימה", "Tsushima Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0D4966), Color(0xFFBFC0C4), omniBeatGlassSafeColor(Color(0xFF365E50)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET)),
 
     // 4. CARIBBEAN PIRATE COVES & STAR-FORT CAYS
-    NavalTheaterBiome("מפרץ טורטוגה", "Tortuga Pirate Cove", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF086D82), Color(0xFFF2DCAC), Color(0xFF317A38), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("שונית נסאו", "Nassau Bastion Reef", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF09758A), Color(0xFFF5E2B4), Color(0xFF35823C), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
-    NavalTheaterBiome("משולש ברמודה", "Bermuda Shipwreck Sea", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF0A5470), Color(0xFFDDCAA0), Color(0xFF2B6746), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.SUNSET)),
-    NavalTheaterBiome("מבצר פורט רויאל", "Port Royal Harbor", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF08697E), Color(0xFFF0D8A6), Color(0xFF2F7536), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("ארכיפלג קיימן", "Cayman Wreck Shoals", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF07788C), Color(0xFFF4E0B0), Color(0xFF347E3A), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מפרץ טורטוגה", "Tortuga Pirate Cove", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF086D82), Color(0xFFF2DCAC), omniBeatGlassSafeColor(Color(0xFF317A38)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("שונית נסאו", "Nassau Bastion Reef", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF09758A), Color(0xFFF5E2B4), omniBeatGlassSafeColor(Color(0xFF35823C)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("משולש ברמודה", "Bermuda Shipwreck Sea", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF0A5470), Color(0xFFDDCAA0), omniBeatGlassSafeColor(Color(0xFF2B6746)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("מבצר פורט רויאל", "Port Royal Harbor", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF08697E), Color(0xFFF0D8A6), omniBeatGlassSafeColor(Color(0xFF2F7536)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("ארכיפלג קיימן", "Cayman Wreck Shoals", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF07788C), Color(0xFFF4E0B0), omniBeatGlassSafeColor(Color(0xFF347E3A)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
 
     // 5. GREAT BARRIER REEF & SOUTH PACIFIC CORAL GARDENS
-    NavalTheaterBiome("שונית המחסום הגדולה", "Great Barrier Reef", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF088094), Color(0xFFF6E7BD), Color(0xFF398C44), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("לגונת בורה בורה", "Bora Bora Lagoon", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF07899C), Color(0xFFF8EBC4), Color(0xFF3B9248), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("איי פיג'י", "Fiji Coral Gardens", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF097B8E), Color(0xFFF4E4B8), Color(0xFF378842), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT)),
-    NavalTheaterBiome("שמורת פלאו", "Palau Crystal Atolls", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF068496), Color(0xFFF5E6BC), Color(0xFF368E45), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.DAYLIGHT)),
+    NavalTheaterBiome("שונית המחסום הגדולה", "Great Barrier Reef", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF088094), Color(0xFFF6E7BD), omniBeatGlassSafeColor(Color(0xFF398C44)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("לגונת בורה בורה", "Bora Bora Lagoon", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF07899C), Color(0xFFF8EBC4), omniBeatGlassSafeColor(Color(0xFF3B9248)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("איי פיג'י", "Fiji Coral Gardens", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF097B8E), Color(0xFFF4E4B8), omniBeatGlassSafeColor(Color(0xFF378842)), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT)),
+    NavalTheaterBiome("שמורת פלאו", "Palau Crystal Atolls", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF068496), Color(0xFFF5E6BC), omniBeatGlassSafeColor(Color(0xFF368E45)), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.DAYLIGHT)),
 
     // 6. SUNKEN ANCIENT ATLANTIS & AEGEAN TEMPLES
     NavalTheaterBiome("מקדש אטלנטיס השקוע", "Sunken Atlantis", BiomeRegion.ANCIENT_ATLANTIS, Color(0xFF0A5882), Color(0xFFD6D2C4), Color(0xFF3A6A72), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS)),
@@ -282,7 +282,7 @@ private val NAVAL_THEATERS = listOf(
 
     // 9. EXPANDED ICONIC REAL-WORLD LOCATIONS FOR EXISTING BIOMES
     NavalTheaterBiome("מפרץ אילת", "Gulf of Eilat Reef", BiomeRegion.DESERT, Color(0xFF10647A), Color(0xFFE0AF80), Color(0xFF945036), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("חוף אמלפי", "Amalfi Coast", BiomeRegion.MEDITERRANEAN, Color(0xFF0C608E), Color(0xFFEBD096), Color(0xFF307254), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף אמלפי", "Amalfi Coast", BiomeRegion.MEDITERRANEAN, Color(0xFF0C608E), Color(0xFFEBD096), omniBeatGlassSafeColor(Color(0xFF307254)), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("פיורד סוואלבארד", "Svalbard Arctic Fjord", BiomeRegion.ARCTIC, Color(0xFF0E4566), Color(0xFFD0F0FF), Color(0xFFEAF7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("טבעת האש באיסלנד", "Icelandic Magma Sea", BiomeRegion.VOLCANIC, Color(0xFF231D28), Color(0xFF425062), Color(0xFF1B2434), IslandStyle.VOLCANO, isVolcanic = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.STORM))
 )
@@ -2377,7 +2377,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val ay = h * (0.14f + band * 0.24f) + sin(sim.timeSec * 0.45f + band * 1.7f) * 28.dp.toPx()
             val ax = w * (0.25f + band * 0.26f) + cos(sim.timeSec * 0.32f + band) * 42.dp.toPx()
             val rad = w * (0.42f + band * 0.08f)
-            val colA = if (band % 2 == 0) Color(0xFF2EE6A6) else Color(0xFF38BDF8)
+            val colA = if (band % 2 == 0) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color(0xFF38BDF8)
             val colB = if (band == 1) Color(0xFFA855F7) else Color(0xFF2DD4BF)
             drawOval(
                 Brush.radialGradient(
@@ -6658,7 +6658,7 @@ private class NavalBattleController(
                         nextP[damagedCell.second][damagedCell.first] = 0
                         playerHits = nextP
                         repairedHull = true
-                        callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 HULL REPAIR!" else "תיקון ספינה!", Color(0xFF2EE6A6)))
+                        callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 HULL REPAIR!" else "תיקון ספינה!", omniBeatGlassSafeColor(Color(0xFF2EE6A6))))
                     } else {
                         val unlockedLoot = buildList {
                             if (hasSonarUnlocked) add("SONAR")
@@ -6668,7 +6668,7 @@ private class NavalBattleController(
                             if (hasSatelliteUnlocked) add("SATELLITE")
                         }
                         when (unlockedLoot.randomOrNull()) {
-                            "SONAR" -> { sonarCharges = (sonarCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SONAR!" else "+1 סונאר!", Color(0xFF2EE6A6))) }
+                            "SONAR" -> { sonarCharges = (sonarCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SONAR!" else "+1 סונאר!", omniBeatGlassSafeColor(Color(0xFF2EE6A6)))) }
                             "TORPEDO" -> { torpedoCharges = (torpedoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 TORPEDO!" else "+1 טורפדו!", Color(0xFF38BDF8))) }
                             "SALVO" -> { salvoCharges = (salvoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SALVO!" else "+1 מטח!", Color(0xFFFF80AB))) }
                             "JETS" -> { airstrikeCharges = (airstrikeCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 JETS!" else "+1 מטוסים!", Color(0xFFFFD54F))) }
@@ -7360,7 +7360,7 @@ private class NavalBattleController(
             "TORPEDO" -> Color(0xFF38BDF8)
             "JETS" -> Color(0xFFFFAB40)
             "SALVO" -> Color(0xFFFF5286)
-            "SONAR" -> Color(0xFF2EE6A6)
+            "SONAR" -> omniBeatGlassSafeColor(Color(0xFF2EE6A6))
             else -> Color(0xFF7DD3FC)
         }
         cellLocks.add(NavalCellLockAnim(c, r, lockCol, 0f))
@@ -7447,7 +7447,7 @@ private class NavalBattleController(
         val n = gridSize
         val w = size.width; val h = size.height
         val tilt = sim.smoothTilt
-        val radarCol = if (showPlayerBoard) Color(0xFF40C4FF) else Color(0xFF2EE6A6)
+        val radarCol = if (showPlayerBoard) Color(0xFF40C4FF) else omniBeatGlassSafeColor(Color(0xFF2EE6A6))
         val nc = drawContext.canvas.nativeCanvas
         val span = Battleship3DProjection.gridSpan(w, h)
         val cellPx = span / n.toFloat()
@@ -7752,7 +7752,7 @@ private class NavalBattleController(
             val gridCenter = proj(w, h, nf * 0.5f, nf * 0.5f, 0f)
             val radarRad = span * 0.50f
             drawArc(
-                brush = Brush.radialGradient(listOf(Color(0x142EE6A6), Color(0x052EE6A6), Color.Transparent), gridCenter, radarRad),
+                brush = Brush.radialGradient(listOf(omniBeatGlassGradientStop(Color(0x142EE6A6), isEnd = false), Color(0x052EE6A6), Color.Transparent), gridCenter, radarRad),
                 startAngle = sim.radarSweepDeg - 36f,
                 sweepAngle = 36f,
                 useCenter = true,
@@ -8232,7 +8232,7 @@ private class NavalBattleController(
                     "TORPEDO" -> Color(0xFF38BDF8)
                     "JETS" -> Color(0xFFFFAB40)
                     "SALVO" -> Color(0xFFFF5286)
-                    "SONAR" -> Color(0xFF2EE6A6)
+                    "SONAR" -> omniBeatGlassSafeColor(Color(0xFF2EE6A6))
                     else -> Color(0xFF7DD3FC)
                 }
                 val retR = cellPx * (0.38f + 0.04f * sin(sim.timeSec * 8f))
@@ -8971,7 +8971,7 @@ fun NavalBattleshipGameDialog(
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF38C6FF).copy(alpha = 0.20f)).border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.55f), RoundedCornerShape(50)).clickable { ctrl.cameraAngle = ctrl.cameraAngle.next(); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }.padding(horizontal = 9.dp, vertical = 5.dp)
                     ) { Text(ctrl.cameraAngle.label(isEn), color = Color(0xFF7CE8FF), fontSize = 10.sp, fontWeight = FontWeight.Black) }
                     IconButton(onClick = { ctrl.sfxOn = !ctrl.sfxOn; ArcadeOfflineSoundBank.enabled = ctrl.sfxOn; ctrl.audioEngine.setEnabled(ctrl.sfxOn) }, modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
-                        Icon(if (ctrl.sfxOn) Icons.Rounded.VolumeUp else Icons.Rounded.DoNotDisturbOn, null, tint = if (ctrl.sfxOn) Color(0xFF2EE6A6) else SpotifySubtle, modifier = Modifier.size(16.dp))
+                        Icon(if (ctrl.sfxOn) Icons.Rounded.VolumeUp else Icons.Rounded.DoNotDisturbOn, null, tint = if (ctrl.sfxOn) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else SpotifySubtle, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -8981,7 +8981,7 @@ fun NavalBattleshipGameDialog(
                 val enemyAlive = ctrl.enemyShips.count { !ctrl.isShipSunk(it, ctrl.enemyFog) }
                 val playerAlive = ctrl.playerShips.count { !ctrl.isShipSunk(it, ctrl.playerHits) }
                 Box(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (!ctrl.showPlayerBoard) Color(0xFF2EE6A6) else Color.White.copy(alpha = 0.08f)).clickable { ctrl.showPlayerBoard = false }.padding(vertical = 7.dp),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (!ctrl.showPlayerBoard) omniBeatGlassSafeColor(Color(0xFF2EE6A6)) else Color.White.copy(alpha = 0.08f)).clickable { ctrl.showPlayerBoard = false }.padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) { Text(if (isEn) "ENEMY SEA ($enemyAlive left)" else "ים האויב ($enemyAlive נותרו)", color = if (!ctrl.showPlayerBoard) Color(0xFF041016) else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
                 Box(
@@ -9011,8 +9011,8 @@ fun NavalBattleshipGameDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ctrl.enemyShips.forEach { ship ->
                         val sunk = ctrl.isShipSunk(ship, ctrl.enemyFog)
-                        Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(if (sunk) Color(0x66FF1744) else Color.White.copy(alpha = 0.09f)).border(1.dp, if (sunk) Color(0xFFFF5252) else Color(0xFF2EE6A6).copy(alpha = 0.40f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text("${ship.length}", color = if (sunk) Color(0xFFFF8A80) else Color(0xFF2EE6A6), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                        Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(if (sunk) Color(0x66FF1744) else Color.White.copy(alpha = 0.09f)).border(1.dp, if (sunk) Color(0xFFFF5252) else omniBeatGlassSafeColor(Color(0xFF2EE6A6)).copy(alpha = 0.40f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text("${ship.length}", color = if (sunk) Color(0xFFFF8A80) else omniBeatGlassSafeColor(Color(0xFF2EE6A6)), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                         }
                     }
                 }
@@ -9046,14 +9046,14 @@ fun NavalBattleshipGameDialog(
                 }
 
                 if (ctrl.battleStatus != "PLAYING") {
-                    Card(modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.84f).border(1.5.dp, Color(0xFF2EE6A6), RoundedCornerShape(24.dp)), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xEE071724))) {
+                    Card(modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.84f).border(1.5.dp, omniBeatGlassSafeColor(Color(0xFF2EE6A6)), RoundedCornerShape(24.dp)), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xEE071724))) {
                         Column(modifier = Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(if (ctrl.battleStatus == "VICTORY") Icons.Rounded.EmojiEvents else Icons.Rounded.WarningAmber, null, tint = if (ctrl.battleStatus == "VICTORY") Color(0xFFFFD54F) else Color(0xFFFF5252), modifier = Modifier.size(44.dp))
                             Text(if (ctrl.battleStatus == "VICTORY") (if (isEn) "FLEET DESTROYED!" else "ניצחון ימי מוחץ!") else (if (isEn) "FLEET LOST!" else "הצי שלך טובע!"), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                            Text(if (isEn) "Score: ${ctrl.battleScore} • Accuracy $accuracyPct%" else "ניקוד: ${ctrl.battleScore} • דיוק $accuracyPct%", color = Color(0xFF2EE6A6), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isEn) "Score: ${ctrl.battleScore} • Accuracy $accuracyPct%" else "ניקוד: ${ctrl.battleScore} • דיוק $accuracyPct%", color = omniBeatGlassSafeColor(Color(0xFF2EE6A6)), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             Button(
                                 onClick = { if (ctrl.battleStatus == "VICTORY") ctrl.initCampaign((ctrl.stage + 1).coerceAtMost(max(ARCADE_MAX_STAGES, 100))) else ctrl.initCampaign(ctrl.stage, fleetSeedOffset = System.nanoTime()) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2EE6A6), contentColor = Color(0xFF041016)),
+                                colors = ButtonDefaults.buttonColors(containerColor = omniBeatGlassSafeColor(Color(0xFF2EE6A6)), contentColor = Color(0xFF041016)),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth().height(46.dp)
                             ) { Text(if (ctrl.battleStatus == "VICTORY") (if (isEn) "Next Battle" else "לקרב הבא") else (if (isEn) "Retry Battle" else "נסה שוב"), fontWeight = FontWeight.Black) }
@@ -9077,7 +9077,7 @@ fun NavalBattleshipGameDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (ctrl.hasSonarUnlocked) {
-                        NavalWeaponChip(ctrl.activeWeapon == "SONAR", canFire && ctrl.sonarCharges > 0, if (isEn) "Sonar" else "סונאר", ctrl.sonarCharges, Color(0xFF2EE6A6), Icons.Rounded.MyLocation) {
+                        NavalWeaponChip(ctrl.activeWeapon == "SONAR", canFire && ctrl.sonarCharges > 0, if (isEn) "Sonar" else "סונאר", ctrl.sonarCharges, omniBeatGlassSafeColor(Color(0xFF2EE6A6)), Icons.Rounded.MyLocation) {
                             ctrl.toggleWeapon("SONAR", "סונאר חמוש — בחר משבצת לסריקת 3×3!", "Sonar armed — tap grid to scan 3×3!")
                         }
                     }

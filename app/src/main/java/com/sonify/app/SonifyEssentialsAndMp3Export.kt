@@ -3349,7 +3349,7 @@ fun SonifyEssentialsAndExportSheet(
                                 else "ייצוא ישיר עם תגיות ותמונת שיר פעיל (FFmpeg לא זמין: ${SonifyMp3FolderExporter.lastFfmpegDiagnostic})"
                             },
                             fontSize = 11.sp,
-                            color = if (ready) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+                            color = if (ready) omniBeatGlassSafeColor(Color(0xFF4ADE80)) else Color(0xFFFBBF24)
                         )
                     }
 

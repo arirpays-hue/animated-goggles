@@ -116,7 +116,7 @@ fun SmartPlaylistArtwork(
                 "virtual_offline", "offline_backup" -> {
                     Box(
                         modifier = Modifier.fillMaxSize().background(
-                            Brush.linearGradient(listOf(Color(0xFF006450), Color(0xFF1DB954)))
+                            Brush.linearGradient(listOf(omniBeatGlassGradientStop(Color(0xFF006450), isEnd = false), omniBeatGlassGradientStop(Color(0xFF1DB954), isEnd = true)))
                         ),
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Rounded.DownloadDone, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp)) }

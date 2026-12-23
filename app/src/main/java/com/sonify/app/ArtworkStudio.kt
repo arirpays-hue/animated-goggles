@@ -57,7 +57,7 @@ private fun deriveArtTheme(seedText: String, styleTag: String = "", baseColorOve
         combined.contains("לילה") || combined.contains("שינה") || combined.contains("צ'יל") || combined.contains("רגוע") || combined.contains("chill") || combined.contains("sleep") || combined.contains("wellness") ->
             QuintArt(Color(0xFF1B2B65), Color(0xFF0A0F24), Color(0xFF64D2FF), ArtMotif.MOON_CHILL, "CHILL")
         combined.contains("פודקאסט") || combined.contains("podcast") ->
-            QuintArt(Color(0xFF006B54), Color(0xFF06211A), Color(0xFF1ED760), ArtMotif.MIC_PODCAST, "PODCAST")
+            QuintArt(omniBeatGlassSafeColor(Color(0xFF006B54)), omniBeatGlassSafeColor(Color(0xFF06211A)), omniBeatGlassSafeColor(Color(0xFF1ED760)), ArtMotif.MIC_PODCAST, "PODCAST")
         combined.contains("ספר") || combined.contains("audiobook") || combined.contains("book") ->
             QuintArt(Color(0xFF283E7A), Color(0xFF0F1830), Color(0xFFFFB74D), ArtMotif.BOOK_PAGES, "AUDIOBOOK")
         combined.contains("רוק") || combined.contains("מטאל") || combined.contains("rock") || combined.contains("metal") || combined.contains("indie") ->
@@ -75,19 +75,19 @@ private fun deriveArtTheme(seedText: String, styleTag: String = "", baseColorOve
         combined.contains("אהבה") || combined.contains("רומנט") || combined.contains("עצוב") || combined.contains("בלד") || combined.contains("romance") || combined.contains("soul") || combined.contains("r&b") ->
             QuintArt(Color(0xFFAD1457), Color(0xFF210713), Color(0xFFFF8A80), ArtMotif.HEART_ROMANCE, "FEELS")
         combined.contains("ישראלי") || combined.contains("מזרחית") || combined.contains("israeli") ->
-            QuintArt(Color(0xFF0D73EC), Color(0xFF071B36), Color(0xFF1DB954), ArtMotif.CROWN_HITS, "IL MIX")
+            QuintArt(Color(0xFF0D73EC), Color(0xFF071B36), omniBeatGlassSafeColor(Color(0xFF1DB954)), ArtMotif.CROWN_HITS, "IL MIX")
         combined.contains("הופע") || combined.contains("live") || combined.contains("concert") ->
             QuintArt(Color(0xFF6A1B9A), Color(0xFF150826), Color(0xFFFFD54F), ArtMotif.SPOTLIGHT_LIVE, "LIVE")
         combined.contains("התמקדות") || combined.contains("לימוד") || combined.contains("focus") || combined.contains("jazz") || combined.contains("classical") ->
             QuintArt(Color(0xFF4A325C), Color(0xFF140D1C), Color(0xFFB388FF), ArtMotif.VINYL_WAVES, "FOCUS")
         else -> {
             val palettes = listOf(
-                Triple(Color(0xFF1DB954), Color(0xFF0A2416), Color(0xFF69F0AE)),
+                Triple(omniBeatGlassSafeColor(Color(0xFF1DB954)), omniBeatGlassSafeColor(Color(0xFF0A2416)), omniBeatGlassSafeColor(Color(0xFF69F0AE))),
                 Triple(Color(0xFFE8115B), Color(0xFF240614), Color(0xFFFF80AB)),
                 Triple(Color(0xFF0D73EC), Color(0xFF081B33), Color(0xFF82B1FF)),
                 Triple(Color(0xFFBC5900), Color(0xFF241103), Color(0xFFFFD180)),
                 Triple(Color(0xFF8D67AB), Color(0xFF1C1026), Color(0xFFEA80FC)),
-                Triple(Color(0xFF00897B), Color(0xFF06211F), Color(0xFF64FFDA))
+                Triple(Color(0xFF00897B), Color(0xFF06211F), omniBeatGlassSafeColor(Color(0xFF64FFDA)))
             )
             val p = palettes[hash % palettes.size]
             val motifs = ArtMotif.entries

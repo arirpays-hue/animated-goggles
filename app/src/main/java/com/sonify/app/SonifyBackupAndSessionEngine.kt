@@ -224,7 +224,7 @@ fun FullBackupRestoreSettingsCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.20f)),
+                    modifier = Modifier.size(40.dp).clip(CircleShape).omniBeatGlassSafeBackground(SpotifyGreen.copy(alpha = 0.20f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.Backup, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
@@ -252,7 +252,7 @@ fun FullBackupRestoreSettingsCard(
                         .fillMaxWidth()
                         .then(
                             if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintColor = lgAccent(), tintStrength = 0.24f, activeGlow = true)
-                            else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A3A2E))
+                            else Modifier.clip(RoundedCornerShape(10.dp)).omniBeatGlassSafeBackground(Color(0xFF1A3A2E))
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
