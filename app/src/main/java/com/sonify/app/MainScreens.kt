@@ -2380,29 +2380,25 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // All Remaining Categories with Unique Per-Category Visual Design (including dedicated Movies Hub)
-                val moviesCategoryCard = remember {
-                    BrowseCategory(
-                        title = "סרטים",
-                        titleEn = "Movies",
-                        query = "movies",
-                        colorHex = 0xFFD81B60L,
-                        group = "תוכן וגילוי",
-                        groupEn = "Content & Discovery"
-                    )
-                }
-                val remaining = remember(vm.browseCategories) {
-                    val base = vm.browseCategories.drop(6)
-                    if (base.any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }) {
-                        base
+                val moviesCategoryCard = BrowseCategory(
+                    title = "סרטים",
+                    titleEn = "Movies",
+                    query = "movies",
+                    colorHex = 0xFFD81B60L,
+                    group = "תוכן וגילוי",
+                    groupEn = "Content & Discovery"
+                )
+                val baseRemaining = vm.browseCategories.drop(6)
+                val remaining = if (baseRemaining.any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }) {
+                    baseRemaining
+                } else {
+                    val insertIdx = baseRemaining.indexOfLast {
+                        it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                    }
+                    if (insertIdx >= 0) {
+                        baseRemaining.toMutableList().apply { add(insertIdx + 1, moviesCategoryCard) }
                     } else {
-                        val insertIdx = base.indexOfLast {
-                            it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
-                        }
-                        if (insertIdx >= 0) {
-                            base.toMutableList().apply { add(insertIdx + 1, moviesCategoryCard) }
-                        } else {
-                            listOf(moviesCategoryCard) + base
-                        }
+                        listOf(moviesCategoryCard) + baseRemaining
                     }
                 }
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
