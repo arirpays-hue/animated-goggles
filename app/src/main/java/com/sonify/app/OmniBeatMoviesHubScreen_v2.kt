@@ -10,9 +10,9 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
-import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -24,6 +24,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,6 +77,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.File
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -88,6 +91,14 @@ private fun formatCinemaTime(sec: Long): String {
     val m = (s % 3600L) / 60L
     val rem = s % 60L
     return if (h > 0L) "%d:%02d:%02d".format(h, m, rem) else "%02d:%02d".format(m, rem)
+}
+
+private enum class MoviesHubSection(val labelHe: String, val labelEn: String) {
+    DISCOVER("הצעות", "Discover"),
+    LIKED("אהובים", "Liked"),
+    DOWNLOADS("הורדות", "Downloads"),
+    WATCHLIST("שמורים", "Saved");
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
 @Composable
@@ -132,7 +143,7 @@ private fun MoviePosterImage(
 }
 
 // =====================================================================
-// 1. OMNIBEAT MOVIES HUB SCREEN (Dedicated "סרטים" Category Experience)
+// 1. OMNIBEAT MOVIES HUB SCREEN (Discover + Liked + Downloads + Watchlist)
 // =====================================================================
 @Composable
 fun OmniBeatMoviesHubScreen(
@@ -144,7 +155,6 @@ fun OmniBeatMoviesHubScreen(
     val scope = rememberCoroutineScope()
     val lg = LocalLiquidGlass.current
     val accent = lgAccent()
-    val secondary = lgSecondary()
     val onAccent = lgOnAccent()
 
     LaunchedEffect(Unit) {
@@ -153,12 +163,18 @@ fun OmniBeatMoviesHubScreen(
 
     val sources by OmniBeatMoviesStore.sources.collectAsState()
     val activeSourceId by OmniBeatMoviesStore.activeSourceId.collectAsState()
+    val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
     val watchlist by OmniBeatMoviesStore.watchlist.collectAsState()
+    val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
     val continueWatching by OmniBeatMoviesStore.continueWatching.collectAsState()
+    val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
+    val downloadNotice by OmniBeatMovieDownloadManager.lastNotice.collectAsState()
+
     val activeSource = remember(sources, activeSourceId) {
         sources.firstOrNull { it.id == activeSourceId } ?: OmniBeatMoviesStore.defaultSources.first()
     }
 
+    var activeSection by remember { mutableStateOf(MoviesHubSection.DISCOVER) }
     var selectedGenre by remember { mutableStateOf(OmniBeatMovieGenres.first()) }
     var catalogMovies by remember { mutableStateOf<List<MovieItem>>(emptyList()) }
     var currentPage by remember { mutableIntStateOf(1) }
@@ -171,18 +187,33 @@ fun OmniBeatMoviesHubScreen(
     var searchResults by remember { mutableStateOf<List<MovieItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
-
-    var showWatchlistOnly by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
 
-    // Selected movie detail sheet & full-screen Cinema Player state
     var previewMovie by remember { mutableStateOf<MovieItem?>(null) }
     var previewDetail by remember { mutableStateOf<MovieDetailData?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
 
+    var downloadOptionTarget by remember { mutableStateOf<Pair<MovieDetailData, Int>?>(null) }
+    var pendingDeleteDownload by remember { mutableStateOf<DownloadedMovieRecord?>(null) }
+    var transientBanner by remember { mutableStateOf<String?>(null) }
+
     var activePlayerData by remember { mutableStateOf<MovieDetailData?>(null) }
     var activePlayerServerIdx by remember { mutableIntStateOf(0) }
     var activePlayerResumeSec by remember { mutableLongStateOf(0L) }
+    var activeOfflineRecord by remember { mutableStateOf<DownloadedMovieRecord?>(null) }
+    var activeOfflineResumeSec by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(downloadNotice) {
+        val msg = downloadNotice ?: return@LaunchedEffect
+        transientBanner = msg
+        OmniBeatMovieDownloadManager.clearNotice()
+    }
+    LaunchedEffect(transientBanner) {
+        if (transientBanner != null) {
+            delay(3_200L)
+            transientBanner = null
+        }
+    }
 
     fun loadInitialCatalog(source: MovieSourceSite, genre: MovieGenreOption) {
         scope.launch {
@@ -203,7 +234,7 @@ fun OmniBeatMoviesHubScreen(
     }
 
     LaunchedEffect(activeSource.id, selectedGenre.key) {
-        if (!showWatchlistOnly) {
+        if (activeSection == MoviesHubSection.DISCOVER) {
             loadInitialCatalog(activeSource, selectedGenre)
         }
     }
@@ -229,10 +260,21 @@ fun OmniBeatMoviesHubScreen(
         activePlayerData = detail
     }
 
+    fun launchOfflinePlayer(record: DownloadedMovieRecord) {
+        onPauseMusicIfPlaying()
+        previewMovie = null
+        val savedPos = continueWatching.firstOrNull {
+            it.movie.id == record.movie.id || it.movie.pageUrl == record.movie.pageUrl
+        }?.positionSec ?: 0L
+        activeOfflineResumeSec = savedPos
+        activeOfflineRecord = record
+    }
+
     fun runSearch() {
         val q = searchQuery.trim()
         if (q.isBlank()) return
         scope.launch {
+            activeSection = MoviesHubSection.DISCOVER
             isSearching = true
             hasSearched = true
             searchResults = DooPlayMoviesRepository.searchMovies(activeSource, q)
@@ -240,15 +282,26 @@ fun OmniBeatMoviesHubScreen(
         }
     }
 
-    BackHandler(enabled = activePlayerData != null || previewMovie != null || showWatchlistOnly) {
+    BackHandler(enabled = activeOfflineRecord != null || activePlayerData != null || previewMovie != null || activeSection != MoviesHubSection.DISCOVER) {
         when {
+            activeOfflineRecord != null -> activeOfflineRecord = null
             activePlayerData != null -> activePlayerData = null
             previewMovie != null -> previewMovie = null
-            showWatchlistOnly -> showWatchlistOnly = false
+            activeSection != MoviesHubSection.DISCOVER -> activeSection = MoviesHubSection.DISCOVER
         }
     }
 
-    // Full-screen Advanced Cinema Player overlay
+    val playingOffline = activeOfflineRecord
+    if (playingOffline != null) {
+        OmniBeatOfflineMoviePlayer(
+            record = playingOffline,
+            initialResumeSec = activeOfflineResumeSec,
+            isEn = isEn,
+            onClose = { activeOfflineRecord = null }
+        )
+        return
+    }
+
     val playingDetail = activePlayerData
     if (playingDetail != null) {
         OmniBeatMovieCinemaPlayer(
@@ -263,12 +316,13 @@ fun OmniBeatMoviesHubScreen(
     }
 
     val displayedMovies = when {
-        showWatchlistOnly -> watchlist
+        activeSection == MoviesHubSection.LIKED -> likedMovies
+        activeSection == MoviesHubSection.WATCHLIST -> watchlist
         showSearchBar && hasSearched -> searchResults
         else -> catalogMovies
     }
-    val heroMovie = remember(catalogMovies, showWatchlistOnly, hasSearched) {
-        if (!showWatchlistOnly && !hasSearched) catalogMovies.firstOrNull() else null
+    val heroMovie = remember(catalogMovies, activeSection, hasSearched) {
+        if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) catalogMovies.firstOrNull() else null
     }
     val gridMovies = remember(displayedMovies, heroMovie) {
         if (heroMovie != null && displayedMovies.size > 1) displayedMovies.drop(1) else displayedMovies
@@ -285,25 +339,26 @@ fun OmniBeatMoviesHubScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     IconButton(onClick = {
-                        if (showWatchlistOnly) showWatchlistOnly = false else onBack()
+                        if (activeSection != MoviesHubSection.DISCOVER) activeSection = MoviesHubSection.DISCOVER else onBack()
                     }) {
                         Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyWhite)
                     }
                     Column {
                         Text(
-                            text = if (showWatchlistOnly) {
-                                if (isEn) "My Watchlist" else "הרשימה שלי"
-                            } else {
-                                if (isEn) "Movies" else "סרטים"
+                            text = when (activeSection) {
+                                MoviesHubSection.DISCOVER -> if (isEn) "Movies" else "סרטים"
+                                MoviesHubSection.LIKED -> if (isEn) "Liked Movies" else "סרטים אהובים"
+                                MoviesHubSection.DOWNLOADS -> if (isEn) "Downloaded Movies" else "סרטים שהורדו"
+                                MoviesHubSection.WATCHLIST -> if (isEn) "My Watchlist" else "הרשימה שלי"
                             },
                             color = SpotifyWhite,
-                            fontSize = 21.sp,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1
                         )
@@ -333,15 +388,66 @@ fun OmniBeatMoviesHubScreen(
                             tint = if (showSearchBar) accent else SpotifyWhite
                         )
                     }
-                    IconButton(onClick = { showWatchlistOnly = !showWatchlistOnly }) {
-                        Icon(
-                            if (showWatchlistOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = "Watchlist",
-                            tint = if (showWatchlistOnly || watchlist.isNotEmpty()) accent else SpotifyWhite
-                        )
-                    }
                     IconButton(onClick = { showSourcesDialog = true }) {
                         Icon(Icons.Rounded.Dns, contentDescription = "Sources", tint = SpotifyWhite)
+                    }
+                }
+            }
+
+            // 4-Section Switcher Bar (Discover | Liked | Downloads | Watchlist)
+            val sectionTabs = remember { MoviesHubSection.values().toList() }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(sectionTabs, key = { it.name }) { sec ->
+                    val sel = activeSection == sec
+                    val badgeCount = when (sec) {
+                        MoviesHubSection.LIKED -> likedMovies.size
+                        MoviesHubSection.DOWNLOADS -> downloadedMovies.size + activeDownloads.size
+                        MoviesHubSection.WATCHLIST -> watchlist.size
+                        MoviesHubSection.DISCOVER -> 0
+                    }
+                    val icon = when (sec) {
+                        MoviesHubSection.DISCOVER -> Icons.Rounded.Explore
+                        MoviesHubSection.LIKED -> Icons.Rounded.Favorite
+                        MoviesHubSection.DOWNLOADS -> Icons.Rounded.DownloadDone
+                        MoviesHubSection.WATCHLIST -> Icons.Rounded.Bookmark
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.background(if (sel) accent else SpotifyCard)
+                            )
+                            .clickable {
+                                activeSection = sec
+                                if (sec != MoviesHubSection.DISCOVER) {
+                                    hasSearched = false
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            icon,
+                            null,
+                            tint = when {
+                                sel && !lg.isActive -> onAccent
+                                sec == MoviesHubSection.LIKED && likedMovies.isNotEmpty() -> Color(0xFFFF4D9E)
+                                sel -> accent
+                                else -> SpotifySubtle
+                            },
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (badgeCount > 0) "${sec.label(isEn)} ($badgeCount)" else sec.label(isEn),
+                            color = if (sel && !lg.isActive) onAccent else SpotifyWhite,
+                            fontSize = 12.sp,
+                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -351,7 +457,7 @@ fun OmniBeatMoviesHubScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -394,8 +500,8 @@ fun OmniBeatMoviesHubScreen(
                 }
             }
 
-            // Genre Filter Chips
-            if (!showWatchlistOnly && !hasSearched) {
+            // Genre Filter Chips (Discover only)
+            if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -410,12 +516,12 @@ fun OmniBeatMoviesHubScreen(
                                     else Modifier.background(if (selected) accent else SpotifyCard)
                                 )
                                 .clickable { selectedGenre = g }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = g.label(isEn),
                                 color = if (selected && !lg.isActive) onAccent else SpotifyWhite,
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                             )
                         }
@@ -423,229 +529,330 @@ fun OmniBeatMoviesHubScreen(
                 }
             }
 
-            // Main Scrollable Content
+            // Main Scrollable Feed
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 110.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 115.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Hero Featured Spotlight Card
-                if (heroMovie != null && !isLoadingCatalog) {
-                    item(key = "hero_${heroMovie.id}") {
-                        MovieHeroCard(
-                            movie = heroMovie,
-                            referer = activeSource.baseUrl,
-                            isSaved = watchlist.any { it.pageUrl == heroMovie.pageUrl },
+                if (activeDownloads.isNotEmpty()) {
+                    items(activeDownloads.values.toList(), key = { "actdl_${it.movieId}" }) { prog ->
+                        ActiveMovieDownloadCard(
+                            progress = prog,
                             isEn = isEn,
-                            onWatchClick = { openMovieDetails(heroMovie) },
-                            onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, heroMovie) }
+                            onCancel = { OmniBeatMovieDownloadManager.cancelDownload(prog.movieId) }
                         )
                     }
                 }
 
-                // 2. Continue Watching Rail
-                if (!showWatchlistOnly && !hasSearched && continueWatching.isNotEmpty()) {
-                    item(key = "continue_watching_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // DOWNLOADED MOVIES DEDICATED TAB
+                if (activeSection == MoviesHubSection.DOWNLOADS) {
+                    if (downloadedMovies.isEmpty() && activeDownloads.isEmpty()) {
+                        item(key = "dl_empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.DownloadForOffline, null, tint = SpotifySubtle, modifier = Modifier.size(46.dp))
+                                Text(
+                                    if (isEn) "No downloaded movies yet." else "עדיין לא הורדת סרטים למכשיר.",
+                                    color = SpotifyWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    if (isEn) "Open any movie and tap Download to save it with or without subtitles for offline viewing."
+                                    else "פתח כל סרט ולחץ על הורדה כדי לשמור אותו למכשיר עם או בלי כתוביות לצפייה ללא אינטרנט.",
+                                    color = SpotifySubtle,
+                                    fontSize = 12.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else if (downloadedMovies.isNotEmpty()) {
+                        item(key = "dl_hdr") {
+                            val totalMb = downloadedMovies.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (isEn) "Downloaded on Device (${downloadedMovies.size})" else "הורדות במכשיר (${downloadedMovies.size})",
+                                    color = SpotifyWhite,
+                                    fontSize = 16.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    "%.1f MB".format(totalMb),
+                                    color = accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        item(key = "dl_hint") {
                             Text(
-                                text = if (isEn) "Continue Watching" else "המשך צפייה",
-                                color = SpotifyWhite,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                text = if (isEn) "Tap a movie to watch offline • Tap the download icon to delete" else "לחץ על סרט לצפייה באופליין • לחץ על סמל ההורדה כדי למחוק",
+                                color = SpotifySubtle,
+                                fontSize = 11.5.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(continueWatching, key = { "cw_${it.movie.id}" }) { entry ->
-                                    ContinueWatchingMovieCard(
-                                        entry = entry,
-                                        referer = activeSource.baseUrl,
-                                        onClick = {
-                                            scope.launch {
-                                                val detail = DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
-                                                launchCinemaPlayer(detail, entry.serverIndex, entry.positionSec)
-                                            }
-                                        },
-                                        onRemove = { OmniBeatMoviesStore.removeContinueEntry(context, entry.movie.id) }
-                                    )
-                                }
-                            }
                         }
-                    }
-                }
-
-                // 3. Loading / Error / Empty States
-                if (isLoadingCatalog || isSearching) {
-                    item(key = "loading_state") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = accent, strokeWidth = 3.dp)
-                            Text(
-                                text = if (isSearching) {
-                                    if (isEn) "Searching movies..." else "מחפש סרטים במקור..."
-                                } else {
-                                    if (isEn) "Loading cinema catalog..." else "טוען הצעות סרטים..."
-                                },
-                                color = SpotifySubtle,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                } else if (loadError != null && displayedMovies.isEmpty()) {
-                    item(key = "error_state") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.WifiOff, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
-                            Text(loadError.orEmpty(), color = SpotifySubtle, fontSize = 13.sp, textAlign = TextAlign.Center)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { loadInitialCatalog(activeSource, selectedGenre) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (isEn) "Retry" else "נסה שוב", fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = { showSourcesDialog = true },
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Text(if (isEn) "Sources" else "החלף מקור", color = SpotifyWhite)
-                                }
-                            }
-                        }
-                    }
-                } else if (displayedMovies.isEmpty()) {
-                    item(key = "empty_state") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(36.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Rounded.Movie, null, tint = SpotifySubtle, modifier = Modifier.size(42.dp))
-                            Text(
-                                text = if (showWatchlistOnly) {
-                                    if (isEn) "Your watchlist is empty." else "עדיין לא שמרת סרטים לרשימה."
-                                } else {
-                                    if (isEn) "No matching movies found." else "לא נמצאו סרטים תואמים."
-                                },
-                                color = SpotifySubtle,
-                                fontSize = 13.5.sp
+                        items(downloadedMovies, key = { "dlrec_${it.movie.id}" }) { rec ->
+                            DownloadedMovieRowCard(
+                                record = rec,
+                                referer = activeSource.baseUrl,
+                                isLiked = likedMovies.any { it.pageUrl == rec.movie.pageUrl },
+                                isEn = isEn,
+                                onPlayOffline = { launchOfflinePlayer(rec) },
+                                onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, rec.movie) },
+                                onDownloadIconDeleteClick = { pendingDeleteDownload = rec }
                             )
                         }
                     }
                 } else {
-                    // Section Title
-                    item(key = "grid_title") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = when {
-                                    showWatchlistOnly -> if (isEn) "Saved Movies (${gridMovies.size})" else "סרטים שמורים (${gridMovies.size})"
-                                    hasSearched -> if (isEn) "Search Results (${gridMovies.size})" else "תוצאות חיפוש (${gridMovies.size})"
-                                    selectedGenre.key == "all" -> if (isEn) "Recommended & New" else "הצעות וחדש בקולנוע"
-                                    else -> selectedGenre.label(isEn)
-                                },
-                                color = SpotifyWhite,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold
+                    if (heroMovie != null && !isLoadingCatalog) {
+                        item(key = "hero_${heroMovie.id}") {
+                            MovieHeroCard(
+                                movie = heroMovie,
+                                referer = activeSource.baseUrl,
+                                isLiked = likedMovies.any { it.pageUrl == heroMovie.pageUrl },
+                                isSaved = watchlist.any { it.pageUrl == heroMovie.pageUrl },
+                                isEn = isEn,
+                                onWatchClick = { openMovieDetails(heroMovie) },
+                                onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, heroMovie) },
+                                onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, heroMovie) }
                             )
-                            if (!showWatchlistOnly && !hasSearched) {
-                                IconButton(
-                                    onClick = { loadInitialCatalog(activeSource, selectedGenre) },
-                                    modifier = Modifier.size(32.dp)
+                        }
+                    }
+
+                    if (activeSection == MoviesHubSection.DISCOVER && !hasSearched && continueWatching.isNotEmpty()) {
+                        item(key = "continue_watching_section") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = if (isEn) "Continue Watching" else "המשך צפייה",
+                                    color = SpotifyWhite,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = accent, modifier = Modifier.size(18.dp))
+                                    items(continueWatching, key = { "cw_${it.movie.id}" }) { entry ->
+                                        ContinueWatchingMovieCard(
+                                            entry = entry,
+                                            referer = activeSource.baseUrl,
+                                            onClick = {
+                                                val localRec = OmniBeatMoviesStore.getDownloadedMovie(entry.movie)
+                                                if (localRec != null) {
+                                                    launchOfflinePlayer(localRec)
+                                                } else {
+                                                    scope.launch {
+                                                        val detail = DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
+                                                        launchCinemaPlayer(detail, entry.serverIndex, entry.positionSec)
+                                                    }
+                                                }
+                                            },
+                                            onRemove = { OmniBeatMoviesStore.removeContinueEntry(context, entry.movie.id) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 2-Column Responsive Poster Grid
-                    val rows = gridMovies.chunked(2)
-                    itemsIndexed(rows, key = { idx, pair -> "row_${idx}_${pair.first().id}" }) { _, pair ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            pair.forEach { movie ->
-                                MovieGridCard(
-                                    movie = movie,
-                                    referer = activeSource.baseUrl,
-                                    onClick = { openMovieDetails(movie) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (pair.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-
-                    // Pagination ("Load More")
-                    if (!showWatchlistOnly && !hasSearched) {
-                        item(key = "load_more_btn") {
-                            Box(
+                    if ((isLoadingCatalog && activeSection == MoviesHubSection.DISCOVER) || isSearching) {
+                        item(key = "loading_state") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (!isLoadingMore) {
-                                            scope.launch {
-                                                isLoadingMore = true
-                                                val nextPage = currentPage + 1
-                                                val more = DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
-                                                if (more.isNotEmpty()) {
-                                                    currentPage = nextPage
-                                                    catalogMovies = (catalogMovies + more).distinctBy { it.pageUrl.trimEnd('/').lowercase() }
-                                                }
-                                                isLoadingMore = false
-                                            }
-                                        }
+                                CircularProgressIndicator(color = accent, strokeWidth = 3.dp)
+                                Text(
+                                    text = if (isSearching) {
+                                        if (isEn) "Searching movies..." else "מחפש סרטים במקור..."
+                                    } else {
+                                        if (isEn) "Loading cinema catalog..." else "טוען הצעות סרטים..."
                                     },
-                                    enabled = !isLoadingMore,
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (isLoadingMore) {
-                                        CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(8.dp))
+                                    color = SpotifySubtle,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else if (loadError != null && displayedMovies.isEmpty() && activeSection == MoviesHubSection.DISCOVER) {
+                        item(key = "error_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.WifiOff, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
+                                Text(loadError.orEmpty(), color = SpotifySubtle, fontSize = 13.sp, textAlign = TextAlign.Center)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { loadInitialCatalog(activeSource, selectedGenre) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isEn) "Retry" else "נסה שוב", fontWeight = FontWeight.Bold)
                                     }
-                                    Text(
-                                        text = if (isLoadingMore) {
-                                            if (isEn) "Loading more..." else "טוען סרטים נוספים..."
-                                        } else {
-                                            if (isEn) "Load More Movies" else "טען עוד סרטים"
-                                        },
-                                        color = SpotifyWhite,
-                                        fontWeight = FontWeight.Bold
+                                    OutlinedButton(
+                                        onClick = { showSourcesDialog = true },
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(if (isEn) "Sources" else "החלף מקור", color = SpotifyWhite)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (displayedMovies.isEmpty()) {
+                        item(key = "empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    when (activeSection) {
+                                        MoviesHubSection.LIKED -> Icons.Rounded.FavoriteBorder
+                                        MoviesHubSection.WATCHLIST -> Icons.Rounded.BookmarkBorder
+                                        else -> Icons.Rounded.Movie
+                                    },
+                                    null,
+                                    tint = SpotifySubtle,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Text(
+                                    text = when (activeSection) {
+                                        MoviesHubSection.LIKED -> if (isEn) "No liked movies yet. Tap the heart on any movie!" else "עדיין לא סימנת סרטים אהובים. לחץ על הלב בכל סרט!"
+                                        MoviesHubSection.WATCHLIST -> if (isEn) "Your watchlist is empty." else "עדיין לא שמרת סרטים לרשימה."
+                                        else -> if (isEn) "No matching movies found." else "לא נמצאו סרטים תואמים."
+                                    },
+                                    color = SpotifySubtle,
+                                    fontSize = 13.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        item(key = "grid_title") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = when {
+                                        activeSection == MoviesHubSection.LIKED -> if (isEn) "Liked Movies (${gridMovies.size})" else "סרטים אהובים (${gridMovies.size})"
+                                        activeSection == MoviesHubSection.WATCHLIST -> if (isEn) "Saved Movies (${gridMovies.size})" else "סרטים שמורים (${gridMovies.size})"
+                                        hasSearched -> if (isEn) "Search Results (${gridMovies.size})" else "תוצאות חיפוש (${gridMovies.size})"
+                                        selectedGenre.key == "all" -> if (isEn) "Recommended & New" else "הצעות וחדש בקולנוע"
+                                        else -> selectedGenre.label(isEn)
+                                    },
+                                    color = SpotifyWhite,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) {
+                                    IconButton(
+                                        onClick = { loadInitialCatalog(activeSource, selectedGenre) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, "Refresh", tint = accent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        val rows = gridMovies.chunked(2)
+                        itemsIndexed(rows, key = { idx, pair -> "row_${idx}_${pair.first().id}" }) { _, pair ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { movie ->
+                                    val isLiked = likedMovies.any { it.pageUrl == movie.pageUrl }
+                                    val dlRec = downloadedMovies.firstOrNull { it.movie.pageUrl == movie.pageUrl }
+                                    MovieGridCard(
+                                        movie = movie,
+                                        referer = activeSource.baseUrl,
+                                        isLiked = isLiked,
+                                        isDownloaded = dlRec != null,
+                                        onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, movie) },
+                                        onDownloadBadgeClick = { if (dlRec != null) pendingDeleteDownload = dlRec },
+                                        onClick = { openMovieDetails(movie) },
+                                        modifier = Modifier.weight(1f)
                                     )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) {
+                            item(key = "load_more_btn") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!isLoadingMore) {
+                                                scope.launch {
+                                                    isLoadingMore = true
+                                                    val nextPage = currentPage + 1
+                                                    val more = DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
+                                                    if (more.isNotEmpty()) {
+                                                        currentPage = nextPage
+                                                        catalogMovies = (catalogMovies + more).distinctBy { it.pageUrl.trimEnd('/').lowercase() }
+                                                    }
+                                                    isLoadingMore = false
+                                                }
+                                            }
+                                        },
+                                        enabled = !isLoadingMore,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (isLoadingMore) {
+                                            CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            text = if (isLoadingMore) {
+                                                if (isEn) "Loading more..." else "טוען סרטים נוספים..."
+                                            } else {
+                                                if (isEn) "Load More Movies" else "טען עוד סרטים"
+                                            },
+                                            color = SpotifyWhite,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -653,21 +860,67 @@ fun OmniBeatMoviesHubScreen(
                 }
             }
         }
+
+        AnimatedVisibility(
+            visible = transientBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 22.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xEE181B26))
+                    .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 16.dp, vertical = 11.dp)
+            ) {
+                Text(
+                    text = transientBanner.orEmpty(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 
-    // Movie Details Pre-Play Bottom Sheet
     val selectedPreview = previewMovie
     if (selectedPreview != null) {
+        val currentMovie = previewDetail?.movie ?: selectedPreview
+        val dlRecord = downloadedMovies.firstOrNull { it.movie.pageUrl == selectedPreview.pageUrl }
+        val activeDlProg = activeDownloads[selectedPreview.id]
         MovieDetailBottomSheet(
-            movie = previewDetail?.movie ?: selectedPreview,
+            movie = currentMovie,
             detail = previewDetail,
             isLoading = isLoadingDetail,
             referer = activeSource.baseUrl,
+            isLiked = likedMovies.any { it.pageUrl == selectedPreview.pageUrl },
             isSaved = watchlist.any { it.pageUrl == selectedPreview.pageUrl },
+            downloadedRecord = dlRecord,
+            downloadProgress = activeDlProg,
             isEn = isEn,
             onDismiss = { previewMovie = null },
-            onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, previewDetail?.movie ?: selectedPreview) },
+            onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, currentMovie) },
+            onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, currentMovie) },
             onSelectRelated = { rel -> openMovieDetails(rel) },
+            onPlayOffline = { if (dlRecord != null) launchOfflinePlayer(dlRecord) },
+            onDownloadClick = { srvIdx ->
+                when {
+                    dlRecord != null -> pendingDeleteDownload = dlRecord
+                    activeDlProg != null -> OmniBeatMovieDownloadManager.cancelDownload(selectedPreview.id)
+                    else -> {
+                        val readyDetail = previewDetail ?: MovieDetailData(
+                            movie = currentMovie,
+                            servers = listOf(MovieServerOption("direct", "נגן המקור", currentMovie.quality, "עברית", embedUrl = currentMovie.pageUrl))
+                        )
+                        downloadOptionTarget = readyDetail to srvIdx
+                    }
+                }
+            },
             onPlayServer = { serverIdx ->
                 val readyDetail = previewDetail ?: MovieDetailData(
                     movie = selectedPreview,
@@ -681,7 +934,79 @@ fun OmniBeatMoviesHubScreen(
         )
     }
 
-    // Streaming Sources Manager Dialog
+    downloadOptionTarget?.let { (targetDetail, srvIdx) ->
+        MovieDownloadOptionsDialog(
+            movieTitle = targetDetail.movie.title,
+            isEn = isEn,
+            onDismiss = { downloadOptionTarget = null },
+            onDownloadWithSubtitles = {
+                downloadOptionTarget = null
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = targetDetail,
+                    source = activeSource,
+                    serverIndex = srvIdx,
+                    includeSubtitles = true,
+                    isEn = isEn
+                )
+            },
+            onDownloadVideoOnly = {
+                downloadOptionTarget = null
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = targetDetail,
+                    source = activeSource,
+                    serverIndex = srvIdx,
+                    includeSubtitles = false,
+                    isEn = isEn
+                )
+            }
+        )
+    }
+
+    pendingDeleteDownload?.let { rec ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDownload = null },
+            containerColor = lgSheetBg(),
+            title = {
+                Text(
+                    if (isEn) "Delete Downloaded Movie?" else "מחיקת סרט שהורד",
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                val subNote = if (rec.includesSubtitles) {
+                    if (isEn) " and its subtitles" else " ואת קובץ הכתוביות שלו"
+                } else ""
+                Text(
+                    if (isEn) "Delete \"${rec.movie.title}\"$subNote (${rec.sizeMbLabel}) from your device?"
+                    else "למחוק את \"${rec.movie.title}\"$subNote (${rec.sizeMbLabel}) מהמכשיר?",
+                    color = SpotifySubtle,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        OmniBeatMoviesStore.deleteDownloadedMovie(context, rec.movie)
+                        pendingDeleteDownload = null
+                        transientBanner = if (isEn) "Deleted from device" else "הסרט נמחק מהמכשיר"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(if (isEn) "Delete" else "מחק", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDownload = null }) {
+                    Text(if (isEn) "Cancel" else "ביטול", color = SpotifySubtle)
+                }
+            }
+        )
+    }
+
     if (showSourcesDialog) {
         MovieSourcesManagerDialog(
             sources = sources,
@@ -703,12 +1028,244 @@ fun OmniBeatMoviesHubScreen(
 }
 
 @Composable
+private fun MovieDownloadOptionsDialog(
+    movieTitle: String,
+    isEn: Boolean,
+    onDismiss: () -> Unit,
+    onDownloadWithSubtitles: () -> Unit,
+    onDownloadVideoOnly: () -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        title = {
+            Text(
+                if (isEn) "Download to Device" else "הורדת סרט למכשיר",
+                color = SpotifyWhite,
+                fontWeight = FontWeight.ExtraBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    movieTitle,
+                    color = accent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (isEn) "Saved to Downloads/OmniBeat Movies and available offline inside OmniBeat."
+                    else "יישמר בתיקיית ההורדות במכשיר (Downloads/OmniBeat Movies) וגם ברשימת ההורדות לצפייה אופליין.",
+                    color = SpotifySubtle,
+                    fontSize = 12.sp
+                )
+                Button(
+                    onClick = onDownloadWithSubtitles,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isEn) "Download Movie + Subtitles" else "הורד סרט כולל כתוביות",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDownloadVideoOnly,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SpotifyWhite.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, null, tint = SpotifyWhite, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isEn) "Download Movie Only" else "הורד סרט בלבד",
+                        color = SpotifyWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEn) "Cancel" else "ביטול", color = SpotifySubtle)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ActiveMovieDownloadCard(
+    progress: MovieDownloadProgress,
+    isEn: Boolean,
+    onCancel: () -> Unit
+) {
+    val accent = lgAccent()
+    val lg = LocalLiquidGlass.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintColor = accent, tintStrength = 0.24f) else Modifier.background(SpotifyCard))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(progress.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val subTag = if (progress.includesSubtitles) (if (isEn) " • +Subtitles" else " • כולל כתוביות") else ""
+                Text("${progress.statusLabel}$subTag", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "Cancel Download", tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+            }
+        }
+        if (progress.progressPct >= 0) {
+            LinearProgressIndicator(
+                progress = { (progress.progressPct / 100f).coerceIn(0f, 1f) },
+                color = accent,
+                trackColor = Color.White.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
+            )
+        } else {
+            LinearProgressIndicator(
+                color = accent,
+                trackColor = Color.White.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadedMovieRowCard(
+    record: DownloadedMovieRecord,
+    referer: String,
+    isLiked: Boolean,
+    isEn: Boolean,
+    onPlayOffline: () -> Unit,
+    onToggleLike: () -> Unit,
+    onDownloadIconDeleteClick: () -> Unit
+) {
+    val accent = lgAccent()
+    val lg = LocalLiquidGlass.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier.background(SpotifyCard))
+            .clickable(onClick = onPlayOffline)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(modifier = Modifier.width(66.dp).height(94.dp).clip(RoundedCornerShape(10.dp))) {
+            MoviePosterImage(
+                url = record.movie.posterUrl,
+                referer = referer,
+                contentDescription = record.movie.title,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                record.movie.title,
+                color = SpotifyWhite,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (record.sizeMbLabel.isNotBlank()) {
+                    Text(record.sizeMbLabel, color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (record.movie.year.isNotBlank()) {
+                    Text("• ${record.movie.year}", color = SpotifySubtle, fontSize = 11.5.sp)
+                }
+            }
+            if (record.includesSubtitles) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent.copy(alpha = 0.2f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Subtitles, null, tint = accent, modifier = Modifier.size(12.dp))
+                    Text(
+                        if (isEn) "Includes Subtitles" else "כולל כתוביות",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconButton(
+                onClick = onDownloadIconDeleteClick,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.18f))
+            ) {
+                Icon(
+                    Icons.Rounded.DownloadDone,
+                    contentDescription = if (isEn) "Delete download" else "מחק הורדה",
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(onClick = onToggleLike, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Like",
+                    tint = if (isLiked) Color(0xFFFF4D9E) else SpotifySubtle,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MovieHeroCard(
     movie: MovieItem,
     referer: String,
+    isLiked: Boolean,
     isSaved: Boolean,
     isEn: Boolean,
     onWatchClick: () -> Unit,
+    onToggleLike: () -> Unit,
     onToggleSave: () -> Unit
 ) {
     val accent = lgAccent()
@@ -772,7 +1329,7 @@ private fun MovieHeroCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = onWatchClick,
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
@@ -784,25 +1341,34 @@ private fun MovieHeroCard(
                     Spacer(Modifier.width(4.dp))
                     Text(if (isEn) "Watch Now" else "צפה עכשיו", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                 }
-                OutlinedButton(
+                IconButton(
+                    onClick = onToggleLike,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        "Like",
+                        tint = if (isLiked) Color(0xFFFF4D9E) else Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
                     onClick = onToggleSave,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.height(38.dp)
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                 ) {
                     Icon(
                         if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        null,
+                        "Save",
                         tint = if (isSaved) accent else Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (isSaved) (if (isEn) "Saved" else "שמור") else (if (isEn) "My List" else "לרשימה"),
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -881,6 +1447,10 @@ private fun ContinueWatchingMovieCard(
 private fun MovieGridCard(
     movie: MovieItem,
     referer: String,
+    isLiked: Boolean,
+    isDownloaded: Boolean,
+    onToggleLike: () -> Unit,
+    onDownloadBadgeClick: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -930,6 +1500,37 @@ private fun MovieGridCard(
                     Text(movie.quality.take(8), color = lgOnAccent(), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                 }
             }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(onClick = onToggleLike),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    "Like",
+                    tint = if (isLiked) Color(0xFFFF4D9E) else Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            if (isDownloaded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.90f))
+                        .clickable(onClick = onDownloadBadgeClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.DownloadDone, "Downloaded", tint = lgOnAccent(), modifier = Modifier.size(15.dp))
+                }
+            }
         }
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
@@ -955,11 +1556,17 @@ private fun MovieDetailBottomSheet(
     detail: MovieDetailData?,
     isLoading: Boolean,
     referer: String,
+    isLiked: Boolean,
     isSaved: Boolean,
+    downloadedRecord: DownloadedMovieRecord?,
+    downloadProgress: MovieDownloadProgress?,
     isEn: Boolean,
     onDismiss: () -> Unit,
+    onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
     onSelectRelated: (MovieItem) -> Unit,
+    onPlayOffline: () -> Unit,
+    onDownloadClick: (Int) -> Unit,
     onPlayServer: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -1025,17 +1632,55 @@ private fun MovieDetailBottomSheet(
                 }
             }
 
-            // Primary Action Row
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { onPlayServer(selectedServerIdx) },
+                    onClick = { if (downloadedRecord != null) onPlayOffline() else onPlayServer(selectedServerIdx) },
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) {
                     Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isEn) "Stream Movie" else "נגן סרט", fontWeight = FontWeight.ExtraBold, fontSize = 14.5.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (downloadedRecord != null) (if (isEn) "Play Offline" else "נגן מאופליין")
+                        else (if (isEn) "Stream" else "נגן סרט"),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                }
+                IconButton(
+                    onClick = onToggleLike,
+                    modifier = Modifier.size(46.dp).clip(CircleShape).background(SpotifyCard)
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        "Like",
+                        tint = if (isLiked) Color(0xFFFF4D9E) else SpotifyWhite
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (downloadedRecord != null) accent.copy(alpha = 0.22f) else SpotifyCard)
+                        .clickable { onDownloadClick(selectedServerIdx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        downloadProgress != null -> {
+                            CircularProgressIndicator(
+                                color = accent,
+                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        downloadedRecord != null -> {
+                            Icon(Icons.Rounded.DownloadDone, "Delete download", tint = accent, modifier = Modifier.size(22.dp))
+                        }
+                        else -> {
+                            Icon(Icons.Rounded.Download, "Download", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onToggleSave,
@@ -1060,7 +1705,26 @@ private fun MovieDetailBottomSheet(
                 }
             }
 
-            // Server Picker
+            if (downloadedRecord != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val subLabel = if (downloadedRecord.includesSubtitles) (if (isEn) " • Includes Subtitles" else " • כולל כתוביות") else ""
+                    Text(
+                        if (isEn) "Downloaded (${downloadedRecord.sizeMbLabel})$subLabel"
+                        else "הורד למכשיר (${downloadedRecord.sizeMbLabel})$subLabel",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = { onPlayServer(selectedServerIdx) }) {
+                        Text(if (isEn) "Stream Online" else "הזרם אונליין", color = SpotifySubtle, fontSize = 12.sp)
+                    }
+                }
+            }
+
             if (isLoading) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
@@ -1080,14 +1744,12 @@ private fun MovieDetailBottomSheet(
                 }
             }
 
-            // Synopsis
             val syn = detail?.synopsis?.ifBlank { movie.synopsis }.orEmpty()
             if (syn.isNotBlank()) {
                 Text(if (isEn) "Overview" else "תקציר", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(syn, color = SpotifySubtle, fontSize = 13.sp, lineHeight = 19.sp)
             }
 
-            // Related Movies Rail
             if (detail != null && detail.relatedMovies.isNotEmpty()) {
                 Text(if (isEn) "More Like This" else "סרטים דומים", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1222,7 +1884,7 @@ private fun MovieSourcesManagerDialog(
 }
 
 // =====================================================================
-// 2. ADVANCED CINEMA STREAMING PLAYER (Ad-Shield + Live Source Subtitles + Gestures + Pro Tools)
+// 2. ADVANCED ONLINE CINEMA PLAYER (Ad-Shield + Live Stream/Sub Sniffing + Download + Like)
 // =====================================================================
 
 private enum class CinemaAspectMode(val labelHe: String, val labelEn: String, val cssFit: String, val scale: Float) {
@@ -1246,6 +1908,13 @@ private fun isBlockedAdUrl(url: String): Boolean {
     return AD_HOST_KEYWORDS.any { low.contains(it) }
 }
 
+private fun isSniffableVideoUrl(url: String): Boolean {
+    val low = url.lowercase()
+    if (isBlockedAdUrl(low)) return false
+    if (low.contains(".ts") && !low.contains(".m3u8")) return false
+    return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun OmniBeatMovieCinemaPlayer(
@@ -1263,13 +1932,19 @@ fun OmniBeatMovieCinemaPlayer(
     val onAccent = lgOnAccent()
 
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
+    val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
+    val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
+    val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
+
+    val isLiked = likedMovies.any { it.pageUrl == detail.movie.pageUrl }
+    val downloadedRec = downloadedMovies.firstOrNull { it.movie.pageUrl == detail.movie.pageUrl }
+    val activeDlProg = activeDownloads[detail.movie.id]
 
     var serverIdx by remember { mutableIntStateOf(initialServerIndex.coerceIn(0, (detail.servers.size - 1).coerceAtLeast(0))) }
     var activeEmbedUrl by remember { mutableStateOf("") }
     var isResolvingServer by remember { mutableStateOf(true) }
     var isPageLoading by remember { mutableStateOf(true) }
 
-    // Playback state synced live from HTML5 <video> via JS Cinema Bridge
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
@@ -1281,26 +1956,24 @@ fun OmniBeatMovieCinemaPlayer(
     var controlsVisible by remember { mutableStateOf(true) }
     var interactiveSourceMode by remember { mutableStateOf(false) }
     var nightFilterEnabled by remember { mutableStateOf(false) }
-
-    // Sleep timer
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
 
-    // Subtitles state (Source intercepted .vtt/.srt + Live DOM TextTrack cue + Local file)
     var subtitleTracks by remember { mutableStateOf(detail.detectedSubtitles) }
     var activeSubIndex by remember { mutableIntStateOf(if (detail.detectedSubtitles.isNotEmpty()) 0 else -1) }
     var liveDomSubCue by remember { mutableStateOf("") }
 
-    // HUD Overlays & Sheets
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showServersSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showDownloadChoiceDialog by remember { mutableStateOf(false) }
+    var showDeleteDownloadDialog by remember { mutableStateOf(false) }
+
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // Local subtitle file picker (.srt / .vtt)
     val localSubPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
@@ -1326,7 +1999,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Apply orientation, keep-screen-on & immersive fullscreen mode; restore cleanly on exit
     DisposableEffect(activity, isLandscape) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1353,7 +2025,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Resolve current server URL whenever serverIdx changes
     LaunchedEffect(serverIdx) {
         isResolvingServer = true
         isPageLoading = true
@@ -1366,7 +2037,6 @@ fun OmniBeatMovieCinemaPlayer(
         isResolvingServer = false
     }
 
-    // Load cues for any selected URL-based subtitle track automatically
     LaunchedEffect(activeSubIndex, subtitleTracks.size) {
         val trk = subtitleTracks.getOrNull(activeSubIndex) ?: return@LaunchedEffect
         if (trk.cues.isEmpty() && trk.url.isNotBlank()) {
@@ -1379,7 +2049,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Auto-hide HUD controls after 4.5s while playing
     LaunchedEffect(controlsVisible, isPlaying, isLocked, interactiveSourceMode) {
         if (controlsVisible && isPlaying && !isLocked && !interactiveSourceMode) {
             delay(4_500L)
@@ -1387,7 +2056,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Sleep timer countdown
     LaunchedEffect(sleepRemainingMin) {
         if (sleepRemainingMin > 0) {
             delay(60_000L)
@@ -1400,7 +2068,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Clear temporary gesture / seek badges
     LaunchedEffect(gestureHudLabel) {
         if (gestureHudLabel != null) {
             delay(1_100L)
@@ -1450,6 +2117,7 @@ fun OmniBeatMovieCinemaPlayer(
     fun ingestSniffedSubtitleUrl(url: String) {
         val clean = url.trim()
         if (clean.isBlank()) return
+        OmniBeatDetectedStreamCache.recordSubtitle(detail.movie.pageUrl, clean)
         scope.launch {
             if (subtitleTracks.any { it.url.equals(clean, true) }) return@launch
             val loaded = DooPlayMoviesRepository.fetchSubtitleTrack(
@@ -1464,7 +2132,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Active subtitle text rendered in our native Compose overlay
     val parsedSubText = remember(subtitleTracks, activeSubIndex, currentPosSec, subStyle.syncOffsetMs) {
         val trk = subtitleTracks.getOrNull(activeSubIndex)
         if (trk != null && trk.cues.isNotEmpty()) {
@@ -1481,6 +2148,7 @@ fun OmniBeatMovieCinemaPlayer(
             if (window.__omniCinemaInstalled) return;
             window.__omniCinemaInstalled = true;
             var resumed = false;
+            var reportedSrc = '';
             function findVideo() {
                 var vids = document.querySelectorAll('video');
                 var best = null;
@@ -1515,8 +2183,7 @@ fun OmniBeatMovieCinemaPlayer(
                     if (v) { v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%'; }
                 }
             };
-            // Hide intrusive floating ad banners inside embeds
-            function cleanOverlays() {
+            function scanMedia() {
                 var tracks = document.querySelectorAll('track[src]');
                 for (var t = 0; t < tracks.length; t++) {
                     var src = tracks[t].src || tracks[t].getAttribute('src');
@@ -1526,9 +2193,14 @@ fun OmniBeatMovieCinemaPlayer(
                 }
             }
             setInterval(function() {
-                cleanOverlays();
+                scanMedia();
                 var v = findVideo();
                 if (!v || !window.OmniCinemaBridge) return;
+                var curSrc = v.currentSrc || v.src || '';
+                if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
+                    reportedSrc = curSrc;
+                    window.OmniCinemaBridge.onVideoStreamUrl(curSrc);
+                }
                 if (!resumed && $initialResumeSec > 10 && v.duration > 30 && v.currentTime < 5) {
                     resumed = true;
                     v.currentTime = $initialResumeSec;
@@ -1562,11 +2234,7 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     BackHandler {
-        if (isLocked) {
-            controlsVisible = true
-        } else {
-            onClose()
-        }
+        if (isLocked) controlsVisible = true else onClose()
     }
 
     Box(
@@ -1574,7 +2242,6 @@ fun OmniBeatMovieCinemaPlayer(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1. Ad-Shielded Cinema WebView Layer
         if (activeEmbedUrl.isNotBlank()) {
             AndroidView(
                 factory = { ctx ->
@@ -1611,6 +2278,13 @@ fun OmniBeatMovieCinemaPlayer(
                             fun onSubtitleUrl(url: String) {
                                 post { ingestSniffedSubtitleUrl(url) }
                             }
+
+                            @JavascriptInterface
+                            fun onVideoStreamUrl(url: String) {
+                                if (isSniffableVideoUrl(url)) {
+                                    OmniBeatDetectedStreamCache.recordStream(detail.movie.pageUrl, url, activeEmbedUrl.ifBlank { detail.movie.pageUrl })
+                                }
+                            }
                         }, "OmniCinemaBridge")
 
                         webChromeClient = object : WebChromeClient() {}
@@ -1618,12 +2292,10 @@ fun OmniBeatMovieCinemaPlayer(
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.isBlank()) return false
-                                // Block popups & ad redirects completely!
                                 if (isBlockedAdUrl(u)) return true
                                 val targetHost = runCatching { Uri.parse(u).host.orEmpty() }.getOrDefault("")
                                 val baseHost = runCatching { Uri.parse(activeEmbedUrl).host.orEmpty() }.getOrDefault("")
                                 val srcHost = runCatching { Uri.parse(source.baseUrl).host.orEmpty() }.getOrDefault("")
-                                // Block unrelated popup navigations unless same host or known embed
                                 if (request?.isForMainFrame == true && targetHost.isNotBlank() &&
                                     !targetHost.endsWith(baseHost, true) &&
                                     !targetHost.endsWith(srcHost, true) &&
@@ -1640,10 +2312,12 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (isBlockedAdUrl(u)) {
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
-                                // Sniff .vtt / .srt subtitle streams live from the source!
                                 val low = u.lowercase()
                                 if (low.contains(".vtt") || low.contains(".srt")) {
                                     view?.post { ingestSniffedSubtitleUrl(u) }
+                                } else if (isSniffableVideoUrl(u)) {
+                                    val ref = request?.requestHeaders?.get("Referer").orEmpty().ifBlank { activeEmbedUrl.ifBlank { detail.movie.pageUrl } }
+                                    OmniBeatDetectedStreamCache.recordStream(detail.movie.pageUrl, u, ref)
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -1673,7 +2347,6 @@ fun OmniBeatMovieCinemaPlayer(
             )
         }
 
-        // Clean up WebView on leave
         DisposableEffect(Unit) {
             onDispose {
                 webViewRef?.apply {
@@ -1685,16 +2358,10 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // 2. Optional Night Eye-Comfort Warm Filter
         if (nightFilterEnabled) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x28FF8A2B))
-            )
+            Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
         }
 
-        // 3. Cinema Touch Gesture Layer (disabled in Interactive Source Mode so taps go directly to the embed!)
         if (!interactiveSourceMode) {
             Box(
                 modifier = Modifier
@@ -1714,7 +2381,6 @@ fun OmniBeatMovieCinemaPlayer(
                             if (isLocked) return@detectVerticalDragGestures
                             val isLeftHalf = change.position.x < size.width / 2f
                             if (isLeftHalf) {
-                                // Brightness gesture
                                 activity?.window?.let { win ->
                                     val lp = win.attributes
                                     val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
@@ -1725,7 +2391,6 @@ fun OmniBeatMovieCinemaPlayer(
                                     gestureHudLabel = "${(next * 100).toInt()}%"
                                 }
                             } else {
-                                // Volume gesture
                                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                                 if (am != null) {
                                     val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -1744,7 +2409,6 @@ fun OmniBeatMovieCinemaPlayer(
             )
         }
 
-        // 4. Native Customizable Subtitle Overlay (Streamed from Source / Local SRT & VTT!)
         if (displayedSubtitle.isNotBlank()) {
             Box(
                 modifier = Modifier
@@ -1766,7 +2430,6 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // 5. Loading Spinner
         if (isResolvingServer || isPageLoading) {
             Box(
                 modifier = Modifier
@@ -1787,7 +2450,6 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // 6. Brightness / Volume / Double-Tap Seek Feedback Pills
         gestureHudLabel?.let { lbl ->
             Row(
                 modifier = Modifier
@@ -1815,7 +2477,6 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // 7. Floating Exit-Interactive-Mode Pill (when user tapped into source iframe)
         if (interactiveSourceMode) {
             Row(
                 modifier = Modifier
@@ -1850,7 +2511,6 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // 8. Full Cinema HUD Overlay (Top Bar + Center Transport + Bottom Seek & Advanced Tools Bar)
         AnimatedVisibility(
             visible = controlsVisible && !interactiveSourceMode,
             enter = fadeIn(),
@@ -1862,7 +2522,6 @@ fun OmniBeatMovieCinemaPlayer(
                     .background(Color.Black.copy(alpha = 0.42f))
             ) {
                 if (isLocked) {
-                    // Screen Lock Button Only
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -1879,7 +2538,6 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                     }
                 } else {
-                    // Top HUD Bar
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -1904,7 +2562,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 )
                                 val srvLbl = detail.servers.getOrNull(serverIdx)?.label.orEmpty()
                                 Text(
-                                    listOf(srvLbl, if (sleepRemainingMin > 0) "⏱ ${sleepRemainingMin}m" else "")
+                                    listOf(srvLbl, if (sleepRemainingMin > 0) "${sleepRemainingMin}m" else "")
                                         .filter { it.isNotBlank() }
                                         .joinToString(" • "),
                                     color = accent,
@@ -1914,8 +2572,14 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            // Switch to direct iframe interaction (useful if embed needs a manual tap on source Play)
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, detail.movie) }) {
+                                Icon(
+                                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    "Like",
+                                    tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
+                                )
+                            }
                             OutlinedButton(
                                 onClick = { interactiveSourceMode = true; controlsVisible = false },
                                 shape = RoundedCornerShape(50),
@@ -1936,7 +2600,6 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                     }
 
-                    // Center Transport Controls (-10s | Play/Pause | +10s)
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(34.dp),
@@ -1967,7 +2630,6 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                     }
 
-                    // Bottom Seek Bar + Pro Cinema Tools Strip
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -1994,7 +2656,6 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                         }
 
-                        // Advanced Cinema Tools Bar
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2005,6 +2666,25 @@ fun OmniBeatMovieCinemaPlayer(
                                     label = if (isEn) "Subtitles (${subtitleTracks.size})" else "כתוביות (${subtitleTracks.size})",
                                     active = subStyle.enabled && (subtitleTracks.isNotEmpty() || liveDomSubCue.isNotBlank()),
                                     onClick = { showSubtitlesSheet = true }
+                                )
+                            }
+                            item {
+                                val dlLbl = when {
+                                    activeDlProg != null -> if (activeDlProg.progressPct >= 0) "${activeDlProg.progressPct}%" else (if (isEn) "Downloading..." else "מוריד...")
+                                    downloadedRec != null -> if (isEn) "Downloaded" else "הורד"
+                                    else -> if (isEn) "Download" else "הורדה"
+                                }
+                                CinemaToolChip(
+                                    icon = if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    label = dlLbl,
+                                    active = downloadedRec != null || activeDlProg != null,
+                                    onClick = {
+                                        when {
+                                            downloadedRec != null -> showDeleteDownloadDialog = true
+                                            activeDlProg != null -> OmniBeatMovieDownloadManager.cancelDownload(detail.movie.id)
+                                            else -> showDownloadChoiceDialog = true
+                                        }
+                                    }
                                 )
                             }
                             item {
@@ -2053,163 +2733,86 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Subtitles Streaming & Customization Sheet
-    if (showSubtitlesSheet) {
-        var customSubUrl by remember { mutableStateOf("") }
-        ModalBottomSheet(
-            onDismissRequest = { showSubtitlesSheet = false },
-            containerColor = lgSheetBg(),
-            contentColor = SpotifyWhite
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(if (isEn) "Source Subtitles & Sync" else "הזרמת כתוביות מהמקור וסנכרון", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                    Switch(
-                        checked = subStyle.enabled,
-                        onCheckedChange = { en -> OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = en) } }
-                    )
-                }
-
-                // Detected source subtitle tracks
-                Text(
-                    if (subtitleTracks.isEmpty()) {
-                        if (isEn) "Listening for .vtt/.srt streams from source (embedded subtitles play automatically)."
-                        else "מאזין אוטומטית לזרמי כתוביות (.vtt / .srt) מהמקור (כתוביות מובנות בווידאו מוצגות ישירות)."
-                    } else {
-                        if (isEn) "Available Subtitle Tracks:" else "רצועות כתוביות זמינות:"
-                    },
-                    color = SpotifySubtle,
-                    fontSize = 12.5.sp
+    if (showDownloadChoiceDialog) {
+        val activeSubTrack = subtitleTracks.getOrNull(activeSubIndex)
+        MovieDownloadOptionsDialog(
+            movieTitle = detail.movie.title,
+            isEn = isEn,
+            onDismiss = { showDownloadChoiceDialog = false },
+            onDownloadWithSubtitles = {
+                showDownloadChoiceDialog = false
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = detail,
+                    source = source,
+                    serverIndex = serverIdx,
+                    includeSubtitles = true,
+                    preferredSubtitleTrack = activeSubTrack,
+                    isEn = isEn
                 )
-
-                subtitleTracks.forEachIndexed { idx, trk ->
-                    val sel = activeSubIndex == idx
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) accent.copy(alpha = 0.2f) else SpotifyCard)
-                            .clickable {
-                                activeSubIndex = idx
-                                OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "${trk.label} (${trk.cues.size})",
-                            color = SpotifyWhite,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                            fontSize = 13.sp
-                        )
-                        if (sel) Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                // Load local .srt / .vtt or URL
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { localSubPicker.launch(arrayOf("*/*")) },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, null, tint = accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isEn) "Load SRT/VTT" else "טען קובץ SRT/VTT", color = SpotifyWhite, fontSize = 12.sp)
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = customSubUrl,
-                        onValueChange = { customSubUrl = it },
-                        placeholder = { Text(if (isEn) "Paste .vtt / .srt URL..." else "הדבק קישור לכתוביות (.vtt / .srt)...") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            if (customSubUrl.isNotBlank()) {
-                                ingestSniffedSubtitleUrl(customSubUrl)
-                                customSubUrl = ""
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                        shape = RoundedCornerShape(12.dp)
-                    ) { Text(if (isEn) "Load" else "טען", fontWeight = FontWeight.Bold) }
-                }
-
-                HorizontalDivider(color = SpotifyCard)
-
-                // Subtitle Timing Sync Offset
-                val offsetSec = subStyle.syncOffsetMs / 1000f
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(if (isEn) "Timing Sync" else "סנכרון תזמון כתוביות", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                    Text("${if (offsetSec >= 0) "+" else ""}%.2fs".format(offsetSec), color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(syncOffsetMs = (it.syncOffsetMs - 250L).coerceAtLeast(-15_000L)) } },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("-0.25s", color = SpotifyWhite) }
-                    OutlinedButton(
-                        onClick = { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(syncOffsetMs = 0L) } },
-                        modifier = Modifier.weight(0.8f)
-                    ) { Text(if (isEn) "Reset" else "איפוס", color = SpotifySubtle) }
-                    OutlinedButton(
-                        onClick = { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(syncOffsetMs = (it.syncOffsetMs + 250L).coerceAtMost(15_000L)) } },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("+0.25s", color = SpotifyWhite) }
-                }
-
-                // Font Size & Color
-                Text("${if (isEn) "Text Size" else "גודל כתוביות"}: ${subStyle.fontSizeSp.toInt()}sp", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Slider(
-                    value = subStyle.fontSizeSp,
-                    onValueChange = { sz -> OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(fontSizeSp = sz) } },
-                    valueRange = 14f..30f,
-                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+            },
+            onDownloadVideoOnly = {
+                showDownloadChoiceDialog = false
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = detail,
+                    source = source,
+                    serverIndex = serverIdx,
+                    includeSubtitles = false,
+                    isEn = isEn
                 )
-
-                val colorChoices = listOf(0xFFFFFFFFL, 0xFFFFEB3BL, 0xFF56E2FFL, 0xFFFF9ECBL)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Color:" else "צבע:", color = SpotifySubtle, fontSize = 13.sp)
-                    colorChoices.forEach { argb ->
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    if (subStyle.textColorArgb == argb) 2.5.dp else 1.dp,
-                                    if (subStyle.textColorArgb == argb) accent else Color.White.copy(alpha = 0.35f),
-                                    CircleShape
-                                )
-                                .clickable { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(textColorArgb = argb) } }
-                        )
-                    }
-                }
             }
-        }
+        )
     }
 
-    // Server Switcher Sheet
+    if (showDeleteDownloadDialog && downloadedRec != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDownloadDialog = false },
+            containerColor = lgSheetBg(),
+            title = { Text(if (isEn) "Delete Downloaded Movie?" else "מחיקת סרט שהורד", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    if (isEn) "Remove \"${detail.movie.title}\" (${downloadedRec.sizeMbLabel}) from your device?"
+                    else "למחוק את \"${detail.movie.title}\" (${downloadedRec.sizeMbLabel}) מהמכשיר?",
+                    color = SpotifySubtle
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        OmniBeatMoviesStore.deleteDownloadedMovie(context, detail.movie)
+                        showDeleteDownloadDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White),
+                    shape = RoundedCornerShape(50)
+                ) { Text(if (isEn) "Delete" else "מחק", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDownloadDialog = false }) {
+                    Text(if (isEn) "Cancel" else "ביטול", color = SpotifySubtle)
+                }
+            }
+        )
+    }
+
+    if (showSubtitlesSheet) {
+        MovieSubtitlesSheet(
+            subtitleTracks = subtitleTracks,
+            activeSubIndex = activeSubIndex,
+            subStyle = subStyle,
+            showUrlInput = true,
+            isEn = isEn,
+            onDismiss = { showSubtitlesSheet = false },
+            onSelectTrack = { idx ->
+                activeSubIndex = idx
+                OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
+            },
+            onLoadLocalClick = { localSubPicker.launch(arrayOf("*/*")) },
+            onLoadUrl = { u -> ingestSniffedSubtitleUrl(u) },
+            onUpdateStyle = { transform -> OmniBeatMoviesStore.updateSubtitleStyle(context, transform) }
+        )
+    }
+
     if (showServersSheet) {
         ModalBottomSheet(
             onDismissRequest = { showServersSheet = false },
@@ -2250,55 +2853,755 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Pro Tools Sheet (Sleep Timer, Night Mode, Reload Stream)
     if (showToolsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showToolsSheet = false },
-            containerColor = lgSheetBg(),
-            contentColor = SpotifyWhite
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(if (isEn) "Advanced Cinema Tools" else "כלים מתקדמים לנגן", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+        MovieProToolsSheet(
+            nightFilterEnabled = nightFilterEnabled,
+            sleepRemainingMin = sleepRemainingMin,
+            showReload = true,
+            isEn = isEn,
+            onToggleNight = { nightFilterEnabled = it },
+            onSelectSleep = { sleepRemainingMin = it },
+            onReload = { webViewRef?.reload(); showToolsSheet = false },
+            onDismiss = { showToolsSheet = false }
+        )
+    }
+}
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Bedtime, null, tint = accent)
-                        Text(if (isEn) "Night Eye-Comfort Filter" else "מצב צפיית לילה (סינון אור כחול)", color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+// =====================================================================
+// 3. OFFLINE DOWNLOADED MOVIE CINEMA PLAYER (Native VideoView + Saved SRT Subtitles!)
+// =====================================================================
+@Composable
+fun OmniBeatOfflineMoviePlayer(
+    record: DownloadedMovieRecord,
+    initialResumeSec: Long = 0L,
+    isEn: Boolean = false,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val scope = rememberCoroutineScope()
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+
+    val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
+    val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
+    val isLiked = likedMovies.any { it.pageUrl == record.movie.pageUrl }
+
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
+    var durationSec by remember { mutableLongStateOf(0L) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
+    var isLandscape by remember { mutableStateOf(true) }
+    var isLocked by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var nightFilterEnabled by remember { mutableStateOf(false) }
+    var sleepRemainingMin by remember { mutableIntStateOf(0) }
+
+    var subtitleTracks by remember { mutableStateOf<List<MovieSubtitleTrack>>(emptyList()) }
+    var activeSubIndex by remember { mutableIntStateOf(-1) }
+    var showSubtitlesSheet by remember { mutableStateOf(false) }
+    var showToolsSheet by remember { mutableStateOf(false) }
+    var gestureHudLabel by remember { mutableStateOf<String?>(null) }
+    var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
+    var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(record.subtitleFilePath) {
+        if (record.subtitleFilePath.isNotBlank()) {
+            val loaded = withContext(Dispatchers.IO) {
+                val f = File(record.subtitleFilePath)
+                if (f.exists() && f.length() > 10L) {
+                    val cues = MovieSubtitleParser.parse(f.readText(Charsets.UTF_8))
+                    if (cues.isNotEmpty()) {
+                        MovieSubtitleTrack(
+                            id = "offline_sub",
+                            label = record.subtitleLabel.ifBlank { if (isEn) "Downloaded Subtitles" else "כתוביות שמורות" },
+                            cues = cues,
+                            isFromSource = true
+                        )
+                    } else null
+                } else null
+            }
+            if (loaded != null) {
+                subtitleTracks = listOf(loaded)
+                activeSubIndex = 0
+            }
+        }
+    }
+
+    val localSubPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val raw = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull().orEmpty()
+                val cues = MovieSubtitleParser.parse(raw)
+                if (cues.isNotEmpty()) {
+                    val track = MovieSubtitleTrack(
+                        id = "local_${System.currentTimeMillis()}",
+                        label = if (isEn) "Local Subtitles (${cues.size})" else "כתוביות מהמכשיר (${cues.size})",
+                        cues = cues,
+                        isFromSource = false
+                    )
+                    withContext(Dispatchers.Main) {
+                        subtitleTracks = subtitleTracks + track
+                        activeSubIndex = subtitleTracks.lastIndex
+                        OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
                     }
-                    Switch(checked = nightFilterEnabled, onCheckedChange = { nightFilterEnabled = it })
                 }
+            }
+        }
+    }
 
-                Text(if (isEn) "Sleep Timer" else "טיימר כיבוי אוטומטי", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf(0, 15, 30, 45, 60, 90)) { mins ->
-                        FilterChip(
-                            selected = sleepRemainingMin == mins,
-                            onClick = { sleepRemainingMin = mins },
-                            label = {
+    DisposableEffect(activity, isLandscape) {
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        activity?.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity?.window?.insetsController?.let { ic ->
+                ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = prevOrientation
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            }
+            if (currentPosSec > 5L) {
+                OmniBeatMoviesStore.saveWatchProgress(context, record.movie, currentPosSec, durationSec, 0)
+            }
+            runCatching { videoViewRef?.stopPlayback() }
+        }
+    }
+
+    LaunchedEffect(videoViewRef) {
+        while (true) {
+            val vv = videoViewRef
+            if (vv != null) {
+                runCatching {
+                    val pos = (vv.currentPosition / 1000L).coerceAtLeast(0L)
+                    val dur = (vv.duration / 1000L).coerceAtLeast(0L)
+                    currentPosSec = pos
+                    if (dur > 0L) durationSec = dur
+                    isPlaying = vv.isPlaying
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, isLocked) {
+        if (controlsVisible && isPlaying && !isLocked) {
+            delay(4_500L)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(sleepRemainingMin) {
+        if (sleepRemainingMin > 0) {
+            delay(60_000L)
+            val next = sleepRemainingMin - 1
+            sleepRemainingMin = next
+            if (next == 0) {
+                runCatching { videoViewRef?.pause() }
+                isPlaying = false
+            }
+        }
+    }
+
+    LaunchedEffect(gestureHudLabel) {
+        if (gestureHudLabel != null) { delay(1_100L); gestureHudLabel = null }
+    }
+    LaunchedEffect(seekFeedbackText) {
+        if (seekFeedbackText != null) { delay(900L); seekFeedbackText = null }
+    }
+
+    fun togglePlayPause() {
+        val vv = videoViewRef ?: return
+        runCatching {
+            if (vv.isPlaying) {
+                vv.pause()
+                isPlaying = false
+                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, record.movie, currentPosSec, durationSec, 0)
+            } else {
+                vv.start()
+                isPlaying = true
+            }
+        }
+    }
+
+    fun seekBy(deltaSec: Long) {
+        val vv = videoViewRef ?: return
+        val nextMs = ((vv.currentPosition) + (deltaSec * 1000L)).coerceAtLeast(0L).toInt()
+        runCatching { vv.seekTo(nextMs) }
+        currentPosSec = (nextMs / 1000L)
+        seekFeedbackText = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
+    }
+
+    fun seekToSec(sec: Long) {
+        val vv = videoViewRef ?: return
+        runCatching { vv.seekTo((sec * 1000L).toInt()) }
+        currentPosSec = sec.coerceAtLeast(0L)
+    }
+
+    fun applySpeed(speed: Float) {
+        playbackSpeed = speed
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                mediaPlayerRef?.let { mp ->
+                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                }
+            }
+        }
+    }
+
+    val displayedSubtitle = remember(subtitleTracks, activeSubIndex, currentPosSec, subStyle.enabled, subStyle.syncOffsetMs) {
+        if (!subStyle.enabled) ""
+        else subtitleTracks.getOrNull(activeSubIndex)?.let { trk ->
+            MovieSubtitleParser.activeCueAt(trk.cues, currentPosSec * 1000L, subStyle.syncOffsetMs)
+        }.orEmpty()
+    }
+
+    BackHandler {
+        if (isLocked) controlsVisible = true else onClose()
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    val vv = VideoView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            android.view.Gravity.CENTER
+                        )
+                        setVideoPath(record.videoFilePath)
+                        setOnPreparedListener { mp ->
+                            mediaPlayerRef = mp
+                            durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
+                            if (initialResumeSec > 5L && initialResumeSec < durationSec - 10L) {
+                                this@apply.seekTo((initialResumeSec * 1000L).toInt())
+                            }
+                            this@apply.start()
+                            isPlaying = true
+                        }
+                    }
+                    addView(vv)
+                    videoViewRef = vv
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val sc = when (aspectMode) {
+                        CinemaAspectMode.FIT -> 1.0f
+                        CinemaAspectMode.FILL -> 1.18f
+                        CinemaAspectMode.STRETCH -> 1.08f
+                        CinemaAspectMode.ZOOM -> 1.28f
+                    }
+                    scaleX = sc
+                    scaleY = sc
+                }
+        )
+
+        if (nightFilterEnabled) {
+            Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(isLocked) {
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = { offset ->
+                            if (!isLocked) {
+                                if (offset.x < size.width / 2f) seekBy(-10L) else seekBy(10L)
+                            }
+                        }
+                    )
+                }
+                .pointerInput(isLocked) {
+                    detectVerticalDragGestures { change, dragAmount ->
+                        if (isLocked) return@detectVerticalDragGestures
+                        if (change.position.x < size.width / 2f) {
+                            activity?.window?.let { win ->
+                                val lp = win.attributes
+                                val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val next = (cur - (dragAmount / 650f)).coerceIn(0.05f, 1.0f)
+                                lp.screenBrightness = next
+                                win.attributes = lp
+                                gestureHudIcon = Icons.Rounded.Brightness6
+                                gestureHudLabel = "${(next * 100).toInt()}%"
+                            }
+                        } else {
+                            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            if (am != null) {
+                                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                val step = if (dragAmount < -18f) 1 else if (dragAmount > 18f) -1 else 0
+                                if (step != 0) {
+                                    val nextVol = (curVol + step).coerceIn(0, maxVol)
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    gestureHudIcon = Icons.Rounded.VolumeUp
+                                    gestureHudLabel = "${(nextVol * 100 / maxVol)}%"
+                                }
+                            }
+                        }
+                    }
+                }
+        )
+
+        if (displayedSubtitle.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = (if (controlsVisible) subStyle.bottomPaddingDp + 64f else subStyle.bottomPaddingDp).dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = subStyle.bgAlpha))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = displayedSubtitle,
+                    color = Color(subStyle.textColorArgb),
+                    fontSize = subStyle.fontSizeSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = (subStyle.fontSizeSp * 1.28f).sp
+                )
+            }
+        }
+
+        gestureHudLabel?.let { lbl ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.74f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(gestureHudIcon, null, tint = accent, modifier = Modifier.size(22.dp))
+                Text(lbl, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+        seekFeedbackText?.let { txt ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(txt, color = accent, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            }
+        }
+
+        AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
+                if (isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 24.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, accent, RoundedCornerShape(50))
+                            .clickable { isLocked = false }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Lock, null, tint = accent, modifier = Modifier.size(20.dp))
+                            Text(if (isEn) "Unlock Screen" else "שחרר נעילה", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
+                            Column {
+                                Text(record.movie.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    if (mins == 0) (if (isEn) "Off" else "כבוי") else "${mins}m",
-                                    fontSize = 12.sp
+                                    if (isEn) "Offline • ${record.sizeMbLabel}" else "צפייה אופליין • ${record.sizeMbLabel}",
+                                    color = accent,
+                                    fontSize = 11.5.sp
                                 )
                             }
-                        )
+                        }
+                        Row {
+                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, record.movie) }) {
+                                Icon(
+                                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    "Like",
+                                    tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
+                                )
+                            }
+                            IconButton(onClick = { isLandscape = !isLandscape }) {
+                                Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(34.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { seekBy(-10L) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
+                            Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                        }
+                        IconButton(onClick = { togglePlayPause() }, modifier = Modifier.size(66.dp).clip(CircleShape).background(accent)) {
+                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = onAccent, modifier = Modifier.size(38.dp))
+                        }
+                        IconButton(onClick = { seekBy(10L) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
+                            Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (durationSec > 0L) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Slider(
+                                    value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
+                                    onValueChange = { seekToSec(it.toLong()) },
+                                    valueRange = 0f..durationSec.toFloat(),
+                                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(formatCinemaTime(durationSec), color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Subtitles,
+                                    label = if (isEn) "Subtitles (${subtitleTracks.size})" else "כתוביות (${subtitleTracks.size})",
+                                    active = subStyle.enabled && subtitleTracks.isNotEmpty(),
+                                    onClick = { showSubtitlesSheet = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Speed,
+                                    label = "${playbackSpeed}x",
+                                    active = playbackSpeed != 1.0f,
+                                    onClick = {
+                                        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                        applySpeed(speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.size])
+                                    }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.AspectRatio,
+                                    label = aspectMode.label(isEn),
+                                    active = aspectMode != CinemaAspectMode.FIT,
+                                    onClick = {
+                                        val modes = CinemaAspectMode.values()
+                                        aspectMode = modes[(aspectMode.ordinal + 1) % modes.size]
+                                    }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.LockOpen,
+                                    label = if (isEn) "Lock" else "נעילה",
+                                    active = false,
+                                    onClick = { isLocked = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Tune,
+                                    label = if (isEn) "Pro Tools" else "כלים מתקדמים",
+                                    active = nightFilterEnabled || sleepRemainingMin > 0,
+                                    onClick = { showToolsSheet = true }
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
 
+    if (showSubtitlesSheet) {
+        MovieSubtitlesSheet(
+            subtitleTracks = subtitleTracks,
+            activeSubIndex = activeSubIndex,
+            subStyle = subStyle,
+            showUrlInput = false,
+            isEn = isEn,
+            onDismiss = { showSubtitlesSheet = false },
+            onSelectTrack = { idx ->
+                activeSubIndex = idx
+                OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
+            },
+            onLoadLocalClick = { localSubPicker.launch(arrayOf("*/*")) },
+            onLoadUrl = {},
+            onUpdateStyle = { transform -> OmniBeatMoviesStore.updateSubtitleStyle(context, transform) }
+        )
+    }
+
+    if (showToolsSheet) {
+        MovieProToolsSheet(
+            nightFilterEnabled = nightFilterEnabled,
+            sleepRemainingMin = sleepRemainingMin,
+            showReload = false,
+            isEn = isEn,
+            onToggleNight = { nightFilterEnabled = it },
+            onSelectSleep = { sleepRemainingMin = it },
+            onReload = {},
+            onDismiss = { showToolsSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun MovieSubtitlesSheet(
+    subtitleTracks: List<MovieSubtitleTrack>,
+    activeSubIndex: Int,
+    subStyle: MovieSubtitleStylePrefs,
+    showUrlInput: Boolean,
+    isEn: Boolean,
+    onDismiss: () -> Unit,
+    onSelectTrack: (Int) -> Unit,
+    onLoadLocalClick: () -> Unit,
+    onLoadUrl: (String) -> Unit,
+    onUpdateStyle: ((MovieSubtitleStylePrefs) -> MovieSubtitleStylePrefs) -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    var customSubUrl by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (isEn) "Subtitles & Sync" else "כתוביות וסנכרון", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Switch(
+                    checked = subStyle.enabled,
+                    onCheckedChange = { en -> onUpdateStyle { it.copy(enabled = en) } }
+                )
+            }
+
+            Text(
+                if (subtitleTracks.isEmpty()) {
+                    if (isEn) "Listening for .vtt/.srt streams from source (embedded subtitles play automatically)."
+                    else "מאזין אוטומטית לזרמי כתוביות (.vtt / .srt) מהמקור (כתוביות מובנות בווידאו מוצגות ישירות)."
+                } else {
+                    if (isEn) "Available Subtitle Tracks:" else "רצועות כתוביות זמינות:"
+                },
+                color = SpotifySubtle,
+                fontSize = 12.5.sp
+            )
+
+            subtitleTracks.forEachIndexed { idx, trk ->
+                val sel = activeSubIndex == idx
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (sel) accent.copy(alpha = 0.2f) else SpotifyCard)
+                        .clickable { onSelectTrack(idx) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "${trk.label} (${trk.cues.size})",
+                        color = SpotifyWhite,
+                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 13.sp
+                    )
+                    if (sel) Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            OutlinedButton(
+                onClick = onLoadLocalClick,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.UploadFile, null, tint = accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isEn) "Load SRT/VTT File" else "טען קובץ כתוביות (SRT / VTT)", color = SpotifyWhite, fontSize = 12.sp)
+            }
+
+            if (showUrlInput) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customSubUrl,
+                        onValueChange = { customSubUrl = it },
+                        placeholder = { Text(if (isEn) "Paste .vtt / .srt URL..." else "הדבק קישור לכתוביות (.vtt / .srt)...") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (customSubUrl.isNotBlank()) {
+                                onLoadUrl(customSubUrl)
+                                customSubUrl = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text(if (isEn) "Load" else "טען", fontWeight = FontWeight.Bold) }
+                }
+            }
+
+            HorizontalDivider(color = SpotifyCard)
+
+            val offsetSec = subStyle.syncOffsetMs / 1000f
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (isEn) "Timing Sync" else "סנכרון תזמון כתוביות", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Text("${if (offsetSec >= 0) "+" else ""}%.2fs".format(offsetSec), color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
-                    onClick = {
-                        webViewRef?.reload()
-                        showToolsSheet = false
-                    },
+                    onClick = { onUpdateStyle { it.copy(syncOffsetMs = (it.syncOffsetMs - 250L).coerceAtLeast(-15_000L)) } },
+                    modifier = Modifier.weight(1f)
+                ) { Text("-0.25s", color = SpotifyWhite) }
+                OutlinedButton(
+                    onClick = { onUpdateStyle { it.copy(syncOffsetMs = 0L) } },
+                    modifier = Modifier.weight(0.8f)
+                ) { Text(if (isEn) "Reset" else "איפוס", color = SpotifySubtle) }
+                OutlinedButton(
+                    onClick = { onUpdateStyle { it.copy(syncOffsetMs = (it.syncOffsetMs + 250L).coerceAtMost(15_000L)) } },
+                    modifier = Modifier.weight(1f)
+                ) { Text("+0.25s", color = SpotifyWhite) }
+            }
+
+            Text("${if (isEn) "Text Size" else "גודל כתוביות"}: ${subStyle.fontSizeSp.toInt()}sp", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Slider(
+                value = subStyle.fontSizeSp,
+                onValueChange = { sz -> onUpdateStyle { it.copy(fontSizeSp = sz) } },
+                valueRange = 14f..30f,
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+            )
+
+            val colorChoices = listOf(0xFFFFFFFFL, 0xFFFFEB3BL, 0xFF56E2FFL, 0xFFFF9ECBL)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isEn) "Color:" else "צבע:", color = SpotifySubtle, fontSize = 13.sp)
+                colorChoices.forEach { argb ->
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(
+                                if (subStyle.textColorArgb == argb) 2.5.dp else 1.dp,
+                                if (subStyle.textColorArgb == argb) accent else Color.White.copy(alpha = 0.35f),
+                                CircleShape
+                            )
+                            .clickable { onUpdateStyle { it.copy(textColorArgb = argb) } }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MovieProToolsSheet(
+    nightFilterEnabled: Boolean,
+    sleepRemainingMin: Int,
+    showReload: Boolean,
+    isEn: Boolean,
+    onToggleNight: (Boolean) -> Unit,
+    onSelectSleep: (Int) -> Unit,
+    onReload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = lgAccent()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(if (isEn) "Advanced Cinema Tools" else "כלים מתקדמים לנגן", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Bedtime, null, tint = accent)
+                    Text(if (isEn) "Night Eye-Comfort Filter" else "מצב צפיית לילה (סינון אור כחול)", color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Switch(checked = nightFilterEnabled, onCheckedChange = onToggleNight)
+            }
+
+            Text(if (isEn) "Sleep Timer" else "טיימר כיבוי אוטומטי", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(0, 15, 30, 45, 60, 90)) { mins ->
+                    FilterChip(
+                        selected = sleepRemainingMin == mins,
+                        onClick = { onSelectSleep(mins) },
+                        label = { Text(if (mins == 0) (if (isEn) "Off" else "כבוי") else "${mins}m", fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            if (showReload) {
+                OutlinedButton(
+                    onClick = onReload,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth()
                 ) {
