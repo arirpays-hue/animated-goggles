@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -2246,7 +2247,34 @@ private fun isSniffableVideoUrl(url: String): Boolean {
     if (low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")) return true
     return low.contains("/pl/") || low.contains("master.txt") || low.contains("playlist.txt") ||
         low.contains("index.txt") || low.contains("/hls/") || low.contains("manifest.m3u") ||
-        low.contains("/m3u8/") || low.contains("m3u8=")
+        low.contains("/m3u8/") || low.contains("m3u8=") || low.contains("m3u8-proxy") ||
+        low.contains("/proxy?url=")
+}
+
+private fun isStaticUiOrTrackingUrl(url: String): Boolean {
+    val low = url.lowercase()
+    if (isBlockedAdUrl(low)) return true
+    val path = low.substringBefore("?").substringBefore("#")
+    if (path.endsWith(".woff") || path.endsWith(".woff2") || path.endsWith(".ttf") || path.endsWith(".otf") ||
+        path.endsWith(".svg") || path.endsWith(".ico") || path.endsWith(".gif") || path.endsWith(".map") ||
+        path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".sub")
+    ) return true
+    val ignoreHosts = listOf(
+        "fonts.googleapis.com", "fonts.gstatic.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net",
+        "unpkg.com", "image.tmdb.org", "imdb.com", "gravatar.com", "challenges.cloudflare.com",
+        "recaptcha.net", "gstatic.com", "sentry.io", "newrelic.com"
+    )
+    return ignoreHosts.any { low.contains(it) }
+}
+
+private fun isLikelySegmentMediaUrl(url: String): Boolean {
+    val low = url.lowercase()
+    val path = low.substringBefore("?").substringBefore("#")
+    if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".m4a") ||
+        path.endsWith(".m4v") || path.endsWith(".aac") || path.endsWith(".fmp4") || path.endsWith(".mpd")
+    ) return true
+    val lastSeg = path.substringAfterLast('/')
+    return Regex("""^(?:seg|chunk|frag|part|media)[_-]?\d+""").containsMatchIn(lastSeg)
 }
 
 private fun isDirectNativeMp4Url(url: String): Boolean {
@@ -2274,6 +2302,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
         var reportedError = false;
         var reportedHealthy = false;
         var reportedSubframes = {};
+        var reportedPerfUrls = {};
         var firstSeenTime = -1;
         var ticks = 0;
 
@@ -2487,6 +2516,22 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                     window.OmniCinemaBridge.onServerError(SESSION, err);
                     return;
                 }
+            }
+
+            // Scan PerformanceResourceTiming for any .m3u8 / .mp4 / proxy stream URLs loaded by top-level player scripts
+            if (window.OmniCinemaBridge && window.performance && window.performance.getEntriesByType) {
+                try {
+                    var resList = window.performance.getEntriesByType('resource');
+                    for (var ri = 0; ri < resList.length; ri++) {
+                        var rn = resList[ri].name || '';
+                        if (!rn || reportedPerfUrls[rn] || rn.indexOf('http') !== 0) continue;
+                        var rl = rn.toLowerCase();
+                        if (rl.indexOf('.m3u8') !== -1 || rl.indexOf('.mp4') !== -1 || rl.indexOf('/pl/') !== -1 || rl.indexOf('m3u8-proxy') !== -1) {
+                            reportedPerfUrls[rn] = true;
+                            window.OmniCinemaBridge.onVideoStreamUrl(SESSION, rn);
+                        }
+                    }
+                } catch(e) {}
             }
 
             // Report every cross-origin player iframe URL to Kotlin so OkHttp can inspect it for MEDIA NOT FOUND (bypasses CORS!)
@@ -2827,6 +2872,11 @@ fun OmniBeatMovieCinemaPlayer(
     var hasSniffedAnyMedia by remember { mutableStateOf(false) }
     var isEmbedBuffering by remember { mutableStateOf(false) }
     var showStallSwitchHint by remember { mutableStateOf(false) }
+    var stallHintDismissed by remember { mutableStateOf(false) }
+    var pageFinishedAtMs by remember { mutableLongStateOf(0L) }
+    val postLoadFetchCount = remember(detail.movie.pageUrl) { AtomicInteger(0) }
+    val bgProbeCount = remember(detail.movie.pageUrl) { AtomicInteger(0) }
+    val bgProbedUrls = remember(detail.movie.pageUrl) { ConcurrentHashMap<String, Boolean>() }
     var userPickedServerManually by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     val webSessionRef = remember(detail.movie.pageUrl) { AtomicInteger(1) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -3213,6 +3263,11 @@ fun OmniBeatMovieCinemaPlayer(
         hasSniffedAnyMedia = false
         isEmbedBuffering = false
         showStallSwitchHint = false
+        stallHintDismissed = false
+        pageFinishedAtMs = 0L
+        postLoadFetchCount.set(0)
+        bgProbeCount.set(0)
+        bgProbedUrls.clear()
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
         mainFrameErrorHit = false
@@ -3300,10 +3355,11 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     // Stall detector & auto-recovery:
-    // Shows Next Server pill for BOTH same-origin and cross-origin iframes when no video/media has started after 6s,
-    // and auto-advances stalled same-origin embeds after 13s.
-    LaunchedEffect(stage, hasActiveEmbedVideo, hasCrossOriginIframe, hasSniffedAnyMedia, isEmbedBuffering, currentPosSec, serverIdx, reloadNonce) {
+    // Checks AudioManager.isMusicActive + sniffed media chunks so the pill NEVER appears while a movie is playing,
+    // auto-hides after 9s, and can always be dismissed with its X button.
+    LaunchedEffect(stage, hasActiveEmbedVideo, hasCrossOriginIframe, hasSniffedAnyMedia, isEmbedBuffering, stallHintDismissed, currentPosSec, serverIdx, reloadNonce) {
         val isStalledState = stage == CinemaPlayerStage.CLEAN_EMBED &&
+            !stallHintDismissed &&
             ((!hasActiveEmbedVideo && !hasSniffedAnyMedia) || (!hasCrossOriginIframe && isEmbedBuffering))
         if (!isStalledState) {
             showStallSwitchHint = false
@@ -3312,8 +3368,17 @@ fun OmniBeatMovieCinemaPlayer(
         val watchedIdx = serverIdx
         val watchedSession = embedSessionToken
         val watchedPos = currentPosSec
-        delay(6_000L)
+        delay(7_500L)
+        val audioActive = runCatching {
+            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+        }.getOrDefault(false)
+        if (audioActive) {
+            hasSniffedAnyMedia = true
+            showStallSwitchHint = false
+            return@LaunchedEffect
+        }
         if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+            !stallHintDismissed &&
             serverIdx == watchedIdx &&
             embedSessionToken == watchedSession &&
             ((!hasActiveEmbedVideo && !hasSniffedAnyMedia) || (!hasCrossOriginIframe && isEmbedBuffering && currentPosSec == watchedPos))
@@ -3323,7 +3388,16 @@ fun OmniBeatMovieCinemaPlayer(
         }
         if (userPickedServerManually || hasCrossOriginIframe) return@LaunchedEffect
         delay(7_000L)
+        val audioActiveLater = runCatching {
+            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+        }.getOrDefault(false)
+        if (audioActiveLater) {
+            hasSniffedAnyMedia = true
+            showStallSwitchHint = false
+            return@LaunchedEffect
+        }
         if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+            !stallHintDismissed &&
             !hasCrossOriginIframe &&
             !interactiveSourceMode &&
             serverIdx == watchedIdx &&
@@ -3341,6 +3415,22 @@ fun OmniBeatMovieCinemaPlayer(
                 )
             }
         }
+    }
+
+    // Auto-dismiss stall pill as soon as audio starts playing OR after 9 seconds max
+    LaunchedEffect(showStallSwitchHint, stage) {
+        if (!showStallSwitchHint || stage != CinemaPlayerStage.CLEAN_EMBED) return@LaunchedEffect
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        for (tick in 0 until 9) {
+            delay(1_000L)
+            if (hasActiveEmbedVideo || hasSniffedAnyMedia || runCatching { am?.isMusicActive == true }.getOrDefault(false)) {
+                hasSniffedAnyMedia = true
+                showStallSwitchHint = false
+                return@LaunchedEffect
+            }
+        }
+        showStallSwitchHint = false
+        stallHintDismissed = true
     }
 
     LaunchedEffect(stage, nativeVideoViewRef, nativeHasPrepared) {
@@ -3635,6 +3725,7 @@ fun OmniBeatMovieCinemaPlayer(
     val latestSafeEmbedUrl by rememberUpdatedState(safeExternalEmbedUrl)
     val latestBridgeJs by rememberUpdatedState(cleanEmbedBridgeJs)
     val latestSessionToken by rememberUpdatedState(embedSessionToken)
+    val latestMoviePageUrl by rememberUpdatedState(activeMovie.pageUrl)
 
     // SPA hydration guard: re-inject bridge JS cleanly after 1.5s & 3.5s in case an embed SPA hydrates after onPageFinished
     LaunchedEffect(safeExternalEmbedUrl, embedSessionToken, reloadNonce) {
@@ -3732,7 +3823,9 @@ fun OmniBeatMovieCinemaPlayer(
                                     val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
                                     // Record for Turbo Download only — keep active embed streams inside Chromium's hardware HTML5/MSE engine!
                                     if (isSniffableVideoUrl(url)) {
-                                        OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, ref)
+                                        OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, url, ref)
+                                        hasSniffedAnyMedia = true
+                                        showStallSwitchHint = false
                                     }
                                 }
                             }
@@ -3850,16 +3943,68 @@ fun OmniBeatMovieCinemaPlayer(
                                     }
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
+                                val reqHdrs = request?.requestHeaders.orEmpty()
+                                val ref = reqHdrs.keys.firstOrNull { it.equals("Referer", true) }?.let { reqHdrs[it] }.orEmpty()
+                                    .ifBlank { latestSafeEmbedUrl.ifBlank { latestMoviePageUrl } }
+                                val hasRangeHdr = reqHdrs.keys.any { it.equals("Range", true) }
+                                val fetchDest = reqHdrs.keys.firstOrNull { it.equals("Sec-Fetch-Dest", true) }?.let { reqHdrs[it] }.orEmpty().lowercase()
+                                val fetchMode = reqHdrs.keys.firstOrNull { it.equals("Sec-Fetch-Mode", true) }?.let { reqHdrs[it] }.orEmpty().lowercase()
+                                val acceptHdr = reqHdrs.keys.firstOrNull { it.equals("Accept", true) }?.let { reqHdrs[it] }.orEmpty().lowercase()
+                                val isGetMethod = request?.method.isNullOrBlank() || request?.method.equals("GET", ignoreCase = true)
+
                                 if (isLikelyRealSubtitleUrl(u)) {
                                     view?.post { ingestSniffedSubtitleUrl(u) }
-                                } else if (isSniffableVideoUrl(u)) {
-                                    val reqHdrs = request?.requestHeaders.orEmpty()
-                                    val ref = reqHdrs["Referer"].orEmpty()
-                                        .ifBlank { latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl } }
-                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref, reqHdrs)
-                                    view?.post { hasSniffedAnyMedia = true }
-                                } else if (u.lowercase().substringBefore("?").let { it.endsWith(".ts") || it.endsWith(".m4s") }) {
-                                    view?.post { hasSniffedAnyMedia = true }
+                                } else if (isSniffableVideoUrl(u) || hasRangeHdr || fetchDest == "video" || fetchDest == "audio") {
+                                    OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, u, ref, reqHdrs)
+                                    view?.post {
+                                        hasSniffedAnyMedia = true
+                                        showStallSwitchHint = false
+                                    }
+                                    if (isGetMethod && !isLikelySegmentMediaUrl(u) && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24) {
+                                        val pUrl = latestMoviePageUrl
+                                        scope.launch {
+                                            OmniBeatMovieDownloadManager.probeAndCacheIfMedia(pUrl, u, ref, reqHdrs)
+                                        }
+                                    }
+                                } else if (isLikelySegmentMediaUrl(u)) {
+                                    view?.post {
+                                        hasSniffedAnyMedia = true
+                                        showStallSwitchHint = false
+                                    }
+                                } else if (request?.isForMainFrame == false && isGetMethod && !isStaticUiOrTrackingUrl(u)) {
+                                    // Detect disguised HLS/MSE segments arriving periodically after page load
+                                    val finishedAt = pageFinishedAtMs
+                                    if (finishedAt > 0L && (System.currentTimeMillis() - finishedAt) > 2_500L) {
+                                        if (postLoadFetchCount.incrementAndGet() >= 3) {
+                                            view?.post {
+                                                hasSniffedAnyMedia = true
+                                                showStallSwitchHint = false
+                                            }
+                                        }
+                                    }
+                                    // Capture obfuscated CORS/fetch/proxy URLs (even extensionless or disguised!) for Download
+                                    val pathNoQ = u.lowercase().substringBefore("?").substringBefore("#")
+                                    val isLikelyCorsOrApi = fetchMode == "cors" || fetchDest == "empty" ||
+                                        acceptHdr.contains("*/*") || acceptHdr.contains("mpegurl") || acceptHdr.contains("video") ||
+                                        (!pathNoQ.endsWith(".js") && !pathNoQ.endsWith(".css") && !pathNoQ.endsWith(".png") &&
+                                            !pathNoQ.endsWith(".jpg") && !pathNoQ.endsWith(".jpeg") && !pathNoQ.endsWith(".webp"))
+                                    if (isLikelyCorsOrApi) {
+                                        OmniBeatDetectedStreamCache.recordObservedUrl(latestMoviePageUrl, u, ref, reqHdrs)
+                                        val isNotJsOrImg = !pathNoQ.endsWith(".js") && !pathNoQ.endsWith(".png") && !pathNoQ.endsWith(".jpg") &&
+                                            !pathNoQ.endsWith(".jpeg") && !pathNoQ.endsWith(".webp")
+                                        if (isNotJsOrImg && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24) {
+                                            val pUrl = latestMoviePageUrl
+                                            scope.launch {
+                                                val foundMedia = OmniBeatMovieDownloadManager.probeAndCacheIfMedia(pUrl, u, ref, reqHdrs)
+                                                if (foundMedia) {
+                                                    withContext(Dispatchers.Main) {
+                                                        hasSniffedAnyMedia = true
+                                                        showStallSwitchHint = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -3944,6 +4089,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 }
                                 if (mainFrameErrorHit) return
                                 pageFinishedForServer = true
+                                if (pageFinishedAtMs == 0L) pageFinishedAtMs = System.currentTimeMillis()
                                 view?.evaluateJavascript(latestBridgeJs, null)
                             }
                         }
@@ -4532,8 +4678,13 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Non-blocking Stall Recovery Pill (appears if embed hasn't started playing after 8s)
-        if (stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || isEmbedBuffering) && showStallSwitchHint && resolvedDetail.servers.size > 1) {
+        // Dismissible Stall Recovery Pill (never appears while playing, auto-hides after 9s, and has an X close button)
+        if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+            !stallHintDismissed &&
+            ((!hasActiveEmbedVideo && !hasSniffedAnyMedia) || (!hasCrossOriginIframe && isEmbedBuffering)) &&
+            showStallSwitchHint &&
+            resolvedDetail.servers.size > 1
+        ) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -4542,9 +4693,9 @@ fun OmniBeatMovieCinemaPlayer(
                     .clip(RoundedCornerShape(50))
                     .background(Color(0xE6141822))
                     .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(50))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = if (isEn) "Not playing?" else "לא נטען או לא זמין?",
@@ -4558,6 +4709,7 @@ fun OmniBeatMovieCinemaPlayer(
                         .background(accent)
                         .clickable {
                             showStallSwitchHint = false
+                            stallHintDismissed = true
                             userPickedServerManually = false
                             triedServers = triedServers + serverIdx
                             val nextIdx = (serverIdx + 1) % resolvedDetail.servers.size
@@ -4572,6 +4724,19 @@ fun OmniBeatMovieCinemaPlayer(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable {
+                            showStallSwitchHint = false
+                            stallHintDismissed = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, "Dismiss", tint = Color.White, modifier = Modifier.size(15.dp))
                 }
             }
         }
@@ -4886,6 +5051,7 @@ fun OmniBeatMovieCinemaPlayer(
                     preferredSubtitleTrack = activeSubTrack,
                     explicitStreamUrl = dlUrl,
                     explicitReferer = dlRef,
+                    playerAlreadyActive = (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO),
                     isEn = isEn
                 )
             },
@@ -4904,6 +5070,7 @@ fun OmniBeatMovieCinemaPlayer(
                     includeSubtitles = false,
                     explicitStreamUrl = dlUrl,
                     explicitReferer = dlRef,
+                    playerAlreadyActive = (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO),
                     isEn = isEn
                 )
             }
