@@ -90,16 +90,16 @@ data class SeriesContinueEntry(
 
 val OmniBeatSeriesGenres: List<MovieGenreOption> = listOf(
     MovieGenreOption("all", "הכל", "All", emptyList(), ""),
-    MovieGenreOption("drama", "דרמה", "Drama", listOf("drama", "דרמה"), "דרמה"),
-    MovieGenreOption("action", "אקשן והרפתקאות", "Action", listOf("action-adventure", "action", "אקשן", "פעולה"), "אקשן"),
-    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("comedy", "קומדיה"), "קומדיה"),
-    MovieGenreOption("thriller", "מתח ומסתורין", "Mystery", listOf("mystery", "thriller", "מתח", "מסתורין"), "מתח"),
-    MovieGenreOption("crime", "פשע", "Crime", listOf("crime", "פשע"), "פשע"),
-    MovieGenreOption("scifi", "מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", listOf("sci-fi-fantasy", "science-fiction", "fantasy", "מדע-בדיוני", "פנטזיה"), "מדע בדיוני"),
-    MovieGenreOption("animation", "אנימציה", "Animation", listOf("animation", "אנימציה"), "אנימציה"),
-    MovieGenreOption("horror", "אימה", "Horror", listOf("horror", "אימה"), "אימה"),
-    MovieGenreOption("family", "משפחה", "Family", listOf("family", "משפחה"), "משפחה"),
-    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("israeli", "סדרות-ישראליות", "ישראלי"), "ישראלי")
+    MovieGenreOption("drama", "דרמה", "Drama", listOf("drama", "דרמה", "דרמות", "סדרות-דרמה"), ""),
+    MovieGenreOption("action", "אקשן והרפתקאות", "Action", listOf("action-adventure", "action", "adventure", "אקשן", "פעולה", "אקשן-והרפתקאות", "הרפתקאות"), ""),
+    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("comedy", "קומדיה", "קומדיות", "סדרות-קומדיה"), ""),
+    MovieGenreOption("thriller", "מתח ומסתורין", "Mystery", listOf("mystery", "thriller", "מתח", "מסתורין", "מתח-ומסתורין", "מותחן"), ""),
+    MovieGenreOption("crime", "פשע", "Crime", listOf("crime", "פשע", "סדרות-פשע"), ""),
+    MovieGenreOption("scifi", "מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", listOf("sci-fi-fantasy", "science-fiction", "fantasy", "מדע-בדיוני", "מדע-בדיוני-ופנטזיה", "פנטזיה"), ""),
+    MovieGenreOption("animation", "אנימציה", "Animation", listOf("animation", "אנימציה", "אנימה", "anime", "מצוירים"), ""),
+    MovieGenreOption("horror", "אימה", "Horror", listOf("horror", "אימה", "סדרות-אימה"), ""),
+    MovieGenreOption("family", "משפחה", "Family", listOf("family", "משפחה", "ילדים", "ילדים-ומשפחה"), ""),
+    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("israeli", "סדרות-ישראליות", "ישראלי", "ישראליות"), "")
 )
 
 object OmniBeatSeriesStore {
@@ -427,56 +427,112 @@ object OmniBeatSeriesRepository {
         val base = source.baseUrl.trimEnd('/')
         val results = mutableListOf<MovieItem>()
 
-        val urlsToTry = buildList {
-            if (genre.key == "all") {
-                if (page <= 1) {
-                    add("$base/tv/")
-                    add("$base/tvshows/")
-                    add("$base/series/")
-                    add("$base/")
-                } else {
-                    add("$base/tv/page/$page/")
-                    add("$base/tvshows/page/$page/")
-                    add("$base/series/page/$page/")
-                    add("$base/page/$page/")
-                }
+        if (genre.key == "all") {
+            val urlsToTry = if (page <= 1) {
+                listOf("$base/tv/", "$base/tvshows/", "$base/series/", "$base/")
             } else {
-                for (slug in genre.slugCandidates) {
-                    val enc = URLEncoder.encode(slug, "UTF-8")
-                    if (page <= 1) add("$base/genre/$enc/")
-                    else add("$base/genre/$enc/page/$page/")
-                }
-                if (genre.searchFallback.isNotBlank() && page <= 1) {
-                    val encQ = URLEncoder.encode(genre.searchFallback, "UTF-8")
-                    add("$base/?s=$encQ")
+                listOf("$base/tv/page/$page/", "$base/tvshows/page/$page/", "$base/series/page/$page/", "$base/page/$page/")
+            }
+            for (u in urlsToTry) {
+                val html = DooPlayMoviesRepository.httpGet(u, referer = "$base/") ?: continue
+                val parsed = DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id)
+                    .filter { isLikelySeriesCardUrl(it.pageUrl) }
+                    .map { cleanSeriesItem(it) }
+                if (parsed.isNotEmpty()) {
+                    results.addAll(parsed)
+                    if (results.size >= 14) break
                 }
             }
+            if (results.size < 6) {
+                val restUrls = listOf(
+                    "$base/wp-json/wp/v2/tvshows?per_page=20&page=$page&_embed",
+                    "$base/wp-json/wp/v2/posts?per_page=20&page=$page&_embed"
+                )
+                for (ru in restUrls) {
+                    val jsonStr = DooPlayMoviesRepository.httpGet(ru, referer = "$base/") ?: continue
+                    val fromRest = DooPlayMoviesRepository.parseWpRestMovies(jsonStr, base, source.id)
+                        .map { cleanSeriesItem(it) }
+                    if (fromRest.isNotEmpty()) {
+                        results.addAll(fromRest)
+                        break
+                    }
+                }
+            }
+            return@withContext results.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
         }
 
-        for (u in urlsToTry) {
+        // GENRE-SPECIFIC SERIES FETCH: ONLY use real taxonomy archives & WP REST taxonomy IDs —
+        // NEVER fall back to `/?s=אימה` (which falsely matches "האימהות הטובות" / "Yummy Mummies"!)
+        val matchedTerms = DooPlayGenreResolver.resolveMatchingTerms(base, genre)
+
+        val archiveUrls = buildList {
+            for (term in matchedTerms) {
+                val cleanLink = term.link.trimEnd('/')
+                if (page <= 1) add("$cleanLink/")
+                else add("$cleanLink/page/$page/")
+            }
+            for (slug in genre.slugCandidates) {
+                val enc = URLEncoder.encode(slug, "UTF-8")
+                if (page <= 1) {
+                    add("$base/genre/$enc/")
+                    add("$base/genres/$enc/")
+                    add("$base/category/$enc/")
+                } else {
+                    add("$base/genre/$enc/page/$page/")
+                    add("$base/genres/$enc/page/$page/")
+                }
+            }
+        }.distinct()
+
+        for (u in archiveUrls) {
             val html = DooPlayMoviesRepository.httpGet(u, referer = "$base/") ?: continue
             val parsed = DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id)
                 .filter { isLikelySeriesCardUrl(it.pageUrl) }
-                .map { cleanSeriesItem(it) }
+                .map { cleanSeriesItem(it).let { s -> if (s.genres.isEmpty()) s.copy(genres = listOf(genre.labelHe)) else s } }
             if (parsed.isNotEmpty()) {
                 results.addAll(parsed)
                 if (results.size >= 14) break
             }
         }
 
+        // WP REST API strictly filtered by real taxonomy term IDs
         if (results.size < 6) {
-            val restUrls = listOf(
-                "$base/wp-json/wp/v2/tvshows?per_page=20&page=$page&_embed",
-                "$base/wp-json/wp/v2/posts?per_page=20&page=$page&_embed"
-            )
-            for (ru in restUrls) {
-                val jsonStr = DooPlayMoviesRepository.httpGet(ru, referer = "$base/") ?: continue
-                val fromRest = DooPlayMoviesRepository.parseWpRestMovies(jsonStr, base, source.id)
-                    .map { cleanSeriesItem(it) }
-                if (fromRest.isNotEmpty()) {
-                    results.addAll(fromRest)
-                    break
+            val termIds = matchedTerms.map { it.id }.filter { it > 0 }.distinct()
+            for (tid in termIds) {
+                val restUrls = listOf(
+                    "$base/wp-json/wp/v2/tvshows?genres=$tid&per_page=20&page=$page&_embed",
+                    "$base/wp-json/wp/v2/posts?categories=$tid&per_page=20&page=$page&_embed"
+                )
+                for (ru in restUrls) {
+                    val jsonStr = DooPlayMoviesRepository.httpGet(ru, referer = "$base/") ?: continue
+                    val fromRest = DooPlayMoviesRepository.parseWpRestMovies(jsonStr, base, source.id)
+                        .map { cleanSeriesItem(it).let { s -> if (s.genres.isEmpty()) s.copy(genres = listOf(genre.labelHe)) else s } }
+                    if (fromRest.isNotEmpty()) {
+                        results.addAll(fromRest)
+                        break
+                    }
                 }
+                if (results.size >= 14) break
+            }
+        }
+
+        // Last-resort verified curated series titles (ONLY on page 1 if site has no archive for this genre!)
+        if (results.isEmpty() && page <= 1) {
+            val matchingMood = OmniBeatSeriesMoods.firstOrNull { genre.key in it.genreKeys }
+            if (matchingMood != null) {
+                val curatedResolved = coroutineScope {
+                    matchingMood.curatedTitles.take(8).map { (heT, enT) ->
+                        async(Dispatchers.IO) {
+                            val s1 = searchSeries(source, heT)
+                            val hit1 = s1.firstOrNull { DooPlayGenreResolver.isStrictTitleMatch(it.title, it.originalTitle, heT) }
+                            if (hit1 != null) return@async hit1.copy(genres = (hit1.genres + genre.labelHe).distinct())
+                            val s2 = searchSeries(source, enT)
+                            s2.firstOrNull { DooPlayGenreResolver.isStrictTitleMatch(it.title, it.originalTitle, enT) }
+                                ?.copy(genres = listOf(genre.labelHe))
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                results.addAll(curatedResolved)
             }
         }
 
@@ -1354,12 +1410,16 @@ val OmniBeatSeriesMoods: List<MovieMoodPreset> = listOf(
         genreKeys = listOf("horror", "thriller"),
         seedKeywords = listOf("אימה", "מפחיד", "זומבים", "לילה", "אפל", "horror", "scary", "dark", "from", "walking dead"),
         curatedTitles = listOf(
-            "אין מוצא" to "From",
+            "מבחוץ" to "From",
             "דברים מוזרים" to "Stranger Things",
             "המתים המהלכים" to "The Walking Dead",
-            "האחרונים מבינינו" to "The Last of Us",
-            "מי מתגורר בבית היל" to "Haunting of Hill House",
-            "יום רביעי" to "Wednesday"
+            "האחרון מבינינו" to "The Last of Us",
+            "מי מתגורר בבית היל" to "The Haunting of Hill House",
+            "אימה אמריקאית" to "American Horror Story",
+            "ונסדיי" to "Wednesday",
+            "טקס חצות" to "Midnight Mass",
+            "חניבעל" to "Hannibal",
+            "הצהובות" to "Yellowjackets"
         )
     ),
     MovieMoodPreset(
@@ -1539,7 +1599,8 @@ object OmniBeatAiSeriesEngine {
         val langRule = if (isEn) "Respond in concise natural English." else "Respond in natural friendly Israeli Hebrew (עברית טבעית וזורמת)."
         val catalogPreview = catalogSeries.take(36).joinToString(" | ") { m ->
             val y = if (m.year.isNotBlank()) " (${m.year})" else ""
-            "${m.title}$y"
+            val g = if (m.genres.isNotEmpty()) " [${m.genres.take(2).joinToString(",")}]" else ""
+            "${m.title}$y$g"
         }
         val likedPreview = likedSeries.take(8).joinToString(", ") { it.title }
         val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
@@ -1549,8 +1610,9 @@ object OmniBeatAiSeriesEngine {
             append("You are OmniBeat's AI TV Series Concierge inside a streaming app. ")
             append(langRule).append(" ")
             append("Do NOT use emojis anywhere. ")
-            append("Recommend 4 to 5 TV series (not movies) matching the user's mood or message. ")
-            append("Prioritize picking at least 2 matching shows from the loaded catalog sample if available. ")
+            append("Recommend 4 to 5 genuine TV series (not movies) that truly belong to the user's requested genre, mood, or message. ")
+            append("CRITICAL RULE: NEVER recommend a show just because its title contains a word resembling the genre (for example, 'The Good Mothers'/'האימהות הטובות', 'Yummy Mummies', or a documentary with 'Horror Story' in the title are NOT horror series). ")
+            append("Only pick from the loaded catalog sample if those shows GENUINELY match the requested genre/mood — never force-pick unrelated titles from the sample. ")
             append("Return ONLY valid raw JSON (no markdown fences) in this exact schema: ")
             append("""{"reply":"short 1-2 sentence response","genres":["genre_key"],"picks":[{"title":"Series Title","searchQuery":"exact title to search","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line reason","vibeTag":"2-3 word vibe"}]}""")
             append("\nValid genre keys: ").append(validGenreList)
@@ -1656,35 +1718,77 @@ object OmniBeatAiSeriesEngine {
         previouslyShownUrls: Set<String>,
         isEn: Boolean
     ): Plan {
-        val low = userMessage.lowercase()
         val inferred = mood ?: OmniBeatSeriesMoods
-            .map { preset -> preset to preset.seedKeywords.count { kw -> low.contains(kw.lowercase()) } }
+            .map { preset -> preset to preset.seedKeywords.count { kw -> DooPlayGenreResolver.containsWholeWord(userMessage, kw) } }
             .filter { it.second > 0 }
             .maxByOrNull { it.second }
             ?.first
 
+        val detectedGenres = mutableListOf<String>()
+        fun hasAnyWord(vararg words: String): Boolean = words.any { DooPlayGenreResolver.containsWholeWord(userMessage, it) }
+
+        if (hasAnyWord("ישראלי", "ישראלית", "ישראליות", "israel", "israeli")) detectedGenres.add("israeli")
+        if (hasAnyWord("סייברפאנק", "חלל", "עתיד", "מדב", "מד״ב", "מדע בדיוני", "פנטזיה", "scifi", "sci-fi", "fantasy", "cyberpunk")) detectedGenres.add("scifi")
+        if (hasAnyWord("אקשן", "פעולה", "הרפתקאות", "קרב", "action", "adventure")) detectedGenres.add("action")
+        if (hasAnyWord("מצחיק", "מצחיקה", "קומדיה", "קומדיות", "סיטקום", "קליל", "צחוק", "comedy", "funny", "sitcom")) detectedGenres.add("comedy")
+        if (hasAnyWord("מתח", "מותחן", "מסתורין", "טוויסט", "טוויסטים", "בלש", "thriller", "mystery", "twist")) detectedGenres.add("thriller")
+        if (hasAnyWord("אימה", "מפחיד", "מפחידה", "זומבי", "זומבים", "רוחות", "שדים", "horror", "scary", "creepy")) detectedGenres.add("horror")
+        if (hasAnyWord("פשע", "מאפיה", "שוד", "crime")) detectedGenres.add("crime")
+        if (hasAnyWord("אנימציה", "אנימה", "מצויר", "מצוירים", "animation", "anime")) detectedGenres.add("animation")
+        if (hasAnyWord("משפחה", "ילדים", "family")) detectedGenres.add("family")
+        if (hasAnyWord("דרמה", "דרמות", "מרגש", "עמוק", "drama")) detectedGenres.add("drama")
+
         val activePreset = inferred ?: OmniBeatSeriesMoods.first()
+        if (detectedGenres.isEmpty()) {
+            detectedGenres.addAll(activePreset.genreKeys)
+        }
+
         val picks = mutableListOf<RawPick>()
 
-        val meaningfulTokens = userMessage
+        // Extract ONLY specific non-genre content tokens — NEVER match genre words like "אימה" against show titles!
+        val stopWords = setOf(
+            "בא", "לי", "סדרה", "סדרות", "משהו", "רוצה", "תמליץ", "תביא", "הצעות", "לפי", "מצב", "רוח",
+            "עם", "על", "של", "או", "גם", "בלי", "מאוד", "הכי", "טוב", "טובה", "טובות", "לערב", "עכשיו", "כמו", "בסגנון",
+            "want", "series", "show", "shows", "watch", "something", "good", "like", "with", "for", "me", "recommend"
+        )
+        val specificTopicTokens = userMessage
             .replace(Regex("""[^\p{L}\p{N}\s'-]"""), " ")
             .split(Regex("\\s+"))
             .filter { it.length >= 2 }
-            .filterNot { it.lowercase() in setOf("בא", "לי", "סדרה", "סדרות", "משהו", "רוצה", "תמליץ", "עם", "של", "want", "series", "show", "watch") }
+            .filterNot { tok ->
+                val l = tok.lowercase()
+                l in stopWords || l in DooPlayGenreResolver.GENRE_AND_MOOD_WORDS
+            }
 
         val scored = catalogSeries
             .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
             .map { m ->
                 var score = 0
-                val hay = "${m.title} ${m.originalTitle} ${m.synopsis} ${m.genres.joinToString(" ")}".lowercase()
-                meaningfulTokens.forEach { tok -> if (hay.contains(tok.lowercase())) score += 25 }
-                activePreset.seedKeywords.forEach { kw -> if (hay.contains(kw.lowercase())) score += 8 }
-                score += ((m.rating.toDoubleOrNull() ?: 0.0) * 2.0).toInt()
-                m to score
+                var hasGenuineMatch = false
+                // Match detected genres ONLY against verified m.genres metadata (NEVER against title!)
+                if (detectedGenres.any { gk -> DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
+                    score += 32
+                    hasGenuineMatch = true
+                }
+                // Match specific user topic tokens via whole-word matching
+                specificTopicTokens.forEach { tok ->
+                    if (DooPlayGenreResolver.containsWholeWord(m.title, tok) ||
+                        DooPlayGenreResolver.containsWholeWord(m.originalTitle, tok) ||
+                        DooPlayGenreResolver.containsWholeWord(m.synopsis, tok)
+                    ) {
+                        score += 28
+                        hasGenuineMatch = true
+                    }
+                }
+                if (hasGenuineMatch) {
+                    score += ((m.rating.toDoubleOrNull() ?: 0.0) * 2.0).toInt()
+                }
+                m to (if (hasGenuineMatch) score else 0)
             }
+            .filter { it.second >= 28 }
             .sortedByDescending { it.second }
 
-        scored.filter { it.second >= 22 }.take(2).forEach { (m, _) ->
+        scored.take(2).forEach { (m, _) ->
             picks.add(
                 RawPick(
                     title = m.title,
@@ -1696,7 +1800,7 @@ object OmniBeatAiSeriesEngine {
             )
         }
 
-        activePreset.curatedTitles.shuffled().take(4).forEach { (he, en) ->
+        activePreset.curatedTitles.shuffled().take(5).forEach { (he, en) ->
             if (picks.none { it.title.equals(he, true) || it.altSearchQuery.equals(en, true) }) {
                 picks.add(
                     RawPick(
@@ -1721,7 +1825,7 @@ object OmniBeatAiSeriesEngine {
 
         return Plan(
             reply = reply,
-            genreKeys = activePreset.genreKeys.take(2),
+            genreKeys = detectedGenres.distinct().take(2),
             picks = picks.take(5),
             usedCloudAi = false
         )
@@ -1748,13 +1852,12 @@ object OmniBeatAiSeriesEngine {
                         movie = localMatch
                     )
                 }
+                // STRICT title verification only — NEVER blindly grab s1.firstOrNull()!
                 val s1 = if (raw.searchQuery.isNotBlank()) OmniBeatSeriesRepository.searchSeries(source, raw.searchQuery) else emptyList()
                 val m1 = matchSeries(s1, raw.searchQuery, raw.altSearchQuery, usedUrls)
-                    ?: s1.firstOrNull { it.pageUrl.trimEnd('/').lowercase() !in usedUrls }
                 val finalSeries = m1 ?: if (raw.altSearchQuery.isNotBlank() && !raw.altSearchQuery.equals(raw.searchQuery, true)) {
                     val s2 = OmniBeatSeriesRepository.searchSeries(source, raw.altSearchQuery)
                     matchSeries(s2, raw.altSearchQuery, raw.searchQuery, usedUrls)
-                        ?: s2.firstOrNull { it.pageUrl.trimEnd('/').lowercase() !in usedUrls }
                 } else null
 
                 AiMoviePick(
@@ -1807,17 +1910,22 @@ object OmniBeatAiSeriesEngine {
     }
 
     private fun matchSeries(list: List<MovieItem>, q1: String, q2: String, excluded: Set<String>): MovieItem? {
+        val eligible = list.filter { it.pageUrl.trimEnd('/').lowercase() !in excluded }
+        if (eligible.isEmpty()) return null
         val k1 = normKey(q1)
         val k2 = normKey(q2)
         if (k1.isBlank() && k2.isBlank()) return null
-        val eligible = list.filter { it.pageUrl.trimEnd('/').lowercase() !in excluded }
+
+        // 1. Exact normalized match
         eligible.firstOrNull { m ->
             val mt = normKey(m.title); val mo = normKey(m.originalTitle)
             (k1.isNotBlank() && (mt == k1 || mo == k1)) || (k2.isNotBlank() && (mt == k2 || mo == k2))
         }?.let { return it }
+
+        // 2. Strict whole-word / token-overlap match (NEVER loose substring match!)
         return eligible.firstOrNull { m ->
-            val mt = normKey(m.title); val mo = normKey(m.originalTitle)
-            (k1.length >= 3 && (mt.contains(k1) || mo.contains(k1))) || (k2.length >= 3 && (mt.contains(k2) || mo.contains(k2)))
+            (q1.isNotBlank() && DooPlayGenreResolver.isStrictTitleMatch(m.title, m.originalTitle, q1)) ||
+                (q2.isNotBlank() && DooPlayGenreResolver.isStrictTitleMatch(m.title, m.originalTitle, q2))
         }
     }
 
