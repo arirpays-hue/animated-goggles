@@ -72,6 +72,8 @@
             android:name=".MainActivity"
             android:label="OmniBeat"
             android:exported="true"
+            android:taskAffinity="com.sonify.app.main"
+            android:excludeFromRecents="false"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
@@ -139,6 +141,7 @@
         <activity
             android:name=".OmniBeatLauncherEntryActivity"
             android:exported="true"
+            android:taskAffinity="com.sonify.app.launcher_trampoline"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/Theme.Sonify" />
