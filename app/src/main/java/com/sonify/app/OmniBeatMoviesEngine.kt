@@ -1435,6 +1435,10 @@ object OmniBeatMovieDownloadManager {
 
     private val dlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeTokens = ConcurrentHashMap<String, Long>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
+    private val tempPartFiles = ConcurrentHashMap<String, File>()
+    private val tokenGen = AtomicLong(1L)
 
     private val _activeDownloads = MutableStateFlow<Map<String, MovieDownloadProgress>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, MovieDownloadProgress>> = _activeDownloads.asStateFlow()
@@ -1487,11 +1491,40 @@ object OmniBeatMovieDownloadManager {
         val knownSize: Long = -1L
     )
 
+    private fun isCancelled(movieId: String, token: Long): Boolean {
+        return cancelledIds.contains(movieId) || activeTokens[movieId] != token
+    }
+
+    private fun cancelOkHttpCallsFor(movieId: String) {
+        runCatching {
+            dlHttp.dispatcher.queuedCalls().forEach { call ->
+                if (call.request().tag() == movieId) call.cancel()
+            }
+            dlHttp.dispatcher.runningCalls().forEach { call ->
+                if (call.request().tag() == movieId) call.cancel()
+            }
+        }
+        runCatching {
+            probeHttp.dispatcher.queuedCalls().forEach { call ->
+                if (call.request().tag() == movieId) call.cancel()
+            }
+            probeHttp.dispatcher.runningCalls().forEach { call ->
+                if (call.request().tag() == movieId) call.cancel()
+            }
+        }
+    }
+
     fun isDownloading(movieId: String): Boolean = _activeDownloads.value.containsKey(movieId)
 
     fun cancelDownload(movieId: String) {
+        cancelledIds.add(movieId)
+        activeTokens.remove(movieId)
         activeJobs.remove(movieId)?.cancel()
         _activeDownloads.update { it - movieId }
+        cancelOkHttpCallsFor(movieId)
+        tempPartFiles.remove(movieId)?.let { partFile ->
+            dlScope.launch { runCatching { if (partFile.exists()) partFile.delete() } }
+        }
     }
 
     /**
@@ -1542,12 +1575,17 @@ object OmniBeatMovieDownloadManager {
     ) {
         val appCtx = context.applicationContext
         val movie = detail.movie
-        if (activeJobs.containsKey(movie.id)) {
+        if (activeJobs.containsKey(movie.id) && !cancelledIds.contains(movie.id)) {
             _lastNotice.value = if (isEn) "Download already in progress..." else "ההורדה כבר פעילה ברקע..."
             return
         }
 
+        val dlToken = tokenGen.incrementAndGet()
+        cancelledIds.remove(movie.id)
+        activeTokens[movie.id] = dlToken
+
         val job = dlScope.launch {
+            var tempVideoRef: File? = null
             try {
                 updateProgress(
                     MovieDownloadProgress(
@@ -1556,7 +1594,8 @@ object OmniBeatMovieDownloadManager {
                         progressPct = -1,
                         statusLabel = if (isEn) "Starting download..." else "מתחיל הורדה...",
                         includesSubtitles = includeSubtitles
-                    )
+                    ),
+                    dlToken
                 )
 
                 val cached = OmniBeatDetectedStreamCache.get(movie.pageUrl)
@@ -1596,11 +1635,10 @@ object OmniBeatMovieDownloadManager {
                     .filter { obs -> candidates.none { it.url.equals(obs.url, true) } }
                 val hadObservedTraffic = playerAlreadyActive || candidates.isNotEmpty() || observed.isNotEmpty()
 
-                // Probe high-confidence candidates first (also check cached verified #EXTM3U manifest!)
                 var verified: ProbedStream? = null
                 for (cand in candidates.take(12)) {
-                    if (!isActive) throw CancellationException()
-                    verified = probeStreamCandidate(cand.url, cand.referer, cand.headers, allowJsonUnwrap = true, quickProbe = false)
+                    if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
+                    verified = probeStreamCandidate(cand.url, cand.referer, cand.headers, allowJsonUnwrap = true, quickProbe = false, callTag = movie.id)
                     if (verified != null) break
                     val cachedMan = OmniBeatDetectedStreamCache.getCachedManifest(cand.url)
                     if (cachedMan.contains("#EXTM3U", ignoreCase = true)) {
@@ -1615,15 +1653,16 @@ object OmniBeatMovieDownloadManager {
                     }
                 }
 
-                // 2. Parallel batch probe of ALL observed WebView XHR/CORS URLs (catches obfuscated extensionless HLS/proxy URLs!)
+                // 2. Parallel batch probe of ALL observed WebView XHR/CORS URLs
                 if (verified == null && observed.isNotEmpty()) {
                     val batches = observed.take(24).chunked(6)
                     for (batch in batches) {
-                        if (!isActive) throw CancellationException()
+                        if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
                         val probedList = coroutineScope {
                             batch.map { cand ->
                                 async(Dispatchers.IO) {
-                                    probeStreamCandidate(cand.url, cand.referer, cand.headers, allowJsonUnwrap = true, quickProbe = true)
+                                    if (!isActive || isCancelled(movie.id, dlToken)) return@async null
+                                    probeStreamCandidate(cand.url, cand.referer, cand.headers, allowJsonUnwrap = true, quickProbe = true, callTag = movie.id)
                                 }
                             }.awaitAll().filterNotNull()
                         }
@@ -1634,14 +1673,14 @@ object OmniBeatMovieDownloadManager {
                     }
                 }
 
-                // 3. Server list fallback (Google Drive, Telegram, Direct MP4/HLS, Embeds)
+                // 3. Server list fallback
                 if (verified == null) {
                     val orderedServers = buildList {
                         detail.servers.getOrNull(serverIndex)?.let { add(it) }
                         detail.servers.forEachIndexed { i, s -> if (i != serverIndex) add(s) }
                     }
                     for (srv in orderedServers.take(5)) {
-                        if (!isActive) throw CancellationException()
+                        if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
                         val rawUrl = DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, movie.pageUrl)
                         if (rawUrl.isBlank()) continue
 
@@ -1663,7 +1702,7 @@ object OmniBeatMovieDownloadManager {
                             }
                             if (realUpstream.startsWith("http", true)) {
                                 val probeHdrs = plan.headers.ifEmpty { buildDownloadHeaders(plan.referer.ifBlank { movie.pageUrl }, realUpstream) }
-                                verified = probeStreamCandidate(realUpstream, plan.referer.ifBlank { movie.pageUrl }, probeHdrs, allowJsonUnwrap = true, quickProbe = false)
+                                verified = probeStreamCandidate(realUpstream, plan.referer.ifBlank { movie.pageUrl }, probeHdrs, allowJsonUnwrap = true, quickProbe = false, callTag = movie.id)
                                 if (verified != null) break
                             }
                         }
@@ -1673,12 +1712,14 @@ object OmniBeatMovieDownloadManager {
                             extracted.subtitleUrls.forEach { if (it !in candidateSubUrls) candidateSubUrls.add(it) }
                             if (extracted.streamUrl.isNotBlank()) {
                                 val ref = extracted.referer.ifBlank { rawUrl }
-                                verified = probeStreamCandidate(extracted.streamUrl, ref, buildDownloadHeaders(ref, extracted.streamUrl), allowJsonUnwrap = true, quickProbe = false)
+                                verified = probeStreamCandidate(extracted.streamUrl, ref, buildDownloadHeaders(ref, extracted.streamUrl), allowJsonUnwrap = true, quickProbe = false, callTag = movie.id)
                                 if (verified != null) break
                             }
                         }
                     }
                 }
+
+                if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
 
                 if (verified == null) {
                     _lastNotice.value = if (hadObservedTraffic) {
@@ -1723,6 +1764,8 @@ object OmniBeatMovieDownloadManager {
 
                 val tempVideo = File(moviesDir, "$filePrefix.download.part")
                 if (tempVideo.exists()) tempVideo.delete()
+                tempVideoRef = tempVideo
+                tempPartFiles[movie.id] = tempVideo
 
                 val dlOutcome = if (verified.isHls) {
                     downloadHlsStreamTurbo(
@@ -1731,6 +1774,7 @@ object OmniBeatMovieDownloadManager {
                         headers = workingHeaders,
                         outFile = tempVideo,
                         movieId = movie.id,
+                        token = dlToken,
                         title = movie.title,
                         includeSubtitles = includeSubtitles,
                         isEn = isEn
@@ -1741,12 +1785,15 @@ object OmniBeatMovieDownloadManager {
                         headers = workingHeaders,
                         outFile = tempVideo,
                         movieId = movie.id,
+                        token = dlToken,
                         title = movie.title,
                         includeSubtitles = includeSubtitles,
                         isEn = isEn
                     )
                     bytes to false
                 }
+
+                if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
 
                 val downloadedBytes = dlOutcome.first
                 val resolvedFmp4 = dlOutcome.second
@@ -1763,11 +1810,14 @@ object OmniBeatMovieDownloadManager {
                     tempVideo.copyTo(finalVideo, overwrite = true)
                     tempVideo.delete()
                 }
+                tempPartFiles.remove(movie.id)
+                tempVideoRef = null
 
                 var finalSubPath = ""
                 var finalSubLabel = ""
                 var savedSubCues = false
                 if (includeSubtitles) {
+                    if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
                     updateProgress(
                         MovieDownloadProgress(
                             movieId = movie.id,
@@ -1777,7 +1827,8 @@ object OmniBeatMovieDownloadManager {
                             includesSubtitles = true,
                             downloadedBytes = downloadedBytes,
                             totalBytes = downloadedBytes
-                        )
+                        ),
+                        dlToken
                     )
                     val srtTextAndLabel = resolveSubtitleSrtForDownload(
                         detail = detail,
@@ -1794,6 +1845,8 @@ object OmniBeatMovieDownloadManager {
                     }
                 }
 
+                if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
+
                 updateProgress(
                     MovieDownloadProgress(
                         movieId = movie.id,
@@ -1803,7 +1856,8 @@ object OmniBeatMovieDownloadManager {
                         includesSubtitles = savedSubCues,
                         downloadedBytes = downloadedBytes,
                         totalBytes = downloadedBytes
-                    )
+                    ),
+                    dlToken
                 )
                 val mime = when (ext) {
                     "webm" -> "video/webm"
@@ -1840,12 +1894,22 @@ object OmniBeatMovieDownloadManager {
                     else -> if (isEn) "Downloaded \"${movie.title}\"!" else "\"${movie.title}\" הורד בהצלחה למכשיר!"
                 }
             } catch (_: CancellationException) {
+                runCatching { tempVideoRef?.delete() }
                 _lastNotice.value = if (isEn) "Download cancelled" else "ההורדה בוטלה"
             } catch (_: Throwable) {
-                _lastNotice.value = if (isEn) "Download failed. Try another server." else "שגיאה בהורדה. נסה שרת אחר."
+                runCatching { tempVideoRef?.delete() }
+                if (isCancelled(movie.id, dlToken)) {
+                    _lastNotice.value = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+                } else {
+                    _lastNotice.value = if (isEn) "Download failed. Try another server." else "שגיאה בהורדה. נסה שרת אחר."
+                }
             } finally {
-                activeJobs.remove(movie.id)
-                _activeDownloads.update { it - movie.id }
+                tempPartFiles.remove(movie.id)
+                if (activeTokens[movie.id] == dlToken) {
+                    activeTokens.remove(movie.id)
+                    activeJobs.remove(movie.id)
+                    _activeDownloads.update { it - movie.id }
+                }
             }
         }
         activeJobs[movie.id] = job
@@ -1907,7 +1971,8 @@ object OmniBeatMovieDownloadManager {
         referer: String,
         capturedHeaders: Map<String, String>,
         allowJsonUnwrap: Boolean = true,
-        quickProbe: Boolean = false
+        quickProbe: Boolean = false,
+        callTag: String = ""
     ): ProbedStream? {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
         if (looksLikeSingleSegmentUrl(url)) return null
@@ -1926,10 +1991,13 @@ object OmniBeatMovieDownloadManager {
             pathOnly.endsWith(".mov") || lowUrl.contains("videoplayback") || lowUrl.contains("export=download")
 
         for (hdrs in headerProfiles) {
+            if (callTag.isNotBlank() && cancelledIds.contains(callTag)) return null
             val rangeAttempts = if (preferRange) listOf(true, false) else listOf(false)
             for (useRange in rangeAttempts) {
+                if (callTag.isNotBlank() && cancelledIds.contains(callTag)) return null
                 val res = runCatching {
                     val rb = Request.Builder().url(url)
+                    if (callTag.isNotBlank()) rb.tag(callTag)
                     if (useRange) rb.header("Range", "bytes=0-8191")
                     applyDownloadHeaders(rb, hdrs, url)
                     client.newCall(rb.build()).execute().use { resp ->
@@ -1950,7 +2018,6 @@ object OmniBeatMovieDownloadManager {
                         val peekRaw = if (totalRead > 0) String(peekBuf, 0, totalRead, Charsets.UTF_8) else ""
                         val peekText = peekRaw.replace("\uFEFF", "").trimStart()
 
-                        // 1. HLS Playlist detection (works on .m3u8, .txt, .css, extensionless & proxy URLs!)
                         if (peekText.startsWith("#EXTM3U", ignoreCase = true) ||
                             peekText.contains("#EXT-X-STREAM-INF", ignoreCase = true) ||
                             peekText.contains("#EXTINF:", ignoreCase = true) ||
@@ -1959,7 +2026,7 @@ object OmniBeatMovieDownloadManager {
                             val fullManifest = if (!useRange && totalRead < peekBuf.size && peekText.contains("#EXTM3U", true)) {
                                 peekRaw.replace("\uFEFF", "")
                             } else {
-                                fetchTextWithHeaders(finalUrl, hdrs)?.replace("\uFEFF", "").orEmpty()
+                                fetchTextWithHeaders(finalUrl, hdrs, callTag)?.replace("\uFEFF", "").orEmpty()
                             }
                             if (fullManifest.contains("#EXTM3U", ignoreCase = true) || fullManifest.contains("#EXTINF:", ignoreCase = true)) {
                                 return@use ProbedStream(
@@ -1973,19 +2040,17 @@ object OmniBeatMovieDownloadManager {
                             return@use null
                         }
 
-                        // 2. JSON API response containing embedded .m3u8 / .mp4 stream URL!
                         if (allowJsonUnwrap && (ct.contains("json") || peekText.startsWith("{") || peekText.startsWith("["))) {
                             val normalizedJson = peekRaw.replace("\\/", "/")
                             val embeddedStream = Regex("""https?://[^\s"'<>\\]+(?:\.m3u8|\.mp4|/pl/|m3u8-proxy)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
                                 .find(normalizedJson)?.value
                             if (!embeddedStream.isNullOrBlank() && !embeddedStream.equals(url, true)) {
-                                val unwrapped = probeStreamCandidate(embeddedStream, finalUrl, hdrs, allowJsonUnwrap = false, quickProbe = true)
+                                val unwrapped = probeStreamCandidate(embeddedStream, finalUrl, hdrs, allowJsonUnwrap = false, quickProbe = true, callTag = callTag)
                                 if (unwrapped != null) return@use unwrapped
                             }
                             return@use null
                         }
 
-                        // 3. Reject HTML / JS / CSS / Images / Fonts
                         val lowPeek = peekText.take(400).lowercase()
                         if (ct.contains("text/html") || ct.contains("javascript") || ct.contains("text/css") ||
                             ct.contains("image/") || ct.contains("font/") || ct.contains("text/vtt") ||
@@ -1994,7 +2059,6 @@ object OmniBeatMovieDownloadManager {
                             return@use null
                         }
 
-                        // 4. Full Direct Video Binary detection (reject tiny HLS segments!)
                         val knownSize = maxOf(totalFromCr, cl)
                         val isExplicitFullVideoUrl = pathOnly.endsWith(".mp4") || pathOnly.endsWith(".mkv") ||
                             pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") ||
@@ -2072,17 +2136,19 @@ object OmniBeatMovieDownloadManager {
         headers: Map<String, String>,
         outFile: File,
         movieId: String,
+        token: Long,
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
     ): Long = withContext(Dispatchers.IO) {
-        val probe = probeRangeSupport(url, headers)
+        if (!isActive || isCancelled(movieId, token)) throw CancellationException()
+        val probe = probeRangeSupport(url, headers, movieId)
         val totalLen = probe.first
         val supportsRange = probe.second
 
         if (supportsRange && totalLen >= 4L * 1024L * 1024L) {
             val workerCount = if (totalLen >= 32L * 1024L * 1024L) 8 else 4
-            val ok = runCatching {
+            val ok = try {
                 RandomAccessFile(outFile, "rw").use { it.setLength(totalLen) }
                 val totalCopied = AtomicLong(0L)
                 val startMs = System.currentTimeMillis()
@@ -2106,6 +2172,7 @@ object OmniBeatMovieDownloadManager {
                                 startMs = startMs,
                                 lastUiMs = lastUiMs,
                                 movieId = movieId,
+                                token = token,
                                 title = title,
                                 includeSubtitles = includeSubtitles,
                                 isEn = isEn
@@ -2114,15 +2181,30 @@ object OmniBeatMovieDownloadManager {
                     }.awaitAll()
                 }
                 results.all { it }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                runCatching { outFile.delete() }
+                throw ce
+            } catch (_: Throwable) {
+                if (isCancelled(movieId, token)) {
+                    runCatching { outFile.delete() }
+                    throw CancellationException()
+                }
+                false
+            }
 
+            if (!isActive || isCancelled(movieId, token)) {
+                runCatching { outFile.delete() }
+                throw CancellationException()
+            }
             if (ok && outFile.exists() && outFile.length() == totalLen) {
                 return@withContext totalLen
             }
             outFile.delete()
         }
 
-        val rb = Request.Builder().url(url)
+        if (!isActive || isCancelled(movieId, token)) throw CancellationException()
+
+        val rb = Request.Builder().url(url).tag(movieId)
         applyDownloadHeaders(rb, headers, url)
         dlHttp.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@use 0L
@@ -2134,17 +2216,19 @@ object OmniBeatMovieDownloadManager {
             val buf = ByteArray(128 * 1024)
             body.byteStream().use { input ->
                 BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
-                    while (isActive) {
+                    while (isActive && !isCancelled(movieId, token)) {
                         val read = input.read(buf)
                         if (read == -1) break
+                        if (isCancelled(movieId, token)) throw CancellationException()
                         output.write(buf, 0, read)
                         copied += read
                         val now = System.currentTimeMillis()
                         if (now - lastUiMs >= 300L) {
                             lastUiMs = now
-                            emitDownloadProgress(movieId, title, copied, total, startMs, includeSubtitles, isEn)
+                            emitDownloadProgress(movieId, token, title, copied, total, startMs, includeSubtitles, isEn)
                         }
                     }
+                    if (isCancelled(movieId, token)) throw CancellationException()
                     output.flush()
                 }
             }
@@ -2152,9 +2236,9 @@ object OmniBeatMovieDownloadManager {
         }
     }
 
-    private fun probeRangeSupport(url: String, headers: Map<String, String>): Pair<Long, Boolean> {
+    private fun probeRangeSupport(url: String, headers: Map<String, String>, movieId: String): Pair<Long, Boolean> {
         return runCatching {
-            val rb = Request.Builder().url(url).header("Range", "bytes=0-0")
+            val rb = Request.Builder().url(url).tag(movieId).header("Range", "bytes=0-0")
             applyDownloadHeaders(rb, headers, url)
             dlHttp.newCall(rb.build()).execute().use { resp ->
                 if (resp.code == 206) {
@@ -2180,6 +2264,7 @@ object OmniBeatMovieDownloadManager {
         startMs: Long,
         lastUiMs: AtomicLong,
         movieId: String,
+        token: Long,
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
@@ -2187,10 +2272,10 @@ object OmniBeatMovieDownloadManager {
         var cursor = startByte
         var attempt = 0
         val buf = ByteArray(128 * 1024)
-        while (cursor <= endByte && attempt < 4 && isActive) {
+        while (cursor <= endByte && attempt < 4 && isActive && !isCancelled(movieId, token)) {
             attempt++
-            val success = runCatching {
-                val rb = Request.Builder().url(url).header("Range", "bytes=$cursor-$endByte")
+            val success = try {
+                val rb = Request.Builder().url(url).tag(movieId).header("Range", "bytes=$cursor-$endByte")
                 applyDownloadHeaders(rb, headers, url)
                 dlHttp.newCall(rb.build()).execute().use { resp ->
                     if (resp.code != 206 && !(cursor == 0L && resp.isSuccessful)) return@use false
@@ -2198,9 +2283,10 @@ object OmniBeatMovieDownloadManager {
                     RandomAccessFile(outFile, "rw").use { raf ->
                         raf.seek(cursor)
                         body.byteStream().use { input ->
-                            while (isActive && cursor <= endByte) {
+                            while (isActive && !isCancelled(movieId, token) && cursor <= endByte) {
                                 val r = input.read(buf)
                                 if (r == -1) break
+                                if (isCancelled(movieId, token)) throw CancellationException()
                                 val toWrite = minOf(r.toLong(), endByte - cursor + 1L).toInt()
                                 raf.write(buf, 0, toWrite)
                                 cursor += toWrite
@@ -2208,17 +2294,24 @@ object OmniBeatMovieDownloadManager {
                                 val now = System.currentTimeMillis()
                                 val prev = lastUiMs.get()
                                 if (now - prev >= 280L && lastUiMs.compareAndSet(prev, now)) {
-                                    emitDownloadProgress(movieId, title, agg, totalLen, startMs, includeSubtitles, isEn)
+                                    emitDownloadProgress(movieId, token, title, agg, totalLen, startMs, includeSubtitles, isEn)
                                 }
                             }
                         }
                     }
                     cursor > endByte
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (isCancelled(movieId, token)) throw CancellationException()
+                false
+            }
+            if (isCancelled(movieId, token)) throw CancellationException()
             if (success) return@withContext true
             delay(250L * attempt)
         }
+        if (isCancelled(movieId, token)) throw CancellationException()
         cursor > endByte
     }
 
@@ -2228,18 +2321,21 @@ object OmniBeatMovieDownloadManager {
         headers: Map<String, String>,
         outFile: File,
         movieId: String,
+        token: Long,
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
     ): Pair<Long, Boolean> = withContext(Dispatchers.IO) {
+        if (!isActive || isCancelled(movieId, token)) throw CancellationException()
         var playlistUrl = m3u8Url
-        var manifest = initialManifest.ifBlank { fetchTextWithHeaders(playlistUrl, headers) ?: return@withContext (0L to false) }
+        var manifest = initialManifest.ifBlank { fetchTextWithHeaders(playlistUrl, headers, movieId) ?: return@withContext (0L to false) }
 
         if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
             val bestVariant = pickBestHlsVariant(manifest, playlistUrl)
             if (bestVariant != null) {
+                if (!isActive || isCancelled(movieId, token)) throw CancellationException()
                 playlistUrl = bestVariant
-                manifest = fetchTextWithHeaders(playlistUrl, headers) ?: return@withContext (0L to false)
+                manifest = fetchTextWithHeaders(playlistUrl, headers, movieId) ?: return@withContext (0L to false)
             }
         }
 
@@ -2265,7 +2361,7 @@ object OmniBeatMovieDownloadManager {
                         val uriM = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)
                         if (uriM != null) {
                             val keyUrl = resolveRelativeUrl(uriM.groupValues[1], playlistUrl)
-                            aesKeyBytes = fetchBytesWithRetry(keyUrl, headers, retries = 3)
+                            aesKeyBytes = fetchBytesWithRetry(keyUrl, headers, movieId, token, retries = 3)
                         }
                         val ivM = Regex("""IV=0x([0-9A-Fa-f]{1,32})""").find(ln)
                         if (ivM != null) {
@@ -2297,7 +2393,7 @@ object OmniBeatMovieDownloadManager {
 
         BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
             if (initMapUrl.isNotBlank()) {
-                fetchBytesWithRetry(initMapUrl, headers, retries = 3)?.let { mapBytes ->
+                fetchBytesWithRetry(initMapUrl, headers, movieId, token, retries = 3)?.let { mapBytes ->
                     output.write(mapBytes)
                     totalCopied.addAndGet(mapBytes.size.toLong())
                 }
@@ -2306,16 +2402,18 @@ object OmniBeatMovieDownloadManager {
             coroutineScope {
                 val workers = (0 until workerCount).map {
                     async(Dispatchers.IO) {
-                        while (isActive) {
+                        while (isActive && !isCancelled(movieId, token)) {
                             val idx = nextClaimIdx.getAndIncrement()
                             if (idx >= totalSegs) break
 
-                            while (isActive && idx - nextWriteIdx.get() >= maxWindowAhead) {
+                            while (isActive && !isCancelled(movieId, token) && idx - nextWriteIdx.get() >= maxWindowAhead) {
                                 delay(25L)
                             }
-                            if (!isActive) throw CancellationException()
+                            if (!isActive || isCancelled(movieId, token)) throw CancellationException()
 
-                            var segData = fetchBytesWithRetry(segmentUrls[idx], headers, retries = 3) ?: ByteArray(0)
+                            var segData = fetchBytesWithRetry(segmentUrls[idx], headers, movieId, token, retries = 3) ?: ByteArray(0)
+                            if (!isActive || isCancelled(movieId, token)) throw CancellationException()
+
                             val key = aesKeyBytes
                             if (key != null && key.size == 16 && segData.isNotEmpty()) {
                                 val iv = explicitIv ?: sequenceToIvBytes(mediaSeq + idx.toLong())
@@ -2329,6 +2427,7 @@ object OmniBeatMovieDownloadManager {
                             val bytesSoFar = totalCopied.addAndGet(segData.size.toLong())
 
                             synchronized(writeLock) {
+                                if (isCancelled(movieId, token)) throw CancellationException()
                                 while (true) {
                                     val wIdx = nextWriteIdx.get()
                                     val chunk = readyMap.remove(wIdx) ?: break
@@ -2341,17 +2440,18 @@ object OmniBeatMovieDownloadManager {
                                     val pct = ((doneCount * 96) / totalSegs).coerceIn(1, 96)
                                     val mb = "%.1f MB".format(bytesSoFar / (1024.0 * 1024.0))
                                     val speedStr = formatSpeedMbps(bytesSoFar, startMs)
-                                    val lbl = "$pct% • $mb$speedStr"
+                                    val metricsLtr = "\u200E$pct% • $mb$speedStr\u200E"
                                     updateProgress(
                                         MovieDownloadProgress(
                                             movieId = movieId,
                                             title = title,
                                             progressPct = pct,
-                                            statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
+                                            statusLabel = if (isEn) "Downloading $metricsLtr" else "מוריד $metricsLtr",
                                             includesSubtitles = includeSubtitles,
                                             downloadedBytes = bytesSoFar,
                                             totalBytes = 0L
-                                        )
+                                        ),
+                                        token
                                     )
                                 }
                             }
@@ -2360,6 +2460,8 @@ object OmniBeatMovieDownloadManager {
                 }
                 workers.awaitAll()
             }
+
+            if (isCancelled(movieId, token)) throw CancellationException()
 
             synchronized(writeLock) {
                 while (true) {
@@ -2385,16 +2487,29 @@ object OmniBeatMovieDownloadManager {
         return data
     }
 
-    private suspend fun fetchBytesWithRetry(url: String, headers: Map<String, String>, retries: Int = 3): ByteArray? {
+    private suspend fun fetchBytesWithRetry(
+        url: String,
+        headers: Map<String, String>,
+        movieId: String,
+        token: Long,
+        retries: Int = 3
+    ): ByteArray? {
         for (attempt in 1..retries) {
-            val res = runCatching {
-                val rb = Request.Builder().url(url)
+            if (isCancelled(movieId, token)) throw CancellationException()
+            val res = try {
+                val rb = Request.Builder().url(url).tag(movieId)
                 applyDownloadHeaders(rb, headers, url)
                 dlHttp.newCall(rb.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     resp.body?.bytes()
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (isCancelled(movieId, token)) throw CancellationException()
+                null
+            }
+            if (isCancelled(movieId, token)) throw CancellationException()
             if (res != null && res.isNotEmpty()) return res
             if (attempt < retries) delay(180L * attempt)
         }
@@ -2430,6 +2545,7 @@ object OmniBeatMovieDownloadManager {
 
     private fun emitDownloadProgress(
         movieId: String,
+        token: Long,
         title: String,
         copied: Long,
         total: Long,
@@ -2437,20 +2553,22 @@ object OmniBeatMovieDownloadManager {
         includeSubtitles: Boolean,
         isEn: Boolean
     ) {
+        if (isCancelled(movieId, token)) return
         val pct = if (total > 0L) ((copied * 96L) / total).toInt().coerceIn(1, 96) else -1
         val mb = "%.1f MB".format(copied / (1024.0 * 1024.0))
         val speedStr = formatSpeedMbps(copied, startMs)
-        val lbl = if (total > 0L) "$pct% • $mb$speedStr" else "$mb$speedStr"
+        val metricsLtr = if (total > 0L) "\u200E$pct% • $mb$speedStr\u200E" else "\u200E$mb$speedStr\u200E"
         updateProgress(
             MovieDownloadProgress(
                 movieId = movieId,
                 title = title,
                 progressPct = pct,
-                statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
+                statusLabel = if (isEn) "Downloading $metricsLtr" else "מוריד $metricsLtr",
                 includesSubtitles = includeSubtitles,
                 downloadedBytes = copied,
                 totalBytes = total.coerceAtLeast(0L)
-            )
+            ),
+            token
         )
     }
 
@@ -2478,9 +2596,10 @@ object OmniBeatMovieDownloadManager {
         return bestUrl
     }
 
-    private fun fetchTextWithHeaders(url: String, headers: Map<String, String>): String? {
+    private fun fetchTextWithHeaders(url: String, headers: Map<String, String>, callTag: String = ""): String? {
         return runCatching {
             val rb = Request.Builder().url(url)
+            if (callTag.isNotBlank()) rb.tag(callTag)
             applyDownloadHeaders(rb, headers, url)
             dlHttp.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -2549,7 +2668,8 @@ object OmniBeatMovieDownloadManager {
         return low.contains(".mp4") || low.contains(".m3u8") || low.contains(".webm") || low.contains(".mkv")
     }
 
-    private fun updateProgress(p: MovieDownloadProgress) {
+    private fun updateProgress(p: MovieDownloadProgress, token: Long) {
+        if (isCancelled(p.movieId, token)) return
         _activeDownloads.update { it + (p.movieId to p) }
     }
 }
