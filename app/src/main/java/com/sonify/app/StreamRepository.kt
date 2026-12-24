@@ -136,6 +136,7 @@ class StreamRepository(private val context: Context) {
         }
     }
     private val artistInfoCache = ConcurrentHashMap<String, SimilarArtist>()
+    private val artistProfileCache = ConcurrentHashMap<String, Pair<ArtistProfileDetails, Long>>()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -630,9 +631,19 @@ class StreamRepository(private val context: Context) {
     }
 
     suspend fun searchArtistTracks(artistName: String, settings: AppSettings): List<Track> = withContext(Dispatchers.IO) {
-        val s1 = searchTracks(artistName, settings, maxResults = 25)
-        val s2 = searchTracks("$artistName top hits", settings, maxResults = 20)
-        (s1 + s2).distinctBy { it.id }.take(35)
+        coroutineScope {
+            val j1 = async {
+                withTimeoutOrNull(6_000L) {
+                    runCatching { searchTracks(artistName, settings, maxResults = 25) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val j2 = async {
+                withTimeoutOrNull(6_000L) {
+                    runCatching { searchTracks("$artistName top hits", settings, maxResults = 20) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            (j1.await() + j2.await()).distinctBy { it.id }.take(35)
+        }
     }
 
     // ---------- 1A. Vertical Song Samples Feed ("דומה ל..." / "שירים של..." / "#תגיות") ----------
@@ -1952,10 +1963,32 @@ class StreamRepository(private val context: Context) {
             )
         }
 
-        val foundArtist = if (knownBrowseId.startsWith("UC")) {
-            SimilarArtist(cleanName, knownBrowseId, "", "")
-        } else {
-            findYtMusicArtistChannel(cleanName)
+        val cacheKey = "${cleanName.lowercase()}|${knownBrowseId.trim()}"
+        val nowMs = System.currentTimeMillis()
+        artistProfileCache[cacheKey]?.let { (cached, ts) ->
+            if (cached.topTracks.isNotEmpty() && (nowMs - ts) < 20L * 60_000L) {
+                return@withContext cached
+            }
+        }
+
+        // Launch channel resolution + immediate song search in parallel with hard timeouts so artist pages never hang
+        val (foundArtist, parallelFallbackSongs) = coroutineScope {
+            val chJob = async {
+                if (knownBrowseId.startsWith("UC")) {
+                    SimilarArtist(cleanName, knownBrowseId, "", "")
+                } else {
+                    withTimeoutOrNull(4_500L) {
+                        runCatching { findYtMusicArtistChannel(cleanName) }.getOrNull()
+                    }
+                }
+            }
+            val songsJob = async {
+                withTimeoutOrNull(5_500L) {
+                    runCatching { searchYouTubeMusicSongs(cleanName, 25) }.getOrDefault(emptyList())
+                        .ifEmpty { runCatching { searchYouTubeWeb("$cleanName songs", false, false, 20) }.getOrDefault(emptyList()) }
+                }.orEmpty()
+            }
+            chJob.await() to songsJob.await()
         }
 
         var headerBannerCandidate = ""
@@ -1970,7 +2003,9 @@ class StreamRepository(private val context: Context) {
         val similarArtists = mutableListOf<SimilarArtist>()
 
         if (foundArtist != null && foundArtist.browseId.startsWith("UC")) {
-            val root = runCatching { fetchYtMusicBrowseJson(foundArtist.browseId) }.getOrNull()
+            val root = withTimeoutOrNull(5_500L) {
+                runCatching { fetchYtMusicBrowseJson(foundArtist.browseId) }.getOrNull()
+            }
             if (root != null) {
                 val header = root.optJSONObject("header")
                 val visual = header?.optJSONObject("musicVisualHeaderRenderer")
@@ -2052,10 +2087,27 @@ class StreamRepository(private val context: Context) {
             }
         }
 
+        // Merge songs already found in parallel before deciding if extra network queries are needed
+        parallelFallbackSongs.forEach { t ->
+            if (topTracks.none { it.id == t.id }) topTracks.add(t)
+        }
+
         coroutineScope {
-            val extraTracksJob = if (topTracks.size < 12) async { searchArtistTracks(cleanName, settings) } else null
-            val extraAlbumsJob = if (albums.isEmpty() && singles.isEmpty()) async { searchYtMusicAlbums(cleanName) } else null
-            val extraPlaylistsJob = if (featuredPlaylists.isEmpty()) async { searchPlaylists(cleanName).take(8) } else null
+            val extraTracksJob = if (topTracks.size < 10) {
+                async {
+                    withTimeoutOrNull(4_500L) { searchArtistTracks(cleanName, settings) }.orEmpty()
+                }
+            } else null
+            val extraAlbumsJob = if (albums.isEmpty() && singles.isEmpty()) {
+                async {
+                    withTimeoutOrNull(4_000L) { searchYtMusicAlbums(cleanName) }.orEmpty()
+                }
+            } else null
+            val extraPlaylistsJob = if (featuredPlaylists.isEmpty()) {
+                async {
+                    withTimeoutOrNull(4_000L) { searchPlaylists(cleanName).take(8) }.orEmpty()
+                }
+            } else null
 
             extraTracksJob?.await()?.forEach { t -> if (topTracks.none { it.id == t.id }) topTracks.add(t) }
             extraAlbumsJob?.await()?.forEach { rel ->
@@ -2076,19 +2128,27 @@ class StreamRepository(private val context: Context) {
             albums.forEach { if (it.artworkUrl.isNotBlank()) add(it.artworkUrl) }
             topTracks.take(10).forEach { if (it.artworkUrl.isNotBlank()) add(it.artworkUrl) }
         }
-        val cleanPortrait = resolveCleanArtistPortrait(
-            artistName = foundArtist?.name?.takeIf { it.isNotBlank() } ?: cleanName,
-            channelId = foundArtist?.browseId.orEmpty(),
-            ytmForegroundAvatar = headerFgAvatar,
-            ytmSearchAvatar = avatarUrl,
-            ytmHeaderBanner = headerBannerCandidate,
-            forbiddenCoverUrls = releaseCovers
-        )
+        val cachedPhoto = getCachedArtistPhotoUrl(cleanName)
+        val cleanPortrait = if (cachedPhoto.isNotBlank() && !isLikelyVideoOrSongCoverUrl(cachedPhoto, releaseCovers)) {
+            cachedPhoto
+        } else {
+            withTimeoutOrNull(3_000L) {
+                resolveCleanArtistPortrait(
+                    artistName = foundArtist?.name?.takeIf { it.isNotBlank() } ?: cleanName,
+                    channelId = foundArtist?.browseId.orEmpty(),
+                    ytmForegroundAvatar = headerFgAvatar,
+                    ytmSearchAvatar = avatarUrl,
+                    ytmHeaderBanner = headerBannerCandidate,
+                    forbiddenCoverUrls = releaseCovers
+                )
+            }.orEmpty()
+        }
         val finalPortrait = cleanPortrait.ifBlank { avatarUrl.takeIf { !isLikelyVideoOrSongCoverUrl(it, releaseCovers) }.orEmpty() }
             .ifBlank { headerBannerCandidate }
+            .ifBlank { topTracks.firstOrNull()?.artworkUrl.orEmpty() }
         if (finalPortrait.isNotBlank()) rememberArtistPhoto(cleanName, finalPortrait)
 
-        ArtistProfileDetails(
+        val result = ArtistProfileDetails(
             artistName = foundArtist?.name?.takeIf { it.isNotBlank() } ?: cleanName,
             browseId = foundArtist?.browseId.orEmpty(),
             bannerUrl = finalPortrait,
@@ -2102,6 +2162,10 @@ class StreamRepository(private val context: Context) {
             featuredPlaylists = featuredPlaylists.take(10),
             similarArtists = similarArtists.take(12)
         )
+        if (result.topTracks.isNotEmpty()) {
+            artistProfileCache[cacheKey] = result to System.currentTimeMillis()
+        }
+        result
     }
 
     private fun upgradeWideBannerUrl(url: String): String {
@@ -2135,7 +2199,7 @@ class StreamRepository(private val context: Context) {
                     .header("Origin", "https://music.youtube.com")
                     .header("Referer", "https://music.youtube.com/")
                     .build()
-                client.newCall(req).execute().use { resp ->
+                fastProxyClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val out = mutableListOf<SimilarArtist>()
                     extractYtMusicArtists(JSONObject(resp.body?.string() ?: return@use null), out)
