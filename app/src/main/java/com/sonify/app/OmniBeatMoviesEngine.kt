@@ -4,6 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -48,6 +52,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -1795,20 +1800,62 @@ object OmniBeatMovieDownloadManager {
 
                 if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
 
-                val downloadedBytes = dlOutcome.first
+                var downloadedBytes = dlOutcome.first
                 val resolvedFmp4 = dlOutcome.second
                 if (verified.isHls && resolvedFmp4) ext = "mp4"
 
-                val finalVideo = File(moviesDir, "$filePrefix.$ext")
                 if (downloadedBytes <= 8_192L || !tempVideo.exists()) {
                     tempVideo.delete()
                     _lastNotice.value = if (isEn) "Download failed on this server. Try switching server." else "ההורדה נכשלה בשרת זה. נסה להחליף שרת."
                     return@launch
                 }
+
+                // Remux raw HLS (.ts / fragmented .mp4) into a standard seekable MP4 with a full moov/stss keyframe index
+                // so seeking to any timestamp works instantaneously without resetting to 00:00!
+                var sourceReadyFile = tempVideo
+                if (verified.isHls || ext.equals("ts", ignoreCase = true) || needsSeekIndexRepair(tempVideo)) {
+                    if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
+                    updateProgress(
+                        MovieDownloadProgress(
+                            movieId = movie.id,
+                            title = movie.title,
+                            progressPct = 96,
+                            statusLabel = if (isEn) "Building seekable MP4..." else "מכין קובץ MP4 לדילוג מהיר...",
+                            includesSubtitles = includeSubtitles,
+                            downloadedBytes = downloadedBytes,
+                            totalBytes = downloadedBytes
+                        ),
+                        dlToken
+                    )
+                    val remuxedFile = File(moviesDir, "$filePrefix.remux.mp4")
+                    if (remuxedFile.exists()) remuxedFile.delete()
+                    val remuxOk = remuxToSeekableMp4(
+                        inputFile = tempVideo,
+                        outputFile = remuxedFile,
+                        movieId = movie.id,
+                        token = dlToken
+                    )
+                    if (!isActive || isCancelled(movie.id, dlToken)) {
+                        runCatching { remuxedFile.delete() }
+                        throw CancellationException()
+                    }
+                    if (remuxOk && remuxedFile.exists() && remuxedFile.length() > 8_192L) {
+                        runCatching { tempVideo.delete() }
+                        sourceReadyFile = remuxedFile
+                        tempVideoRef = remuxedFile
+                        tempPartFiles[movie.id] = remuxedFile
+                        downloadedBytes = remuxedFile.length()
+                        ext = "mp4"
+                    } else {
+                        runCatching { remuxedFile.delete() }
+                    }
+                }
+
+                val finalVideo = File(moviesDir, "$filePrefix.$ext")
                 if (finalVideo.exists()) finalVideo.delete()
-                if (!tempVideo.renameTo(finalVideo)) {
-                    tempVideo.copyTo(finalVideo, overwrite = true)
-                    tempVideo.delete()
+                if (!sourceReadyFile.renameTo(finalVideo)) {
+                    sourceReadyFile.copyTo(finalVideo, overwrite = true)
+                    sourceReadyFile.delete()
                 }
                 tempPartFiles.remove(movie.id)
                 tempVideoRef = null
@@ -2666,6 +2713,288 @@ object OmniBeatMovieDownloadManager {
     private fun looksLikeDirectVideoUrl(url: String): Boolean {
         val low = url.lowercase()
         return low.contains(".mp4") || low.contains(".m3u8") || low.contains(".webm") || low.contains(".mkv")
+    }
+
+    /**
+     * Fast (~5ms) check that detects raw .ts files OR fragmented/unindexed .mp4 files
+     * whose seek table snaps back to 00:00 when skipping ahead.
+     */
+    fun needsSeekIndexRepair(file: File): Boolean {
+        if (!file.exists() || file.length() < 32_768L) return false
+        if (file.name.endsWith(".ts", ignoreCase = true)) return true
+        if (!file.name.endsWith(".mp4", ignoreCase = true) && !file.name.endsWith(".part", ignoreCase = true)) return false
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            var videoTrack = -1
+            var durationUs = 0L
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrack = i
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        durationUs = fmt.getLong(MediaFormat.KEY_DURATION)
+                    }
+                    break
+                }
+            }
+            if (videoTrack < 0 || durationUs <= 20_000_000L) return false
+            extractor.selectTrack(videoTrack)
+            val probeTargetUs = minOf(durationUs / 3L, 45_000_000L).coerceAtLeast(15_000_000L)
+            extractor.seekTo(probeTargetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val landedUs = extractor.sampleTime
+            // If seeking to 15-45s lands back near 00:00, the container lacks a usable seek index!
+            landedUs < 2_000_000L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * Automatically upgrades an already-downloaded unseekable .ts or fragmented .mp4 record
+     * into a properly indexed standard .mp4 (one-time lossless remux, zero quality loss).
+     */
+    suspend fun ensureSeekableOfflineRecord(
+        context: Context,
+        record: DownloadedMovieRecord,
+        onProgressPct: (Int) -> Unit = {}
+    ): DownloadedMovieRecord = withContext(Dispatchers.IO) {
+        val srcFile = File(record.videoFilePath)
+        if (!srcFile.exists() || !needsSeekIndexRepair(srcFile)) return@withContext record
+
+        val parentDir = srcFile.parentFile ?: return@withContext record
+        val baseNameNoExt = srcFile.nameWithoutExtension
+        val tempRemux = File(parentDir, "${baseNameNoExt}_seekfix.mp4")
+        if (tempRemux.exists()) tempRemux.delete()
+
+        val ok = remuxToSeekableMp4(
+            inputFile = srcFile,
+            outputFile = tempRemux,
+            onProgressPct = onProgressPct
+        )
+        if (!ok || !tempRemux.exists() || tempRemux.length() <= 16_384L) {
+            runCatching { tempRemux.delete() }
+            return@withContext record
+        }
+
+        val targetMp4 = File(parentDir, "$baseNameNoExt.mp4")
+        if (srcFile.absolutePath.equals(targetMp4.absolutePath, ignoreCase = true)) {
+            runCatching { srcFile.delete() }
+        } else {
+            runCatching { if (targetMp4.exists()) targetMp4.delete() }
+        }
+        if (!tempRemux.renameTo(targetMp4)) {
+            runCatching { tempRemux.copyTo(targetMp4, overwrite = true) }
+            runCatching { tempRemux.delete() }
+        }
+        if (!srcFile.absolutePath.equals(targetMp4.absolutePath, ignoreCase = true)) {
+            runCatching { srcFile.delete() }
+        }
+
+        // Replace broken public Downloads copy with the clean seekable MP4
+        val appCtx = context.applicationContext
+        runCatching {
+            if (record.publicVideoUri.isNotBlank()) {
+                appCtx.contentResolver.delete(Uri.parse(record.publicVideoUri), null, null)
+            }
+        }
+        val safeBaseName = sanitizeFileName(record.movie.title.ifBlank { "OmniBeat_Movie" })
+        val newPublicUri = exportFileToDeviceDownloads(appCtx, targetMp4, "$safeBaseName.mp4", "video/mp4")
+
+        val updated = record.copy(
+            videoFilePath = targetMp4.absolutePath,
+            publicVideoUri = newPublicUri.ifBlank { record.publicVideoUri },
+            sizeBytes = targetMp4.length()
+        )
+        OmniBeatMoviesStore.saveDownloadedMovie(appCtx, updated)
+        updated
+    }
+
+    /**
+     * Lossless bitstream remuxer (MediaExtractor -> MediaMuxer):
+     * Converts raw MPEG-TS (.ts) or fragmented fMP4 into a standard flat MP4 container
+     * with a complete moov/stss keyframe seek table and normalized monotonic timestamps.
+     */
+    private fun remuxToSeekableMp4(
+        inputFile: File,
+        outputFile: File,
+        movieId: String = "",
+        token: Long = -1L,
+        onProgressPct: ((Int) -> Unit)? = null
+    ): Boolean {
+        if (!inputFile.exists() || inputFile.length() < 8_192L) return false
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        return try {
+            extractor.setDataSource(inputFile.absolutePath)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) return false
+
+            val mx = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = mx
+
+            val srcToMuxTrack = HashMap<Int, Int>()
+            val isVideoTrack = HashMap<Int, Boolean>()
+            var videoTracksAdded = 0
+            var maxDurationUs = 0L
+            var maxInputBufSize = 2 * 1024 * 1024
+
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                val isVid = mime == "video/avc" || mime == "video/hevc" || mime == "video/mp4v-es" ||
+                    mime == "video/av01" || mime == "video/3gpp"
+                val isAud = mime.startsWith("audio/mp4a") || mime == "audio/mpeg" ||
+                    mime == "audio/ac3" || mime == "audio/eac3"
+                if (!isVid && !isAud) continue
+
+                val muxIdx = runCatching { mx.addTrack(format) }.getOrNull() ?: continue
+                extractor.selectTrack(i)
+                srcToMuxTrack[i] = muxIdx
+                isVideoTrack[i] = isVid
+                if (isVid) videoTracksAdded++
+
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    val d = runCatching { format.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+                    if (d > maxDurationUs) maxDurationUs = d
+                }
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    val sz = runCatching { format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
+                    if (sz > maxInputBufSize) maxInputBufSize = sz
+                }
+            }
+
+            if (videoTracksAdded == 0 || srcToMuxTrack.isEmpty()) return false
+
+            mx.start()
+            muxerStarted = true
+
+            val bufferCapacity = maxInputBufSize.coerceIn(2 * 1024 * 1024, 6 * 1024 * 1024)
+            val byteBuf = ByteBuffer.allocateDirect(bufferCapacity)
+            val bufferInfo = MediaCodec.BufferInfo()
+
+            var globalBasePtsUs = -1L
+            val maxRawPtsByTrack = HashMap<Int, Long>()
+            val shiftByTrack = HashMap<Int, Long>()
+            val maxWrittenByTrack = HashMap<Int, Long>()
+            val lastWrittenByTrack = HashMap<Int, Long>()
+
+            var sampleCounter = 0L
+            var lastReportedPct = -1
+
+            while (true) {
+                if ((sampleCounter and 255L) == 0L && movieId.isNotBlank() && token > 0L && isCancelled(movieId, token)) {
+                    return false
+                }
+                val srcTrack = extractor.sampleTrackIndex
+                if (srcTrack < 0) break
+                val muxTrack = srcToMuxTrack[srcTrack]
+                if (muxTrack == null) {
+                    extractor.advance()
+                    continue
+                }
+
+                byteBuf.clear()
+                val sampleSize = extractor.readSampleData(byteBuf, 0)
+                if (sampleSize < 0) break
+                val rawPts = extractor.sampleTime
+                if (sampleSize == 0 || rawPts < 0L) {
+                    extractor.advance()
+                    continue
+                }
+
+                if (globalBasePtsUs < 0L) globalBasePtsUs = rawPts
+
+                val isVid = isVideoTrack[srcTrack] == true
+                val defaultStepUs = if (isVid) 33_333L else 21_333L
+                val prevMaxRaw = maxRawPtsByTrack[srcTrack]
+                var shift = shiftByTrack[srcTrack] ?: 0L
+                val prevMaxWritten = maxWrittenByTrack[srcTrack] ?: -1L
+                val prevLastWritten = lastWrittenByTrack[srcTrack] ?: -1L
+
+                // Handle real HLS segment PTS resets (>2s backwards) or massive gaps (>30s forward)
+                // while preserving normal H.264/HEVC B-frame presentation ordering!
+                if (prevMaxRaw != null && prevMaxWritten >= 0L) {
+                    if (rawPts < prevMaxRaw - 2_000_000L || rawPts > prevMaxRaw + 30_000_000L) {
+                        val targetNext = prevMaxWritten + defaultStepUs
+                        shift = targetNext - (rawPts - globalBasePtsUs)
+                        shiftByTrack[srcTrack] = shift
+                        maxRawPtsByTrack[srcTrack] = rawPts
+                    } else if (rawPts > prevMaxRaw) {
+                        maxRawPtsByTrack[srcTrack] = rawPts
+                    }
+                } else {
+                    maxRawPtsByTrack[srcTrack] = rawPts
+                }
+
+                var normPts = (rawPts - globalBasePtsUs) + shift
+                if (normPts < 0L) normPts = if (prevMaxWritten >= 0L) prevMaxWritten + 1_000L else 0L
+                if (!isVid && prevLastWritten >= 0L && normPts <= prevLastWritten) {
+                    normPts = prevLastWritten + 1L
+                }
+
+                val extFlags = extractor.sampleFlags
+                var muxFlags = 0
+                if ((extFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    muxFlags = muxFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    (extFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
+                ) {
+                    muxFlags = muxFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                }
+
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = normPts
+                bufferInfo.flags = muxFlags
+
+                try {
+                    mx.writeSampleData(muxTrack, byteBuf, bufferInfo)
+                } catch (_: IllegalArgumentException) {
+                    val safePts = (prevMaxWritten.coerceAtLeast(0L)) + 1_000L
+                    bufferInfo.presentationTimeUs = safePts
+                    normPts = safePts
+                    runCatching { mx.writeSampleData(muxTrack, byteBuf, bufferInfo) }
+                }
+
+                lastWrittenByTrack[srcTrack] = normPts
+                if (normPts > prevMaxWritten) maxWrittenByTrack[srcTrack] = normPts
+
+                sampleCounter++
+                if (onProgressPct != null && maxDurationUs > 0L && (sampleCounter and 1023L) == 0L) {
+                    val pct = ((normPts * 100L) / maxDurationUs).toInt().coerceIn(1, 99)
+                    if (pct != lastReportedPct) {
+                        lastReportedPct = pct
+                        onProgressPct(pct)
+                    }
+                }
+
+                extractor.advance()
+            }
+
+            mx.stop()
+            muxerStarted = false
+            mx.release()
+            muxer = null
+            extractor.release()
+
+            val minExpectedBytes = maxOf(16_384L, inputFile.length() / 4L)
+            outputFile.exists() && outputFile.length() >= minExpectedBytes && !needsSeekIndexRepair(outputFile)
+        } catch (_: Throwable) {
+            runCatching { outputFile.delete() }
+            false
+        } finally {
+            runCatching {
+                if (muxerStarted) muxer?.stop()
+            }
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+        }
     }
 
     private fun updateProgress(p: MovieDownloadProgress, token: Long) {
