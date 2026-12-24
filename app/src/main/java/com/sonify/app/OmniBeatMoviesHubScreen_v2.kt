@@ -1229,8 +1229,8 @@ private fun DirectLinkStreamDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (isEn) "Paste Google Drive, Telegram, MP4/MKV, HLS (.m3u8), Embed, or Website link. OmniBeat auto-detects the source and picks the fastest engine."
-                    else "הדבק קישור מ-Google Drive, טלגרם, קובץ MP4/MKV, זרם HLS, נגן Embed או אתר. המערכת תזהה את המקור אוטומטית ותתאים לו את מנוע ההזרמה המהיר ביותר.",
+                    if (isEn) "Paste a Google Drive, Telegram, MP4, HLS (.m3u8), or movie link."
+                    else "הדבק קישור מ-Google Drive, טלגרם, MP4, HLS או אתר סרטים.",
                     color = SpotifySubtle,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -2175,6 +2175,7 @@ private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
     "pstream.org", "autoembed.cc", "cloudnestra.com", "cloudorchestranova.com", "nextgencloudfabric.com",
     "vidfast.pro", "vidfast.vc", "vidfast.in", "vidfast.io", "vidfast.xyz", "vixsrc.to",
     "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "cineby.homes",
+    "vidlink.pro", "moviesapi.club", "videasy.net", "multiembed.mov", "smashystream.com",
     "drive.google.com", "docs.google.com"
 )
 
@@ -2232,9 +2233,20 @@ private fun isLikelyRealSubtitleUrl(url: String): Boolean {
 private fun isSniffableVideoUrl(url: String): Boolean {
     val low = url.lowercase()
     if (isBlockedAdUrl(low) || isJunkStreamUrl(low)) return false
-    if (low.contains(".ts") && !low.contains(".m3u8")) return false
+    val path = low.substringBefore("?").substringBefore("#")
+    if (path.endsWith(".css") || path.endsWith(".js") || path.endsWith(".svg") || path.endsWith(".woff") ||
+        path.endsWith(".woff2") || path.endsWith(".ttf") || path.endsWith(".ico") || path.endsWith(".png") ||
+        path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") || path.endsWith(".gif") ||
+        path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".json")
+    ) return false
+    if (path.endsWith(".ts") && !low.contains(".m3u8")) return false
     if (low.contains("googlevideo.com/videoplayback")) return true
-    return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
+    if (low.contains("drive.usercontent.google.com/download")) return true
+    if (low.contains("telesco.pe") || low.contains("cdn-telegram.org")) return true
+    if (low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")) return true
+    return low.contains("/pl/") || low.contains("master.txt") || low.contains("playlist.txt") ||
+        low.contains("index.txt") || low.contains("/hls/") || low.contains("manifest.m3u") ||
+        low.contains("/m3u8/") || low.contains("m3u8=")
 }
 
 private fun isDirectNativeMp4Url(url: String): Boolean {
@@ -2261,6 +2273,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
         var reportedSrc = '';
         var reportedError = false;
         var reportedHealthy = false;
+        var reportedSubframes = {};
         var firstSeenTime = -1;
         var ticks = 0;
 
@@ -2384,10 +2397,21 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
             for (var d = 0; d < docs.length; d++) {
                 try {
                     if (docs[d].title) combinedParts.push(docs[d].title);
-                    if (docs[d].body && docs[d].body.innerText) combinedParts.push(docs[d].body.innerText);
+                    if (docs[d].body) {
+                        if (docs[d].body.innerText) combinedParts.push(docs[d].body.innerText);
+                        var rawTxt = (docs[d].body.textContent || '').replace(/\s+/g, ' ').trim();
+                        if (rawTxt && rawTxt.length < 4000) combinedParts.push(rawTxt);
+                    }
+                    // Also inspect open shadow roots
+                    var allNodes = docs[d].querySelectorAll('*');
+                    for (var s = 0; s < allNodes.length && s < 250; s++) {
+                        if (allNodes[s].shadowRoot && allNodes[s].shadowRoot.textContent) {
+                            combinedParts.push(allNodes[s].shadowRoot.textContent);
+                        }
+                    }
                 } catch(e) {}
             }
-            var combined = combinedParts.join('\n').toLowerCase();
+            var combined = combinedParts.join(' ').replace(/\s+/g, ' ').toLowerCase();
             var hardErrors = [
                 'connection timed out', 'error code 522', 'error code 521', 'error code 520',
                 'error code 523', 'error code 524', 'error code 502', 'error code 503', 'error code 504',
@@ -2465,7 +2489,23 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 }
             }
 
-            // Lift dark curtain once real player DOM/iframe/video exists (also report cross-origin iframe so Kotlin won't auto-kill it!)
+            // Report every cross-origin player iframe URL to Kotlin so OkHttp can inspect it for MEDIA NOT FOUND (bypasses CORS!)
+            if (!reportedError && window.OmniCinemaBridge && window.OmniCinemaBridge.onSubframeUrl) {
+                try {
+                    var iframes = document.querySelectorAll('iframe');
+                    for (var fi = 0; fi < iframes.length; fi++) {
+                        var fUrl = iframes[fi].src || iframes[fi].getAttribute('data-src') || '';
+                        if (fUrl && fUrl.indexOf('http') === 0 && !reportedSubframes[fUrl] &&
+                            fUrl.toLowerCase().indexOf('cloudflare') === -1 &&
+                            fUrl.toLowerCase().indexOf('challenge') === -1) {
+                            reportedSubframes[fUrl] = true;
+                            window.OmniCinemaBridge.onSubframeUrl(SESSION, fUrl);
+                        }
+                    }
+                } catch(e) {}
+            }
+
+            // Lift dark curtain once real player DOM/iframe/video exists
             if (!reportedHealthy && !reportedError && window.OmniCinemaBridge) {
                 if (ticks >= 1 && hasPlayerSurface()) {
                     reportedHealthy = true;
@@ -2720,6 +2760,22 @@ fun OmniBeatMovieCinemaPlayer(
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
     val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
     val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
+    val cinemaDownloadNotice by OmniBeatMovieDownloadManager.lastNotice.collectAsState()
+    var cinemaBannerText by remember { mutableStateOf<String?>(null) }
+    var explicitDownloadUrl by remember(detail.movie.pageUrl) { mutableStateOf("") }
+    var explicitDownloadReferer by remember(detail.movie.pageUrl) { mutableStateOf("") }
+
+    LaunchedEffect(cinemaDownloadNotice) {
+        val msg = cinemaDownloadNotice ?: return@LaunchedEffect
+        cinemaBannerText = msg
+        OmniBeatMovieDownloadManager.clearNotice()
+    }
+    LaunchedEffect(cinemaBannerText) {
+        if (cinemaBannerText != null) {
+            delay(3_400L)
+            cinemaBannerText = null
+        }
+    }
 
     var resolvedDetail by remember(detail.movie.pageUrl) { mutableStateOf(detail) }
     var isFetchingDetails by remember(detail.movie.pageUrl) { mutableStateOf(detail.servers.isEmpty()) }
@@ -2736,7 +2792,7 @@ fun OmniBeatMovieCinemaPlayer(
 
     var stage by remember { mutableStateOf(CinemaPlayerStage.EXTRACTING) }
     var extractorStatusText by remember {
-        mutableStateOf(if (isEn) "Opening direct cinema stream..." else "מתחבר לשרת וידאו ישיר...")
+        mutableStateOf(if (isEn) "Loading..." else "טוען סרט...")
     }
     var errorMessage by remember { mutableStateOf("") }
     var loginRequiredError by remember { mutableStateOf(false) }
@@ -2768,6 +2824,7 @@ fun OmniBeatMovieCinemaPlayer(
     var durationSec by remember { mutableLongStateOf(0L) }
     var hasActiveEmbedVideo by remember { mutableStateOf(false) }
     var hasCrossOriginIframe by remember { mutableStateOf(false) }
+    var hasSniffedAnyMedia by remember { mutableStateOf(false) }
     var isEmbedBuffering by remember { mutableStateOf(false) }
     var showStallSwitchHint by remember { mutableStateOf(false) }
     var userPickedServerManually by remember(detail.movie.pageUrl) { mutableStateOf(false) }
@@ -2813,7 +2870,7 @@ fun OmniBeatMovieCinemaPlayer(
         if (resolvedDetail.servers.isEmpty()) {
             isFetchingDetails = true
             stage = CinemaPlayerStage.EXTRACTING
-            extractorStatusText = if (isEn) "Resolving streaming servers..." else "מאתר שרתי הזרמה ישירים..."
+            extractorStatusText = if (isEn) "Loading..." else "טוען סרט..."
             val fetched = DooPlayMoviesRepository.fetchMovieDetails(detail.movie, source)
             resolvedDetail = fetched
             val validFetchedSubs = fetched.detectedSubtitles.filter { !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
@@ -2871,6 +2928,13 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     fun applyAdaptivePlan(plan: AdaptiveStreamPlan, fallbackPageUrl: String) {
+        if (plan.isUnavailable) {
+            tryAutoAdvanceServer(
+                reasonHe = "הסרט לא נמצא בשרת זה (${plan.unavailableReason}). עובר אוטומטית לשרת הבא...",
+                reasonEn = "Media not found on this server (${plan.unavailableReason}). Switching..."
+            )
+            return
+        }
         activeStreamPlan = plan
         externalOpenUrl = if (plan.canOpenExternally) plan.originalUrl else ""
         plan.detectedSubtitles.forEach { subU ->
@@ -2898,11 +2962,7 @@ fun OmniBeatMovieCinemaPlayer(
                 activeEmbedUrl = plan.playableUrl
             }
             MovieStreamTransport.HEADLESS_EXTRACTOR -> {
-                extractorStatusText = if (isEn) {
-                    "Extracting video from website in background..."
-                } else {
-                    "מזהה ומחלץ וידאו מהאתר ברקע (ללא ממשק אתר)..."
-                }
+                extractorStatusText = if (isEn) "Loading movie..." else "טוען סרט..."
                 offscreenExtractPageUrl = plan.playableUrl.ifBlank { fallbackPageUrl }
             }
             MovieStreamTransport.TELEGRAM_EXTERNAL_APP -> {
@@ -2953,11 +3013,26 @@ fun OmniBeatMovieCinemaPlayer(
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            activity?.window?.attributes = activity?.window?.attributes?.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             activity?.window?.insetsController?.let { ic ->
                 ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                 ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
+        } else {
+            @Suppress("DEPRECATION")
+            activity?.window?.decorView?.systemUiVisibility = (
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
         }
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -3039,7 +3114,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     clean.contains("t.me/", true) || clean.contains("telegram.me/", true)
                                 ) {
                                     offscreenExtractPageUrl = ""
-                                    extractorStatusText = if (isEn) "Optimizing detected source..." else "מתאים מנוע הזרמה למקור שזוהה..."
+                                    extractorStatusText = if (isEn) "Loading movie..." else "טוען סרט..."
                                     scope.launch {
                                         val plan = OmniBeatAdaptiveStreamRouter.resolveOptimalPlan(
                                             rawUrl = clean,
@@ -3075,8 +3150,9 @@ fun OmniBeatMovieCinemaPlayer(
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
                             if (isSniffableVideoUrl(u)) {
-                                val ref = request?.requestHeaders?.get("Referer").orEmpty().ifBlank { targetUrl }
-                                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                val reqHdrs = request?.requestHeaders.orEmpty()
+                                val ref = reqHdrs["Referer"].orEmpty().ifBlank { targetUrl }
+                                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref, reqHdrs)
                                 // Only promote direct standalone MP4/WebM/MKV (NEVER HLS .m3u8 playlists!)
                                 if (isDirectNativeMp4Url(u)) {
                                     view?.post {
@@ -3134,6 +3210,7 @@ fun OmniBeatMovieCinemaPlayer(
         externalOpenUrl = ""
         hasActiveEmbedVideo = false
         hasCrossOriginIframe = false
+        hasSniffedAnyMedia = false
         isEmbedBuffering = false
         showStallSwitchHint = false
         activeEmbedUrl = ""
@@ -3161,7 +3238,7 @@ fun OmniBeatMovieCinemaPlayer(
         val rawCandidateUrl = if (srv.isHeadlessPageExtractor) {
             srv.embedUrl.ifBlank { activeMovie.pageUrl }
         } else {
-            extractorStatusText = if (isEn) "Detecting source & best engine for ${srv.label}..." else "מזהה מקור ומתאים הזרמה אל ${srv.label}..."
+            extractorStatusText = if (isEn) "Connecting to ${srv.label}..." else "מתחבר אל ${srv.label}..."
             DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, activeMovie.pageUrl)
         }
 
@@ -3173,16 +3250,7 @@ fun OmniBeatMovieCinemaPlayer(
             return@LaunchedEffect
         }
 
-        val detectedOriginPreview = OmniBeatAdaptiveStreamRouter.classifyOrigin(
-            url = rawCandidateUrl,
-            sourceBaseUrl = source.baseUrl,
-            isHeadlessHint = srv.isHeadlessPageExtractor
-        )
-        extractorStatusText = if (isEn) {
-            "${detectedOriginPreview.labelEn} • ${OmniBeatAdaptiveStreamRouter.previewStrategyLabel(detectedOriginPreview, true)}..."
-        } else {
-            "${detectedOriginPreview.labelHe} • ${OmniBeatAdaptiveStreamRouter.previewStrategyLabel(detectedOriginPreview, false)}..."
-        }
+        extractorStatusText = if (isEn) "Loading..." else "טוען סרט..."
 
         val optimalPlan = OmniBeatAdaptiveStreamRouter.resolveOptimalPlan(
             rawUrl = rawCandidateUrl,
@@ -3232,10 +3300,11 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     // Stall detector & auto-recovery:
-    // - For cross-origin iframe players (VidSrc ME / Embed / TO / AutoEmbed): NEVER auto-kill!
-    // - For same-origin players stuck at 00:00 with no decoded frames: show pill at 7s and auto-advance at 14s (unless user explicitly chose this server).
-    LaunchedEffect(stage, hasActiveEmbedVideo, hasCrossOriginIframe, isEmbedBuffering, currentPosSec, serverIdx, reloadNonce) {
-        val isStalledState = stage == CinemaPlayerStage.CLEAN_EMBED && !hasCrossOriginIframe && (!hasActiveEmbedVideo || isEmbedBuffering)
+    // Shows Next Server pill for BOTH same-origin and cross-origin iframes when no video/media has started after 6s,
+    // and auto-advances stalled same-origin embeds after 13s.
+    LaunchedEffect(stage, hasActiveEmbedVideo, hasCrossOriginIframe, hasSniffedAnyMedia, isEmbedBuffering, currentPosSec, serverIdx, reloadNonce) {
+        val isStalledState = stage == CinemaPlayerStage.CLEAN_EMBED &&
+            ((!hasActiveEmbedVideo && !hasSniffedAnyMedia) || (!hasCrossOriginIframe && isEmbedBuffering))
         if (!isStalledState) {
             showStallSwitchHint = false
             return@LaunchedEffect
@@ -3243,17 +3312,16 @@ fun OmniBeatMovieCinemaPlayer(
         val watchedIdx = serverIdx
         val watchedSession = embedSessionToken
         val watchedPos = currentPosSec
-        delay(7_000L)
+        delay(6_000L)
         if (stage == CinemaPlayerStage.CLEAN_EMBED &&
-            !hasCrossOriginIframe &&
             serverIdx == watchedIdx &&
             embedSessionToken == watchedSession &&
-            (!hasActiveEmbedVideo || (isEmbedBuffering && currentPosSec == watchedPos))
+            ((!hasActiveEmbedVideo && !hasSniffedAnyMedia) || (!hasCrossOriginIframe && isEmbedBuffering && currentPosSec == watchedPos))
         ) {
             showStallSwitchHint = true
             if (hasActiveEmbedVideo) controlsVisible = true
         }
-        if (userPickedServerManually) return@LaunchedEffect
+        if (userPickedServerManually || hasCrossOriginIframe) return@LaunchedEffect
         delay(7_000L)
         if (stage == CinemaPlayerStage.CLEAN_EMBED &&
             !hasCrossOriginIframe &&
@@ -3267,8 +3335,8 @@ fun OmniBeatMovieCinemaPlayer(
             }
             if (hasUntriedServer) {
                 tryAutoAdvanceServer(
-                    reasonHe = "השרת נתקע על טעינה. עובר אוטומטית לשרת הבא...",
-                    reasonEn = "Server stuck loading. Switching automatically...",
+                    reasonHe = "השרת לא מגיב. עובר אוטומטית לשרת הבא...",
+                    reasonEn = "Server not responding. Switching automatically...",
                     fromServerIdx = watchedIdx
                 )
             }
@@ -3685,6 +3753,28 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
+                            fun onSubframeUrl(session: Int, iframeUrl: String) {
+                                val cleanFrame = iframeUrl.trim()
+                                if (!cleanFrame.startsWith("http", true)) return
+                                val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
+                                scope.launch {
+                                    val deadReason = OmniBeatAdaptiveStreamRouter.isSubframeDeadMedia(cleanFrame, ref)
+                                    if (deadReason != null && session == webSessionRef.get() && !hasActiveEmbedVideo && !hasSniffedAnyMedia && stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                                        withContext(Dispatchers.Main) {
+                                            if (session == webSessionRef.get() && !hasActiveEmbedVideo && !hasSniffedAnyMedia && stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                                                mainFrameErrorHit = true
+                                                webViewRef?.loadUrl("about:blank")
+                                                tryAutoAdvanceServer(
+                                                    reasonHe = "הסרט לא זמין בשרת זה ($deadReason). עובר אוטומטית לשרת הבא...",
+                                                    reasonEn = "Media unavailable on this server ($deadReason). Switching..."
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
                             fun onServerError(session: Int, reason: String) {
                                 post {
                                     if (session != webSessionRef.get() || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
@@ -3730,8 +3820,18 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return true
                                 if (isBlockedAdUrl(u)) return true
                                 if (request?.isForMainFrame == true) {
-                                    // BLOCK 100% of click-hijack ad redirects triggered by tapping inside the video player!
-                                    if (request.hasGesture()) return true
+                                    if (request.hasGesture()) {
+                                        if (isSniffableVideoUrl(u) || u.contains("export=download", true) || u.contains("download=", true)) {
+                                            val ref = request.requestHeaders?.get("Referer").orEmpty().ifBlank { latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                                            OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref, request.requestHeaders.orEmpty())
+                                            view?.post {
+                                                explicitDownloadUrl = u
+                                                explicitDownloadReferer = ref
+                                                showDownloadChoiceDialog = true
+                                            }
+                                        }
+                                        return true
+                                    }
                                     // BLOCK any main-frame navigation to unknown / non-player / DooPlay domains!
                                     if (!isAllowedMainFrameTarget(u, latestSafeEmbedUrl, source.baseUrl)) {
                                         return true
@@ -3753,10 +3853,13 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (isLikelyRealSubtitleUrl(u)) {
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u)) {
-                                    val ref = request?.requestHeaders?.get("Referer").orEmpty()
+                                    val reqHdrs = request?.requestHeaders.orEmpty()
+                                    val ref = reqHdrs["Referer"].orEmpty()
                                         .ifBlank { latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl } }
-                                    // Always cache stream URL (MP4 & HLS) for Turbo Download; never hijack active embed into legacy VideoView!
-                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref, reqHdrs)
+                                    view?.post { hasSniffedAnyMedia = true }
+                                } else if (u.lowercase().substringBefore("?").let { it.endsWith(".ts") || it.endsWith(".m4s") }) {
+                                    view?.post { hasSniffedAnyMedia = true }
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -3770,17 +3873,32 @@ fun OmniBeatMovieCinemaPlayer(
                                 val code = errorResponse?.statusCode ?: 0
                                 val reqUrl = request?.url?.toString().orEmpty()
                                 val capturedSession = webSessionRef.get()
-                                if (request?.isForMainFrame == true && reqUrl != "about:blank" &&
-                                    (code == 403 || code == 404 || code == 410 || code >= 500)
+                                val lowReq = reqUrl.lowercase()
+                                val pathReq = lowReq.substringBefore("?").substringBefore("#")
+                                val isAssetExt = pathReq.endsWith(".vtt") || pathReq.endsWith(".srt") || pathReq.endsWith(".jpg") ||
+                                    pathReq.endsWith(".jpeg") || pathReq.endsWith(".png") || pathReq.endsWith(".webp") ||
+                                    pathReq.endsWith(".ico") || pathReq.endsWith(".svg") || pathReq.endsWith(".css") ||
+                                    pathReq.endsWith(".js") || pathReq.endsWith(".map") || pathReq.endsWith(".woff2")
+                                val isPlayerSubframeErr = request?.isForMainFrame == false &&
+                                    !isAssetExt &&
+                                    (code == 404 || code == 410) &&
+                                    (lowReq.contains("/rcp/") || lowReq.contains("/prorcp/") || lowReq.contains("/embed/") ||
+                                        lowReq.contains("/sources") || lowReq.contains("/media/") ||
+                                        ALLOWED_PLAYER_ROOT_HOSTS.any { lowReq.contains(it) })
+
+                                if ((request?.isForMainFrame == true && reqUrl != "about:blank" &&
+                                        (code == 403 || code == 404 || code == 410 || code >= 500)) ||
+                                    isPlayerSubframeErr
                                 ) {
                                     view?.post {
                                         if (capturedSession != webSessionRef.get() || latestSafeEmbedUrl.isBlank()) return@post
+                                        if (isPlayerSubframeErr && (hasActiveEmbedVideo || hasSniffedAnyMedia)) return@post
                                         if (stage != CinemaPlayerStage.NATIVE_VIDEO) {
                                             mainFrameErrorHit = true
                                             view.loadUrl("about:blank")
                                             tryAutoAdvanceServer(
-                                                reasonHe = "השרת החזיר שגיאה ($code). עובר אוטומטית לשרת הבא...",
-                                                reasonEn = "Server returned HTTP $code. Switching automatically..."
+                                                reasonHe = "הסרט לא נמצא בשרת זה ($code). עובר אוטומטית לשרת הבא...",
+                                                reasonEn = "Media not found on this server ($code). Switching..."
                                             )
                                         }
                                     }
@@ -3827,6 +3945,18 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (mainFrameErrorHit) return
                                 pageFinishedForServer = true
                                 view?.evaluateJavascript(latestBridgeJs, null)
+                            }
+                        }
+                        setDownloadListener { dlUrl, _, _, _, _ ->
+                            val cleanDl = dlUrl.orEmpty().trim()
+                            if (cleanDl.startsWith("http://", true) || cleanDl.startsWith("https://", true)) {
+                                val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
+                                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, cleanDl, ref)
+                                post {
+                                    explicitDownloadUrl = cleanDl
+                                    explicitDownloadReferer = ref
+                                    showDownloadChoiceDialog = true
+                                }
                             }
                         }
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
@@ -4105,25 +4235,7 @@ fun OmniBeatMovieCinemaPlayer(
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
-                    activeStreamPlan?.let { plan ->
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(accent.copy(alpha = 0.16f))
-                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Rounded.Bolt, null, tint = accent, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = plan.summaryBadge(isEn),
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+
                     val curSrvLabel = resolvedDetail.servers.getOrNull(serverIdx)?.label.orEmpty()
                     if (curSrvLabel.isNotBlank()) {
                         Text(
@@ -4318,7 +4430,8 @@ fun OmniBeatMovieCinemaPlayer(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .displayCutoutPadding()
+                    .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 26.dp else 10.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -4352,25 +4465,42 @@ fun OmniBeatMovieCinemaPlayer(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.74f))
+                            .background(if (activeDlProg != null || downloadedRec != null) accent.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.74f))
                             .border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(50))
                             .clickable {
                                 when {
                                     downloadedRec != null -> showDeleteDownloadDialog = true
-                                    activeDlProg != null -> OmniBeatMovieDownloadManager.cancelDownload(activeMovie.id)
+                                    activeDlProg != null -> {
+                                        OmniBeatMovieDownloadManager.cancelDownload(activeMovie.id)
+                                        cinemaBannerText = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+                                    }
                                     else -> showDownloadChoiceDialog = true
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(
-                                if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                null,
-                                tint = accent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(if (isEn) "Download" else "הורדה", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (activeDlProg != null) {
+                                CircularProgressIndicator(
+                                    color = accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else {
+                                Icon(
+                                    if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    null,
+                                    tint = accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            val dlLabel = when {
+                                activeDlProg != null && activeDlProg.progressPct >= 0 -> "${activeDlProg.progressPct}%"
+                                activeDlProg != null -> if (isEn) "Downloading..." else "מוריד..."
+                                downloadedRec != null -> if (isEn) "Saved" else "הורד"
+                                else -> if (isEn) "Download" else "הורדה"
+                            }
+                            Text(dlLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (hasActiveEmbedVideo) {
@@ -4417,7 +4547,7 @@ fun OmniBeatMovieCinemaPlayer(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = if (isEn) "Stuck loading?" else "נטען לאט מדי?",
+                    text = if (isEn) "Not playing?" else "לא נטען או לא זמין?",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -4479,7 +4609,8 @@ fun OmniBeatMovieCinemaPlayer(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .displayCutoutPadding()
+                            .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 26.dp else 10.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -4497,7 +4628,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val engineBadge = activeStreamPlan?.summaryBadge(isEn) ?: if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
-                                    if (isEn) "Turbo Native HD" else "נגן טבעי טורבו HD"
+                                    if (isEn) "Native HD" else "נגן טבעי HD"
                                 } else {
                                     resolvedDetail.servers.getOrNull(serverIdx)?.label.orEmpty()
                                 }
@@ -4677,6 +4808,56 @@ fun OmniBeatMovieCinemaPlayer(
                 }
             }
         }
+
+        if (activeDlProg != null && cinemaBannerText == null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 74.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xE611141E))
+                    .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                Text(
+                    text = activeDlProg.statusLabel.ifBlank { if (isEn) "Downloading..." else "מוריד..." },
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = cinemaBannerText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 74.dp, start = 20.dp, end = 20.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xEE151822))
+                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 15.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = cinemaBannerText.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 
     if (showDownloadChoiceDialog) {
@@ -4684,9 +4865,18 @@ fun OmniBeatMovieCinemaPlayer(
         MovieDownloadOptionsDialog(
             movieTitle = activeMovie.title,
             isEn = isEn,
-            onDismiss = { showDownloadChoiceDialog = false },
-            onDownloadWithSubtitles = {
+            onDismiss = {
                 showDownloadChoiceDialog = false
+                explicitDownloadUrl = ""
+                explicitDownloadReferer = ""
+            },
+            onDownloadWithSubtitles = {
+                val dlUrl = explicitDownloadUrl
+                val dlRef = explicitDownloadReferer.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                showDownloadChoiceDialog = false
+                explicitDownloadUrl = ""
+                explicitDownloadReferer = ""
+                cinemaBannerText = if (isEn) "Starting download..." else "מתחיל הורדה למכשיר..."
                 OmniBeatMovieDownloadManager.startMovieDownload(
                     context = context,
                     detail = resolvedDetail,
@@ -4694,17 +4884,26 @@ fun OmniBeatMovieCinemaPlayer(
                     serverIndex = serverIdx,
                     includeSubtitles = true,
                     preferredSubtitleTrack = activeSubTrack,
+                    explicitStreamUrl = dlUrl,
+                    explicitReferer = dlRef,
                     isEn = isEn
                 )
             },
             onDownloadVideoOnly = {
+                val dlUrl = explicitDownloadUrl
+                val dlRef = explicitDownloadReferer.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
                 showDownloadChoiceDialog = false
+                explicitDownloadUrl = ""
+                explicitDownloadReferer = ""
+                cinemaBannerText = if (isEn) "Starting download..." else "מתחיל הורדה למכשיר..."
                 OmniBeatMovieDownloadManager.startMovieDownload(
                     context = context,
                     detail = resolvedDetail,
                     source = source,
                     serverIndex = serverIdx,
                     includeSubtitles = false,
+                    explicitStreamUrl = dlUrl,
+                    explicitReferer = dlRef,
                     isEn = isEn
                 )
             }
