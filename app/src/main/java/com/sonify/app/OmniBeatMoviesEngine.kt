@@ -182,9 +182,18 @@ data class MovieDownloadProgress(
     val totalBytes: Long = 0L
 )
 
+data class CapturedStreamCandidate(
+    val url: String,
+    val referer: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val score: Int = 50,
+    val capturedAtMs: Long = System.currentTimeMillis()
+)
+
 data class DetectedMovieMedia(
     val streamUrl: String,
     val referer: String = "",
+    val headers: Map<String, String> = emptyMap(),
     val subtitleUrls: List<String> = emptyList(),
     val capturedAtMs: Long = System.currentTimeMillis()
 )
@@ -228,32 +237,96 @@ val OmniBeatMovieGenres: List<MovieGenreOption> = listOf(
 // =====================================================================
 object OmniBeatDetectedStreamCache {
     private val map = ConcurrentHashMap<String, DetectedMovieMedia>()
+    private val candidatesMap = ConcurrentHashMap<String, MutableList<CapturedStreamCandidate>>()
 
     private fun keyFor(pageUrl: String): String = pageUrl.trim().trimEnd('/').lowercase()
 
-    fun recordStream(pageUrl: String, streamUrl: String, referer: String) {
+    private fun scoreStreamUrl(url: String): Int {
+        val low = url.lowercase()
+        val path = low.substringBefore("?").substringBefore("#")
+        return when {
+            low.contains("drive.usercontent.google.com/download") -> 98
+            low.contains("googlevideo.com/videoplayback") -> 96
+            low.contains("telesco.pe") || low.contains("cdn-telegram.org") -> 94
+            path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") -> 92
+            (path.endsWith(".m3u8") || low.contains(".m3u8?")) && (low.contains("master") || low.contains("index") || low.contains("playlist")) -> 90
+            path.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("m3u8") -> 84
+            low.contains("/pl/") || low.contains("master.txt") || low.contains("playlist.txt") || low.contains("index.txt") || low.contains("/hls/") || low.contains("manifest") -> 72
+            else -> 55
+        }
+    }
+
+    fun recordStream(
+        pageUrl: String,
+        streamUrl: String,
+        referer: String,
+        requestHeaders: Map<String, String> = emptyMap()
+    ) {
         val k = keyFor(pageUrl)
         val cleanStream = streamUrl.trim()
         if (k.isBlank() || cleanStream.isBlank()) return
+        if (cleanStream.startsWith("http://127.0.0.1:", true) || cleanStream.startsWith("http://localhost:", true)) return
         val low = cleanStream.lowercase()
         val junkKeywords = listOf(
             "trailer", "preview", "teaser", "sample", "promo", "banner",
-            "sprite", "thumb", "logo", "intro", "bumper", "preroll", "midroll", "doubleclick"
+            "sprite", "thumb", "logo", "intro", "bumper", "preroll", "midroll", "doubleclick",
+            "favicon", "analytics", "beacon", "pixel", "metrics"
         )
         if (junkKeywords.any { low.contains(it) }) return
-        val existing = map[k]
-        val chosen = when {
-            existing == null -> cleanStream
-            cleanStream.contains(".mp4", true) -> cleanStream
-            existing.streamUrl.contains(".mp4", true) && !cleanStream.contains(".mp4", true) -> existing.streamUrl
-            else -> cleanStream
+
+        val normalizedHeaders = LinkedHashMap<String, String>()
+        requestHeaders.forEach { (hk, hv) ->
+            if (hk.isNotBlank() && hv.isNotBlank()) {
+                if (hk.equals("Referer", true) || hk.equals("Origin", true) || hk.equals("User-Agent", true) || hk.equals("Cookie", true) || hk.equals("Authorization", true)) {
+                    normalizedHeaders[hk] = hv
+                }
+            }
         }
+        val effectiveReferer = referer.ifBlank {
+            normalizedHeaders.keys.firstOrNull { it.equals("Referer", true) }?.let { normalizedHeaders[it] }.orEmpty()
+        }
+        if (effectiveReferer.isNotBlank() && normalizedHeaders.keys.none { it.equals("Referer", true) }) {
+            normalizedHeaders["Referer"] = effectiveReferer
+        }
+        if (effectiveReferer.isNotBlank() && normalizedHeaders.keys.none { it.equals("Origin", true) }) {
+            runCatching { Uri.parse(effectiveReferer) }.getOrNull()?.let { u ->
+                if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) {
+                    normalizedHeaders["Origin"] = "${u.scheme}://${u.authority}"
+                }
+            }
+        }
+
+        val score = scoreStreamUrl(cleanStream)
+        val list = candidatesMap.getOrPut(k) { mutableListOf() }
+        synchronized(list) {
+            list.removeAll { it.url.equals(cleanStream, ignoreCase = true) }
+            list.add(
+                CapturedStreamCandidate(
+                    url = cleanStream,
+                    referer = effectiveReferer,
+                    headers = normalizedHeaders,
+                    score = score,
+                    capturedAtMs = System.currentTimeMillis()
+                )
+            )
+            list.sortWith(compareByDescending<CapturedStreamCandidate> { it.score }.thenByDescending { it.capturedAtMs })
+            while (list.size > 14) list.removeAt(list.lastIndex)
+        }
+
+        val top = synchronized(list) { list.firstOrNull() }
+        val existing = map[k]
         map[k] = DetectedMovieMedia(
-            streamUrl = chosen,
-            referer = referer.ifBlank { existing?.referer ?: pageUrl },
+            streamUrl = top?.url ?: cleanStream,
+            referer = top?.referer?.ifBlank { existing?.referer ?: pageUrl } ?: effectiveReferer,
+            headers = top?.headers ?: normalizedHeaders,
             subtitleUrls = existing?.subtitleUrls.orEmpty(),
             capturedAtMs = System.currentTimeMillis()
         )
+    }
+
+    fun getCandidates(pageUrl: String): List<CapturedStreamCandidate> {
+        val list = candidatesMap[keyFor(pageUrl)] ?: return emptyList()
+        return synchronized(list) { list.toList() }
     }
 
     fun recordSubtitle(pageUrl: String, subUrl: String) {
@@ -266,6 +339,7 @@ object OmniBeatDetectedStreamCache {
         map[k] = DetectedMovieMedia(
             streamUrl = existing?.streamUrl.orEmpty(),
             referer = existing?.referer ?: pageUrl,
+            headers = existing?.headers.orEmpty(),
             subtitleUrls = mergedSubs,
             capturedAtMs = System.currentTimeMillis()
         )
@@ -1306,6 +1380,14 @@ object OmniBeatMovieDownloadManager {
             .build()
     }
 
+    private data class ProbedStream(
+        val url: String,
+        val isHls: Boolean,
+        val headers: Map<String, String>,
+        val initialManifest: String = "",
+        val contentType: String = ""
+    )
+
     fun isDownloading(movieId: String): Boolean = _activeDownloads.value.containsKey(movieId)
 
     fun cancelDownload(movieId: String) {
@@ -1320,11 +1402,16 @@ object OmniBeatMovieDownloadManager {
         serverIndex: Int = 0,
         includeSubtitles: Boolean = true,
         preferredSubtitleTrack: MovieSubtitleTrack? = null,
+        explicitStreamUrl: String = "",
+        explicitReferer: String = "",
         isEn: Boolean = false
     ) {
         val appCtx = context.applicationContext
         val movie = detail.movie
-        if (activeJobs.containsKey(movie.id)) return
+        if (activeJobs.containsKey(movie.id)) {
+            _lastNotice.value = if (isEn) "Download already in progress..." else "ההורדה כבר פעילה ברקע..."
+            return
+        }
 
         val job = dlScope.launch {
             try {
@@ -1333,75 +1420,132 @@ object OmniBeatMovieDownloadManager {
                         movieId = movie.id,
                         title = movie.title,
                         progressPct = -1,
-                        statusLabel = if (isEn) "Resolving turbo stream..." else "מאתר זרם להורדה מהירה...",
+                        statusLabel = if (isEn) "Starting download..." else "מתחיל הורדה...",
                         includesSubtitles = includeSubtitles
                     )
                 )
 
                 val cached = OmniBeatDetectedStreamCache.get(movie.pageUrl)
-                var streamUrl = cached?.streamUrl.orEmpty()
-                var referer = cached?.referer?.ifBlank { movie.pageUrl } ?: movie.pageUrl
                 val candidateSubUrls = mutableListOf<String>()
                 cached?.subtitleUrls?.let { candidateSubUrls.addAll(it) }
                 detail.detectedSubtitles.mapNotNull { it.url.takeIf { u -> u.isNotBlank() } }.forEach {
                     if (it !in candidateSubUrls) candidateSubUrls.add(it)
                 }
 
-                if (streamUrl.isBlank()) {
+                val candidates = mutableListOf<CapturedStreamCandidate>()
+                if (explicitStreamUrl.isNotBlank() && !explicitStreamUrl.startsWith("http://127.0.0.1:", true)) {
+                    candidates.add(
+                        CapturedStreamCandidate(
+                            url = explicitStreamUrl.trim(),
+                            referer = explicitReferer.ifBlank { movie.pageUrl },
+                            headers = buildDownloadHeaders(explicitReferer.ifBlank { movie.pageUrl }, explicitStreamUrl.trim()),
+                            score = 100
+                        )
+                    )
+                }
+                OmniBeatDetectedStreamCache.getCandidates(movie.pageUrl).forEach { cand ->
+                    if (candidates.none { it.url.equals(cand.url, true) }) candidates.add(cand)
+                }
+                if (cached != null && cached.streamUrl.isNotBlank() && candidates.none { it.url.equals(cached.streamUrl, true) }) {
+                    candidates.add(
+                        CapturedStreamCandidate(
+                            url = cached.streamUrl,
+                            referer = cached.referer.ifBlank { movie.pageUrl },
+                            headers = cached.headers.ifEmpty { buildDownloadHeaders(cached.referer.ifBlank { movie.pageUrl }, cached.streamUrl) },
+                            score = 80
+                        )
+                    )
+                }
+
+                var verified: ProbedStream? = null
+                for (cand in candidates.take(8)) {
+                    if (!isActive) throw CancellationException()
+                    verified = probeStreamCandidate(cand.url, cand.referer, cand.headers)
+                    if (verified != null) break
+                }
+
+                if (verified == null) {
                     val orderedServers = buildList {
                         detail.servers.getOrNull(serverIndex)?.let { add(it) }
                         detail.servers.forEachIndexed { i, s -> if (i != serverIndex) add(s) }
                     }
-                    for (srv in orderedServers.take(4)) {
+                    for (srv in orderedServers.take(5)) {
                         if (!isActive) throw CancellationException()
-                        val embedUrl = DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, movie.pageUrl)
-                        if (embedUrl.isBlank()) continue
-                        if (looksLikeDirectVideoUrl(embedUrl)) {
-                            streamUrl = embedUrl
-                            referer = movie.pageUrl
-                            break
+                        val rawUrl = DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, movie.pageUrl)
+                        if (rawUrl.isBlank()) continue
+
+                        val plan = runCatching {
+                            OmniBeatAdaptiveStreamRouter.resolveOptimalPlan(
+                                rawUrl = rawUrl,
+                                referer = movie.pageUrl,
+                                sourceBaseUrl = source.baseUrl,
+                                isHeadlessHint = srv.isHeadlessPageExtractor
+                            )
+                        }.getOrNull()
+
+                        if (plan != null) {
+                            plan.detectedSubtitles.forEach { if (it !in candidateSubUrls) candidateSubUrls.add(it) }
+                            val realUpstream = if (plan.playableUrl.startsWith("http://127.0.0.1:", true)) {
+                                OmniBeatLocalStreamProxy.resolveOriginalUrl(plan.playableUrl).ifBlank { plan.originalUrl }
+                            } else {
+                                plan.playableUrl
+                            }
+                            if (realUpstream.startsWith("http", true)) {
+                                val probeHdrs = plan.headers.ifEmpty { buildDownloadHeaders(plan.referer.ifBlank { movie.pageUrl }, realUpstream) }
+                                verified = probeStreamCandidate(realUpstream, plan.referer.ifBlank { movie.pageUrl }, probeHdrs)
+                                if (verified != null) break
+                            }
                         }
-                        val extracted = DooPlayMoviesRepository.extractDirectMediaFromEmbed(embedUrl, movie.pageUrl)
+
+                        val extracted = DooPlayMoviesRepository.extractDirectMediaFromEmbed(rawUrl, movie.pageUrl)
                         if (extracted != null) {
                             extracted.subtitleUrls.forEach { if (it !in candidateSubUrls) candidateSubUrls.add(it) }
                             if (extracted.streamUrl.isNotBlank()) {
-                                streamUrl = extracted.streamUrl
-                                referer = extracted.referer.ifBlank { embedUrl }
-                                OmniBeatDetectedStreamCache.recordStream(movie.pageUrl, streamUrl, referer)
-                                break
+                                val ref = extracted.referer.ifBlank { rawUrl }
+                                verified = probeStreamCandidate(extracted.streamUrl, ref, buildDownloadHeaders(ref, extracted.streamUrl))
+                                if (verified != null) break
                             }
                         }
                     }
                 }
 
-                if (streamUrl.isBlank()) {
+                if (verified == null) {
                     _lastNotice.value = if (isEn) {
-                        "Play the movie for 2 seconds first so OmniBeat captures the stream, then tap Download inside the player."
+                        "Play the video for 2 seconds first so the stream is detected, then tap Download."
                     } else {
-                        "פתח את הסרט ל-2 שניות בנגן כדי לאתר את הזרם ולחץ הורדה מתוך הנגן."
+                        "נגן את הסרט ל-2 שניות כדי שהזרם יזוהה, ואז לחץ שוב על הורדה."
                     }
                     return@launch
                 }
+
+                val workingUrl = verified.url
+                val workingHeaders = verified.headers
+                val workingReferer = workingHeaders.keys.firstOrNull { it.equals("Referer", true) }?.let { workingHeaders[it] }.orEmpty()
+                    .ifBlank { movie.pageUrl }
+                OmniBeatDetectedStreamCache.recordStream(movie.pageUrl, workingUrl, workingReferer, workingHeaders)
 
                 val moviesDir = File(appCtx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: appCtx.filesDir, "omnibeat_offline_movies")
                     .apply { if (!exists()) mkdirs() }
                 val safeBaseName = sanitizeFileName(movie.title.ifBlank { "OmniBeat_Movie" })
                 val filePrefix = "${safeBaseName}_${Integer.toHexString(movie.id.hashCode())}"
-                val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
-                val ext = when {
-                    isHls -> "ts"
-                    streamUrl.contains(".webm", ignoreCase = true) -> "webm"
-                    streamUrl.contains(".mkv", ignoreCase = true) -> "mkv"
+
+                val hlsUsesFmp4 = verified.isHls && verified.initialManifest.contains("#EXT-X-MAP:", ignoreCase = true)
+                var ext = when {
+                    verified.isHls && hlsUsesFmp4 -> "mp4"
+                    verified.isHls -> "ts"
+                    verified.contentType.contains("webm", true) || workingUrl.contains(".webm", true) -> "webm"
+                    verified.contentType.contains("matroska", true) || workingUrl.contains(".mkv", true) -> "mkv"
                     else -> "mp4"
                 }
-                val tempVideo = File(moviesDir, "$filePrefix.$ext.part")
-                val finalVideo = File(moviesDir, "$filePrefix.$ext")
+
+                val tempVideo = File(moviesDir, "$filePrefix.download.part")
                 if (tempVideo.exists()) tempVideo.delete()
 
-                val downloadedBytes = if (isHls) {
+                val dlOutcome = if (verified.isHls) {
                     downloadHlsStreamTurbo(
-                        m3u8Url = streamUrl,
-                        referer = referer,
+                        m3u8Url = workingUrl,
+                        initialManifest = verified.initialManifest,
+                        headers = workingHeaders,
                         outFile = tempVideo,
                         movieId = movie.id,
                         title = movie.title,
@@ -1409,20 +1553,26 @@ object OmniBeatMovieDownloadManager {
                         isEn = isEn
                     )
                 } else {
-                    downloadDirectVideoTurbo(
-                        url = streamUrl,
-                        referer = referer,
+                    val bytes = downloadDirectVideoTurbo(
+                        url = workingUrl,
+                        headers = workingHeaders,
                         outFile = tempVideo,
                         movieId = movie.id,
                         title = movie.title,
                         includeSubtitles = includeSubtitles,
                         isEn = isEn
                     )
+                    bytes to false
                 }
 
+                val downloadedBytes = dlOutcome.first
+                val resolvedFmp4 = dlOutcome.second
+                if (verified.isHls && resolvedFmp4) ext = "mp4"
+
+                val finalVideo = File(moviesDir, "$filePrefix.$ext")
                 if (downloadedBytes <= 8_192L || !tempVideo.exists()) {
                     tempVideo.delete()
-                    _lastNotice.value = if (isEn) "Download failed. Try switching server." else "ההורדה נכשלה. נסה להחליף שרת הזרמה."
+                    _lastNotice.value = if (isEn) "Download failed on this server. Try switching server." else "ההורדה נכשלה בשרת זה. נסה להחליף שרת."
                     return@launch
                 }
                 if (finalVideo.exists()) finalVideo.delete()
@@ -1440,7 +1590,7 @@ object OmniBeatMovieDownloadManager {
                             movieId = movie.id,
                             title = movie.title,
                             progressPct = 97,
-                            statusLabel = if (isEn) "Fetching subtitles..." else "מוריד ושומר כתוביות...",
+                            statusLabel = if (isEn) "Saving subtitles..." else "שומר כתוביות...",
                             includesSubtitles = true,
                             downloadedBytes = downloadedBytes,
                             totalBytes = downloadedBytes
@@ -1450,7 +1600,7 @@ object OmniBeatMovieDownloadManager {
                         detail = detail,
                         preferredTrack = preferredSubtitleTrack,
                         candidateSubUrls = candidateSubUrls,
-                        referer = referer
+                        referer = workingReferer
                     )
                     if (srtTextAndLabel != null) {
                         val subFile = File(moviesDir, "$filePrefix.srt")
@@ -1466,7 +1616,7 @@ object OmniBeatMovieDownloadManager {
                         movieId = movie.id,
                         title = movie.title,
                         progressPct = 99,
-                        statusLabel = if (isEn) "Saving to device Downloads..." else "שומר לתיקיית ההורדות במכשיר...",
+                        statusLabel = if (isEn) "Saving to Downloads..." else "שומר לתיקיית ההורדות...",
                         includesSubtitles = savedSubCues,
                         downloadedBytes = downloadedBytes,
                         totalBytes = downloadedBytes
@@ -1500,27 +1650,139 @@ object OmniBeatMovieDownloadManager {
 
                 _lastNotice.value = when {
                     includeSubtitles && savedSubCues -> if (isEn) {
-                        "Downloaded \"${movie.title}\" + subtitles to device!"
+                        "Downloaded \"${movie.title}\" + subtitles!"
                     } else {
-                        "\"${movie.title}\" הורד למכשיר כולל כתוביות!"
+                        "\"${movie.title}\" הורד בהצלחה כולל כתוביות!"
                     }
-                    includeSubtitles && !savedSubCues -> if (isEn) {
-                        "Downloaded \"${movie.title}\" (no external subtitle track found)."
-                    } else {
-                        "\"${movie.title}\" הורד למכשיר (לא נמצא קובץ כתוביות נפרד)."
-                    }
-                    else -> if (isEn) "Downloaded \"${movie.title}\" to device!" else "\"${movie.title}\" הורד למכשיר בהצלחה!"
+                    else -> if (isEn) "Downloaded \"${movie.title}\"!" else "\"${movie.title}\" הורד בהצלחה למכשיר!"
                 }
             } catch (_: CancellationException) {
                 _lastNotice.value = if (isEn) "Download cancelled" else "ההורדה בוטלה"
             } catch (_: Throwable) {
-                _lastNotice.value = if (isEn) "Download error. Try another server." else "שגיאה בהורדת הסרט. נסה שרת אחר."
+                _lastNotice.value = if (isEn) "Download failed. Try another server." else "שגיאה בהורדה. נסה שרת אחר."
             } finally {
                 activeJobs.remove(movie.id)
                 _activeDownloads.update { it - movie.id }
             }
         }
         activeJobs[movie.id] = job
+    }
+
+    private fun buildDownloadHeaders(referer: String, url: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        out["User-Agent"] = DooPlayMoviesRepository.MOBILE_UA
+        if (referer.isNotBlank()) {
+            out["Referer"] = referer
+            runCatching { Uri.parse(referer) }.getOrNull()?.let { u ->
+                if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) {
+                    out["Origin"] = "${u.scheme}://${u.authority}"
+                }
+            }
+        }
+        runCatching { CookieManager.getInstance().getCookie(url) }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { out["Cookie"] = it }
+        return out
+    }
+
+    private fun applyDownloadHeaders(rb: Request.Builder, headers: Map<String, String>, url: String) {
+        var hasUa = false
+        var hasCookie = false
+        headers.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                rb.header(k, v)
+                if (k.equals("User-Agent", true)) hasUa = true
+                if (k.equals("Cookie", true)) hasCookie = true
+            }
+        }
+        if (!hasUa) rb.header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+        if (!hasCookie) {
+            runCatching { CookieManager.getInstance().getCookie(url) }
+                .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
+        }
+    }
+
+    private fun probeStreamCandidate(
+        url: String,
+        referer: String,
+        capturedHeaders: Map<String, String>
+    ): ProbedStream? {
+        val baseHdrs = if (capturedHeaders.isNotEmpty()) LinkedHashMap(capturedHeaders) else LinkedHashMap(buildDownloadHeaders(referer, url))
+        val noOriginHdrs = LinkedHashMap<String, String>().apply {
+            baseHdrs.forEach { (k, v) -> if (!k.equals("Origin", true)) put(k, v) }
+        }
+        val cleanHdrs = mapOf("User-Agent" to DooPlayMoviesRepository.MOBILE_UA)
+        val headerProfiles = listOf(baseHdrs, noOriginHdrs, cleanHdrs)
+
+        for (hdrs in headerProfiles) {
+            val res = runCatching {
+                val rb = Request.Builder()
+                    .url(url)
+                    .header("Range", "bytes=0-8191")
+                applyDownloadHeaders(rb, hdrs, url)
+                dlHttp.newCall(rb.build()).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return@use null
+                    val finalUrl = resp.request.url.toString()
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    val cl = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val cr = resp.header("Content-Range").orEmpty()
+                    val totalFromCr = cr.substringAfter("/", "").trim().toLongOrNull() ?: -1L
+                    val bodyStream = resp.body?.byteStream() ?: return@use null
+                    val peekBuf = ByteArray(8192)
+                    var totalRead = 0
+                    while (totalRead < peekBuf.size) {
+                        val r = bodyStream.read(peekBuf, totalRead, peekBuf.size - totalRead)
+                        if (r <= 0) break
+                        totalRead += r
+                    }
+                    val peekText = if (totalRead > 0) String(peekBuf, 0, minOf(totalRead, 1024), Charsets.UTF_8).trimStart() else ""
+
+                    if (peekText.startsWith("#EXTM3U", ignoreCase = true) ||
+                        ct.contains("mpegurl") || ct.contains("vnd.apple.mpegurl")
+                    ) {
+                        val fullManifest = if (totalRead < peekBuf.size && peekText.startsWith("#EXTM3U", true)) {
+                            String(peekBuf, 0, totalRead, Charsets.UTF_8)
+                        } else {
+                            fetchTextWithHeaders(finalUrl, hdrs).orEmpty()
+                        }
+                        if (fullManifest.contains("#EXTM3U", ignoreCase = true)) {
+                            return@use ProbedStream(
+                                url = finalUrl,
+                                isHls = true,
+                                headers = hdrs,
+                                initialManifest = fullManifest,
+                                contentType = ct
+                            )
+                        }
+                        return@use null
+                    }
+
+                    val lowPeek = peekText.lowercase()
+                    if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("javascript") || ct.contains("image/") ||
+                        lowPeek.startsWith("<!doctype") || lowPeek.startsWith("<html") || lowPeek.startsWith("{")
+                    ) {
+                        return@use null
+                    }
+
+                    val isVideoBinary = ct.startsWith("video/") ||
+                        ct.contains("octet-stream") ||
+                        ct.contains("matroska") ||
+                        ct.contains("binary") ||
+                        looksLikeDirectVideoUrl(finalUrl)
+                    val knownSize = maxOf(totalFromCr, cl)
+                    if (isVideoBinary && (knownSize < 0L || knownSize > 32_768L)) {
+                        return@use ProbedStream(
+                            url = finalUrl,
+                            isHls = false,
+                            headers = hdrs,
+                            contentType = ct
+                        )
+                    }
+                    null
+                }
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return null
     }
 
     private suspend fun resolveSubtitleSrtForDownload(
@@ -1566,15 +1828,14 @@ object OmniBeatMovieDownloadManager {
 
     private suspend fun downloadDirectVideoTurbo(
         url: String,
-        referer: String,
+        headers: Map<String, String>,
         outFile: File,
         movieId: String,
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
     ): Long = withContext(Dispatchers.IO) {
-        val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
-        val probe = probeRangeSupport(url, referer, cookieStr)
+        val probe = probeRangeSupport(url, headers)
         val totalLen = probe.first
         val supportsRange = probe.second
 
@@ -1595,8 +1856,7 @@ object OmniBeatMovieDownloadManager {
                             if (rangeStart > rangeEnd) return@async true
                             downloadByteRangeWithRetries(
                                 url = url,
-                                referer = referer,
-                                cookieStr = cookieStr,
+                                headers = headers,
                                 outFile = outFile,
                                 startByte = rangeStart,
                                 endByte = rangeEnd,
@@ -1621,15 +1881,9 @@ object OmniBeatMovieDownloadManager {
             outFile.delete()
         }
 
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-            .apply {
-                if (referer.isNotBlank()) header("Referer", referer)
-                if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
-            }
-            .build()
-        dlHttp.newCall(req).execute().use { resp ->
+        val rb = Request.Builder().url(url)
+        applyDownloadHeaders(rb, headers, url)
+        dlHttp.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@use 0L
             val body = resp.body ?: return@use 0L
             val total = body.contentLength()
@@ -1657,18 +1911,11 @@ object OmniBeatMovieDownloadManager {
         }
     }
 
-    private fun probeRangeSupport(url: String, referer: String, cookieStr: String): Pair<Long, Boolean> {
+    private fun probeRangeSupport(url: String, headers: Map<String, String>): Pair<Long, Boolean> {
         return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                .header("Range", "bytes=0-0")
-                .apply {
-                    if (referer.isNotBlank()) header("Referer", referer)
-                    if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
-                }
-                .build()
-            dlHttp.newCall(req).execute().use { resp ->
+            val rb = Request.Builder().url(url).header("Range", "bytes=0-0")
+            applyDownloadHeaders(rb, headers, url)
+            dlHttp.newCall(rb.build()).execute().use { resp ->
                 if (resp.code == 206) {
                     val cr = resp.header("Content-Range").orEmpty()
                     val total = cr.substringAfter("/", "").trim().toLongOrNull() ?: 0L
@@ -1683,8 +1930,7 @@ object OmniBeatMovieDownloadManager {
 
     private suspend fun downloadByteRangeWithRetries(
         url: String,
-        referer: String,
-        cookieStr: String,
+        headers: Map<String, String>,
         outFile: File,
         startByte: Long,
         endByte: Long,
@@ -1703,16 +1949,9 @@ object OmniBeatMovieDownloadManager {
         while (cursor <= endByte && attempt < 4 && isActive) {
             attempt++
             val success = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                    .header("Range", "bytes=$cursor-$endByte")
-                    .apply {
-                        if (referer.isNotBlank()) header("Referer", referer)
-                        if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
-                    }
-                    .build()
-                dlHttp.newCall(req).execute().use { resp ->
+                val rb = Request.Builder().url(url).header("Range", "bytes=$cursor-$endByte")
+                applyDownloadHeaders(rb, headers, url)
+                dlHttp.newCall(rb.build()).execute().use { resp ->
                     if (resp.code != 206 && !(cursor == 0L && resp.isSuccessful)) return@use false
                     val body = resp.body ?: return@use false
                     RandomAccessFile(outFile, "rw").use { raf ->
@@ -1744,21 +1983,22 @@ object OmniBeatMovieDownloadManager {
 
     private suspend fun downloadHlsStreamTurbo(
         m3u8Url: String,
-        referer: String,
+        initialManifest: String,
+        headers: Map<String, String>,
         outFile: File,
         movieId: String,
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
-    ): Long = withContext(Dispatchers.IO) {
+    ): Pair<Long, Boolean> = withContext(Dispatchers.IO) {
         var playlistUrl = m3u8Url
-        var manifest = fetchText(playlistUrl, referer) ?: return@withContext 0L
+        var manifest = initialManifest.ifBlank { fetchTextWithHeaders(playlistUrl, headers) ?: return@withContext (0L to false) }
 
         if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
             val bestVariant = pickBestHlsVariant(manifest, playlistUrl)
             if (bestVariant != null) {
                 playlistUrl = bestVariant
-                manifest = fetchText(playlistUrl, referer) ?: return@withContext 0L
+                manifest = fetchTextWithHeaders(playlistUrl, headers) ?: return@withContext (0L to false)
             }
         }
 
@@ -1784,7 +2024,7 @@ object OmniBeatMovieDownloadManager {
                         val uriM = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)
                         if (uriM != null) {
                             val keyUrl = resolveRelativeUrl(uriM.groupValues[1], playlistUrl)
-                            aesKeyBytes = fetchBytesWithRetry(keyUrl, referer, retries = 3)
+                            aesKeyBytes = fetchBytesWithRetry(keyUrl, headers, retries = 3)
                         }
                         val ivM = Regex("""IV=0x([0-9A-Fa-f]{1,32})""").find(ln)
                         if (ivM != null) {
@@ -1798,8 +2038,9 @@ object OmniBeatMovieDownloadManager {
             }
         }
 
-        if (segmentUrls.isEmpty()) return@withContext 0L
+        if (segmentUrls.isEmpty()) return@withContext (0L to false)
 
+        val isFmp4 = initMapUrl.isNotBlank()
         val totalSegs = segmentUrls.size
         val workerCount = minOf(16, totalSegs)
         val maxWindowAhead = 24
@@ -1815,7 +2056,7 @@ object OmniBeatMovieDownloadManager {
 
         BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
             if (initMapUrl.isNotBlank()) {
-                fetchBytesWithRetry(initMapUrl, referer, retries = 3)?.let { mapBytes ->
+                fetchBytesWithRetry(initMapUrl, headers, retries = 3)?.let { mapBytes ->
                     output.write(mapBytes)
                     totalCopied.addAndGet(mapBytes.size.toLong())
                 }
@@ -1833,11 +2074,14 @@ object OmniBeatMovieDownloadManager {
                             }
                             if (!isActive) throw CancellationException()
 
-                            var segData = fetchBytesWithRetry(segmentUrls[idx], referer, retries = 3) ?: ByteArray(0)
+                            var segData = fetchBytesWithRetry(segmentUrls[idx], headers, retries = 3) ?: ByteArray(0)
                             val key = aesKeyBytes
                             if (key != null && key.size == 16 && segData.isNotEmpty()) {
                                 val iv = explicitIv ?: sequenceToIvBytes(mediaSeq + idx.toLong())
                                 segData = decryptAes128Cbc(segData, key, iv)
+                            }
+                            if (!isFmp4 && segData.size > 376) {
+                                segData = stripFakeMpegTsPrefix(segData)
                             }
                             readyMap[idx] = segData
                             val doneCount = completedSegs.incrementAndGet()
@@ -1862,7 +2106,7 @@ object OmniBeatMovieDownloadManager {
                                             movieId = movieId,
                                             title = title,
                                             progressPct = pct,
-                                            statusLabel = if (isEn) "Turbo $lbl" else "הורדה מהירה $lbl",
+                                            statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
                                             includesSubtitles = includeSubtitles,
                                             downloadedBytes = bytesSoFar,
                                             totalBytes = 0L
@@ -1886,18 +2130,26 @@ object OmniBeatMovieDownloadManager {
             }
             output.flush()
         }
-        totalCopied.get()
+        totalCopied.get() to isFmp4
     }
 
-    private suspend fun fetchBytesWithRetry(url: String, referer: String, retries: Int = 3): ByteArray? {
+    private fun stripFakeMpegTsPrefix(data: ByteArray): ByteArray {
+        if (data[0] == 0x47.toByte() && data[188] == 0x47.toByte()) return data
+        val limit = minOf(512, data.size - 377)
+        for (offset in 1..limit) {
+            if (data[offset] == 0x47.toByte() && data[offset + 188] == 0x47.toByte() && data[offset + 376] == 0x47.toByte()) {
+                return data.copyOfRange(offset, data.size)
+            }
+        }
+        return data
+    }
+
+    private suspend fun fetchBytesWithRetry(url: String, headers: Map<String, String>, retries: Int = 3): ByteArray? {
         for (attempt in 1..retries) {
             val res = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
-                    .build()
-                dlHttp.newCall(req).execute().use { resp ->
+                val rb = Request.Builder().url(url)
+                applyDownloadHeaders(rb, headers, url)
+                dlHttp.newCall(rb.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     resp.body?.bytes()
                 }
@@ -1953,7 +2205,7 @@ object OmniBeatMovieDownloadManager {
                 movieId = movieId,
                 title = title,
                 progressPct = pct,
-                statusLabel = if (isEn) "Turbo $lbl" else "הורדה מהירה $lbl",
+                statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
                 includesSubtitles = includeSubtitles,
                 downloadedBytes = copied,
                 totalBytes = total.coerceAtLeast(0L)
@@ -1985,14 +2237,11 @@ object OmniBeatMovieDownloadManager {
         return bestUrl
     }
 
-    private fun fetchText(url: String, referer: String): String? {
+    private fun fetchTextWithHeaders(url: String, headers: Map<String, String>): String? {
         return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                .apply { if (referer.isNotBlank()) header("Referer", referer) }
-                .build()
-            dlHttp.newCall(req).execute().use { resp ->
+            val rb = Request.Builder().url(url)
+            applyDownloadHeaders(rb, headers, url)
+            dlHttp.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 resp.body?.string()
             }
@@ -2274,9 +2523,9 @@ object DooPlayMoviesRepository {
             val fallbackEmbeds = buildDirectEmbedServers(fallbackImdb, fallbackTmdb, movie.isSeries)
             val finalFallback = fallbackEmbeds + MovieServerOption(
                 id = "headless_dooplay_extractor",
-                label = "חילוץ רקע מהמקור (עברית)",
+                label = "שרת מקור (עברית)",
                 quality = movie.quality.ifBlank { "HD" },
-                langLabel = "חילוץ רקע",
+                langLabel = "עברית",
                 embedUrl = movie.pageUrl,
                 isHeadlessPageExtractor = true
             )
@@ -2382,9 +2631,9 @@ object DooPlayMoviesRepository {
         if (!hasDirectHebrewSource && (loggedIn || hasVisibleDriveBlock || resolvedServers.isEmpty())) {
             val headlessOpt = MovieServerOption(
                 id = "headless_dooplay_extractor",
-                label = "חילוץ Google Drive מהמקור (עברית)",
+                label = "Google Drive (עברית)",
                 quality = movie.quality.ifBlank { "HD" },
-                langLabel = "עברית (חילוץ)",
+                langLabel = "עברית",
                 embedUrl = movie.pageUrl,
                 isHeadlessPageExtractor = true
             )
@@ -3023,7 +3272,8 @@ object DooPlayMoviesRepository {
         val bestImdbFirst = imdbId.ifBlank { tmdbId }
         if (bestAnyId.isBlank()) return out
 
-        // 1. Active verified 2026 streaming embed servers
+        // Interleaved independent providers so if one backend lacks a title (MEDIA NOT FOUND),
+        // auto-failover immediately tries a completely different catalog backend!
         out.add(
             MovieServerOption(
                 id = "direct_vidsrcme_$bestImdbFirst",
@@ -3031,24 +3281,6 @@ object DooPlayMoviesRepository {
                 quality = "HD",
                 langLabel = "נגן ישיר",
                 embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "direct_vidsrc_embed_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "direct_vidsrc_to_$bestAnyId",
-                label = "שרת ישיר ${out.size + 1} (VidSrc TO)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc.to/embed/$media/$bestAnyId"
             )
         )
         if (tmdbId.isNotBlank()) {
@@ -3072,13 +3304,35 @@ object DooPlayMoviesRepository {
                 embedUrl = "https://player.autoembed.cc/embed/$media/$bestAnyId"
             )
         )
+        if (tmdbId.isNotBlank()) {
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidfast_$tmdbId",
+                    label = "שרת ישיר ${out.size + 1} (VidFast)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = if (isSeries) "https://vidfast.pro/tv/$tmdbId/1/1?autoPlay=true"
+                        else "https://vidfast.pro/movie/$tmdbId?autoPlay=true"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidlink_$tmdbId",
+                    label = "שרת ישיר ${out.size + 1} (VidLink)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = if (isSeries) "https://vidlink.pro/tv/$tmdbId/1/1"
+                        else "https://vidlink.pro/movie/$tmdbId"
+                )
+            )
+        }
         out.add(
             MovieServerOption(
-                id = "direct_vidsrc_icu_$bestAnyId",
-                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
+                id = "direct_vidsrc_to_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc TO)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
+                embedUrl = "https://vidsrc.to/embed/$media/$bestAnyId"
             )
         )
         if (tmdbId.isNotBlank()) {
@@ -3094,15 +3348,43 @@ object DooPlayMoviesRepository {
             )
             out.add(
                 MovieServerOption(
-                    id = "direct_vidfast_$tmdbId",
-                    label = "שרת ישיר ${out.size + 1} (VidFast)",
+                    id = "direct_moviesapi_$tmdbId",
+                    label = "שרת ישיר ${out.size + 1} (MoviesAPI)",
                     quality = "HD",
                     langLabel = "גיבוי",
-                    embedUrl = if (isSeries) "https://vidfast.pro/tv/$tmdbId/1/1?autoPlay=true"
-                        else "https://vidfast.pro/movie/$tmdbId?autoPlay=true"
+                    embedUrl = if (isSeries) "https://moviesapi.club/tv/$tmdbId-1-1"
+                        else "https://moviesapi.club/movie/$tmdbId"
                 )
             )
         }
+        out.add(
+            MovieServerOption(
+                id = "direct_embedsu_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (EmbedSU)",
+                quality = "HD",
+                langLabel = "גיבוי",
+                embedUrl = if (isSeries) "https://embed.su/embed/tv/$bestAnyId/1/1"
+                    else "https://embed.su/embed/movie/$bestAnyId"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_icu_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
+                quality = "HD",
+                langLabel = "גיבוי",
+                embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_embed_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
+                quality = "HD",
+                langLabel = "גיבוי",
+                embedUrl = "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst"
+            )
+        )
         return out
     }
 
@@ -3332,10 +3614,10 @@ enum class MovieStreamOrigin(val labelHe: String, val labelEn: String, val short
 }
 
 enum class MovieStreamTransport(val labelHe: String, val labelEn: String) {
-    TURBO_PROXY_NATIVE("פרוקסי טורבו + נגן טבעי HD", "Turbo Proxy + Native HD"),
-    HLS_PROXY_NATIVE("פרוקסי HLS מקבילי + נגן טבעי", "Parallel HLS Proxy + Native"),
-    HARDENED_WEBVIEW("Chromium נקי ללא פרסומות", "Hardened Zero-Ad Chromium"),
-    HEADLESS_EXTRACTOR("חילוץ רקע חכם (ללא אתר)", "Headless Smart Extractor"),
+    TURBO_PROXY_NATIVE("נגן טבעי HD", "Native HD"),
+    HLS_PROXY_NATIVE("הזרמת HLS", "HLS Stream"),
+    HARDENED_WEBVIEW("נגן ישיר", "Direct Player"),
+    HEADLESS_EXTRACTOR("טעינה אוטומטית", "Auto Load"),
     TELEGRAM_EXTERNAL_APP("טלגרם (פתיחה באפליקציה)", "Telegram App Handoff");
 
     fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
@@ -3361,7 +3643,9 @@ data class AdaptiveStreamPlan(
     val strategyLabelEn: String = "",
     val probeLatencyMs: Long = 0L,
     val detectedSubtitles: List<String> = emptyList(),
-    val canOpenExternally: Boolean = false
+    val canOpenExternally: Boolean = false,
+    val isUnavailable: Boolean = false,
+    val unavailableReason: String = ""
 ) {
     fun summaryBadge(isEn: Boolean): String {
         val strat = if (isEn) strategyLabelEn.ifBlank { transport.labelEn } else strategyLabelHe.ifBlank { transport.labelHe }
@@ -3443,6 +3727,16 @@ object OmniBeatLocalStreamProxy {
         val token = "h${tokenSeq.incrementAndGet()}_${Integer.toHexString(m3u8Url.hashCode())}"
         streamMap[token] = ProxyEntry(targetUrl = m3u8Url, headers = headers, isHls = true)
         return "http://127.0.0.1:$port/hls/$token/index.m3u8"
+    }
+
+    fun resolveOriginalUrl(localProxyUrl: String): String {
+        val path = runCatching { Uri.parse(localProxyUrl).path.orEmpty() }.getOrDefault("")
+        val token = when {
+            path.startsWith("/stream/") -> path.removePrefix("/stream/").substringBefore("/")
+            path.startsWith("/hls/") -> path.removePrefix("/hls/").substringBefore("/")
+            else -> ""
+        }
+        return if (token.isNotBlank()) streamMap[token]?.targetUrl.orEmpty() else ""
     }
 
     private fun pruneOldStreams() {
@@ -3831,8 +4125,89 @@ object OmniBeatAdaptiveStreamRouter {
 
     private val JS_ONLY_EMBED_HOSTS = listOf(
         "vidsrc", "vsrc.su", "vsembed", "pstream.org", "autoembed", "vidfast", "vidlink",
-        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc"
+        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc",
+        "moviesapi.club", "videasy.net"
     )
+
+    private val DEAD_MEDIA_SIGNATURES = listOf(
+        "media not found", "movie not found", "video not found", "not found!",
+        "this media is unavailable", "this content is unavailable", "this movie is not available",
+        "this video is unavailable", "we couldn't find this content", "couldn't find this content",
+        "could not find this content", "no sources found", "no streams found",
+        "no servers found", "source not found", "file was deleted", "content not available",
+        "404 not found", "error 404", "page not found", "file not found"
+    )
+
+    private val preflightHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
+            .build()
+    }
+
+    suspend fun isSubframeDeadMedia(url: String, referer: String = ""): String? = withContext(Dispatchers.IO) {
+        probeEmbedDeadReason(url, referer, maxHops = 1)
+    }
+
+    private fun probeEmbedDeadReason(url: String, referer: String, maxHops: Int = 1): String? {
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
+        return runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+            if (referer.isNotBlank()) rb.header("Referer", referer)
+            runCatching { CookieManager.getInstance().getCookie(url) }
+                .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
+
+            preflightHttp.newCall(rb.build()).execute().use { resp ->
+                if (resp.code == 404 || resp.code == 410 || resp.code >= 500) {
+                    return@use "HTTP ${resp.code}"
+                }
+                if (!resp.isSuccessful) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (!ct.contains("html") && !ct.contains("text/plain") && !ct.contains("json")) return@use null
+                val body = resp.body?.string().orEmpty().take(48_000)
+                if (body.isBlank()) return@use null
+                val strippedText = body
+                    .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""<[^>]+>"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .lowercase()
+
+                for (sig in DEAD_MEDIA_SIGNATURES) {
+                    if (strippedText.contains(sig)) return@use sig.uppercase()
+                }
+
+                // Follow 1 inner player iframe hop (e.g. vidsrcme.ru -> cloudnestra.com/rcp/...)
+                if (maxHops > 0) {
+                    val iframeM = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(body)
+                    val rawInner = iframeM?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    if (rawInner.isNotBlank() && !rawInner.startsWith("about:", true) && !rawInner.startsWith("javascript:", true)) {
+                        val absInner = when {
+                            rawInner.startsWith("http://", true) || rawInner.startsWith("https://", true) -> rawInner
+                            rawInner.startsWith("//") -> "https:$rawInner"
+                            rawInner.startsWith("/") -> {
+                                val u = Uri.parse(resp.request.url.toString())
+                                "${u.scheme ?: "https"}://${u.authority.orEmpty()}$rawInner"
+                            }
+                            else -> ""
+                        }
+                        if (absInner.startsWith("http", true) && !absInner.contains("cloudflare", true) && !absInner.contains("challenge", true)) {
+                            return@use probeEmbedDeadReason(absInner, resp.request.url.toString(), maxHops = maxHops - 1)
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
 
     fun classifyOrigin(
         url: String,
@@ -3878,12 +4253,12 @@ object OmniBeatAdaptiveStreamRouter {
     }
 
     fun previewStrategyLabel(origin: MovieStreamOrigin, isEn: Boolean): String = when (origin) {
-        MovieStreamOrigin.GOOGLE_DRIVE -> if (isEn) "Direct Drive Bypass + Turbo Proxy" else "עקיפת Drive ישירה + פרוקסי טורבו"
-        MovieStreamOrigin.TELEGRAM -> if (isEn) "Telegram CDN Extract + Turbo Proxy" else "חילוץ טלגרם ישיר + פרוקסי טורבו"
-        MovieStreamOrigin.DIRECT_VIDEO -> if (isEn) "Turbo Range Proxy + Native HD" else "פרוקסי טורבו + נגן טבעי HD"
-        MovieStreamOrigin.HLS_ADAPTIVE -> if (isEn) "Parallel HLS Prefetch Engine" else "מנוע HLS עם Prefetch מקבילי"
-        MovieStreamOrigin.EMBED_PLAYER -> if (isEn) "Hardened Zero-Ad Chromium" else "מנוע Chromium נקי ללא פרסומות"
-        MovieStreamOrigin.WEBSITE_PAGE -> if (isEn) "Headless Background Extractor" else "חילוץ רקע אוטומטי (ללא מסך אתר)"
+        MovieStreamOrigin.GOOGLE_DRIVE -> if (isEn) "Direct HD" else "הזרמה ישירה"
+        MovieStreamOrigin.TELEGRAM -> if (isEn) "Direct HD" else "הזרמה ישירה"
+        MovieStreamOrigin.DIRECT_VIDEO -> if (isEn) "Native HD" else "נגן טבעי HD"
+        MovieStreamOrigin.HLS_ADAPTIVE -> if (isEn) "Fast HLS" else "הזרמת HLS"
+        MovieStreamOrigin.EMBED_PLAYER -> if (isEn) "Direct Player" else "נגן ישיר"
+        MovieStreamOrigin.WEBSITE_PAGE -> if (isEn) "Auto Stream" else "הזרמה אוטומטית"
         MovieStreamOrigin.LOCAL_OFFLINE -> if (isEn) "Native Offline Player" else "נגן מקומי ישיר"
     }
 
@@ -3959,8 +4334,8 @@ object OmniBeatAdaptiveStreamRouter {
                 fallbackEmbedUrl = previewFallback,
                 referer = "https://drive.google.com/",
                 headers = hdrs,
-                strategyLabelHe = "Google Drive טורבו HD",
-                strategyLabelEn = "Google Drive Turbo HD",
+                strategyLabelHe = "הזרמה ישירה HD",
+                strategyLabelEn = "Direct HD",
                 probeLatencyMs = System.currentTimeMillis() - t0
             )
         }
@@ -3978,8 +4353,8 @@ object OmniBeatAdaptiveStreamRouter {
                     fallbackEmbedUrl = previewFallback,
                     referer = "https://drive.google.com/",
                     headers = hdrs,
-                    strategyLabelHe = "Drive ישיר + פרוקסי טורבו",
-                    strategyLabelEn = "Direct Drive + Turbo Proxy",
+                    strategyLabelHe = "הזרמה ישירה HD",
+                    strategyLabelEn = "Direct HD",
                     probeLatencyMs = System.currentTimeMillis() - t0
                 )
             }
@@ -3992,8 +4367,8 @@ object OmniBeatAdaptiveStreamRouter {
             playableUrl = previewFallback,
             fallbackEmbedUrl = previewFallback,
             referer = "https://drive.google.com/",
-            strategyLabelHe = "נגן Google Drive נקי",
-            strategyLabelEn = "Clean Google Drive Player",
+            strategyLabelHe = "Google Drive",
+            strategyLabelEn = "Google Drive",
             probeLatencyMs = System.currentTimeMillis() - t0
         )
     }
@@ -4062,8 +4437,8 @@ object OmniBeatAdaptiveStreamRouter {
                 playableUrl = proxied,
                 referer = "https://t.me/",
                 headers = hdrs,
-                strategyLabelHe = "Telegram CDN + פרוקסי טורבו",
-                strategyLabelEn = "Telegram CDN + Turbo Proxy",
+                strategyLabelHe = "הזרמה ישירה HD",
+                strategyLabelEn = "Direct HD",
                 probeLatencyMs = System.currentTimeMillis() - t0,
                 canOpenExternally = true
             )
@@ -4101,8 +4476,8 @@ object OmniBeatAdaptiveStreamRouter {
                     fallbackEmbedUrl = embedPageUrl,
                     referer = "https://t.me/",
                     headers = hdrs,
-                    strategyLabelHe = "חילוץ טלגרם ישיר + טורבו HD",
-                    strategyLabelEn = "Telegram Direct Extract + Turbo HD",
+                    strategyLabelHe = "הזרמה ישירה HD",
+                    strategyLabelEn = "Direct HD",
                     probeLatencyMs = System.currentTimeMillis() - t0,
                     canOpenExternally = true
                 )
@@ -4121,8 +4496,8 @@ object OmniBeatAdaptiveStreamRouter {
                     playableUrl = proxied,
                     referer = referer,
                     headers = hdrs,
-                    strategyLabelHe = "בוט טלגרם + פרוקסי טורבו",
-                    strategyLabelEn = "Telegram Bot + Turbo Proxy",
+                    strategyLabelHe = "הזרמה ישירה HD",
+                    strategyLabelEn = "Direct HD",
                     probeLatencyMs = System.currentTimeMillis() - t0,
                     canOpenExternally = true
                 )
@@ -4171,8 +4546,8 @@ object OmniBeatAdaptiveStreamRouter {
             fallbackEmbedUrl = "",
             referer = referer,
             headers = hdrs,
-            strategyLabelHe = "פרוקסי טורבו Range + נגן טבעי",
-            strategyLabelEn = "Turbo Range Proxy + Native HD",
+            strategyLabelHe = "נגן טבעי HD",
+            strategyLabelEn = "Native HD",
             probeLatencyMs = System.currentTimeMillis() - t0
         )
     }
@@ -4220,8 +4595,8 @@ object OmniBeatAdaptiveStreamRouter {
                 fallbackEmbedUrl = url,
                 referer = referer,
                 headers = hdrs,
-                strategyLabelHe = "HLS טורבו (Prefetch 3x) + טבעי",
-                strategyLabelEn = "HLS Turbo (3x Prefetch) + Native",
+                strategyLabelHe = "HLS מהיר",
+                strategyLabelEn = "Fast HLS",
                 probeLatencyMs = System.currentTimeMillis() - t0
             )
         } else {
@@ -4233,8 +4608,8 @@ object OmniBeatAdaptiveStreamRouter {
                 fallbackEmbedUrl = url,
                 referer = referer,
                 headers = hdrs,
-                strategyLabelHe = "HLS במנוע Chromium MSE",
-                strategyLabelEn = "HLS Chromium MSE",
+                strategyLabelHe = "HLS ישיר",
+                strategyLabelEn = "Direct HLS",
                 probeLatencyMs = System.currentTimeMillis() - t0
             )
         }
@@ -4266,8 +4641,8 @@ object OmniBeatAdaptiveStreamRouter {
                         fallbackEmbedUrl = url,
                         referer = extracted.referer.ifBlank { url },
                         headers = hdrs,
-                        strategyLabelHe = "חולץ HLS ישיר + Prefetch 3x",
-                        strategyLabelEn = "Extracted HLS + 3x Prefetch",
+                        strategyLabelHe = "HLS מהיר",
+                        strategyLabelEn = "Fast HLS",
                         probeLatencyMs = System.currentTimeMillis() - t0,
                         detectedSubtitles = extracted.subtitleUrls
                     )
@@ -4281,8 +4656,8 @@ object OmniBeatAdaptiveStreamRouter {
                         fallbackEmbedUrl = url,
                         referer = extracted.referer.ifBlank { url },
                         headers = hdrs,
-                        strategyLabelHe = "חולץ MP4 ישיר + פרוקסי טורבו",
-                        strategyLabelEn = "Extracted MP4 + Turbo Proxy",
+                        strategyLabelHe = "נגן טבעי HD",
+                        strategyLabelEn = "Native HD",
                         probeLatencyMs = System.currentTimeMillis() - t0,
                         detectedSubtitles = extracted.subtitleUrls
                     )
@@ -4291,6 +4666,22 @@ object OmniBeatAdaptiveStreamRouter {
         }
 
         val hostTag = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("Embed")
+        val deadReason = probeEmbedDeadReason(url, referer.ifBlank { url }, maxHops = 1)
+        if (deadReason != null) {
+            return AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.EMBED_PLAYER,
+                transport = MovieStreamTransport.HARDENED_WEBVIEW,
+                originalUrl = url,
+                playableUrl = url,
+                fallbackEmbedUrl = url,
+                referer = referer,
+                strategyLabelHe = "$hostTag",
+                strategyLabelEn = "$hostTag",
+                probeLatencyMs = System.currentTimeMillis() - t0,
+                isUnavailable = true,
+                unavailableReason = deadReason
+            )
+        }
         return AdaptiveStreamPlan(
             origin = MovieStreamOrigin.EMBED_PLAYER,
             transport = MovieStreamTransport.HARDENED_WEBVIEW,
@@ -4298,8 +4689,8 @@ object OmniBeatAdaptiveStreamRouter {
             playableUrl = url,
             fallbackEmbedUrl = url,
             referer = referer,
-            strategyLabelHe = "מנוע Chromium מואץ ($hostTag)",
-            strategyLabelEn = "Hardened Chromium ($hostTag)",
+            strategyLabelHe = "$hostTag",
+            strategyLabelEn = "$hostTag",
             probeLatencyMs = System.currentTimeMillis() - t0
         )
     }
@@ -4340,8 +4731,8 @@ object OmniBeatAdaptiveStreamRouter {
             originalUrl = url,
             playableUrl = url,
             referer = referer.ifBlank { sourceBaseUrl },
-            strategyLabelHe = "חילוץ רקע חכם מאתר (ללא ממשק אתר)",
-            strategyLabelEn = "Smart Headless Site Extractor",
+            strategyLabelHe = "הזרמה אוטומטית",
+            strategyLabelEn = "Auto Stream",
             probeLatencyMs = System.currentTimeMillis() - t0
         )
     }
