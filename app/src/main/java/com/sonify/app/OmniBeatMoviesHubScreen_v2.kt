@@ -2082,6 +2082,33 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
         function detectDeadServerError() {
             var v = findVideo();
             if (v && ((v.readyState || 0) >= 2 || (isFinite(v.duration) && v.duration > 5))) return '';
+            var docs = collectDocs();
+            var combinedParts = [];
+            for (var d = 0; d < docs.length; d++) {
+                try {
+                    if (docs[d].title) combinedParts.push(docs[d].title);
+                    if (docs[d].body && docs[d].body.innerText) combinedParts.push(docs[d].body.innerText);
+                } catch(e) {}
+            }
+            var combined = combinedParts.join('\n').toLowerCase();
+            var hardErrors = [
+                'connection timed out', 'error code 522', 'error code 521', 'error code 520',
+                'error code 523', 'error code 524', 'error code 502', 'error code 503', 'error code 504',
+                '522: connection timed out', '521: web server is down', '502 bad gateway',
+                '504 gateway', 'host error', 'origin is unreachable', 'web server is down',
+                'visit cloudflare.com for more information', 'this site can\'t be reached',
+                'err_connection_timed_out', 'err_name_not_resolved', 'err_connection_refused',
+                'we couldn\'t find this content', 'couldn\'t find this content',
+                'could not find this content', 'please check back another time',
+                'this content is unavailable', 'this media is unavailable',
+                'this movie is not available', 'this video is unavailable',
+                'media not found', 'movie not found', 'video not found',
+                'no sources found', 'no streams found', 'no servers found',
+                'file was deleted', 'content not available', 'not available right now'
+            ];
+            for (var i = 0; i < hardErrors.length; i++) {
+                if (combined.indexOf(hardErrors[i]) !== -1) return hardErrors[i];
+            }
             var frames = document.querySelectorAll('iframe');
             var hasPlayerFrame = false;
             for (var f = 0; f < frames.length; f++) {
@@ -2091,25 +2118,9 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
                     break;
                 }
             }
-            var title = (document.title || '').toLowerCase();
-            var body = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
-            var combined = title + '\n' + body;
-            var hardErrors = [
-                'connection timed out', 'error code 522', 'error code 521', 'error code 520',
-                'error code 523', 'error code 524', 'error code 502', 'error code 503', 'error code 504',
-                '522: connection timed out', '521: web server is down', '502 bad gateway',
-                '504 gateway', 'host error', 'origin is unreachable', 'web server is down',
-                'visit cloudflare.com for more information', 'this site can\'t be reached',
-                'err_connection_timed_out', 'err_name_not_resolved', 'err_connection_refused'
-            ];
-            for (var i = 0; i < hardErrors.length; i++) {
-                if (combined.indexOf(hardErrors[i]) !== -1) return hardErrors[i];
-            }
             if (!hasPlayerFrame && !v) {
                 var mediaErrors = [
-                    '404 not found', 'page not found', 'movie not found', 'video not found',
-                    'media not found', 'media unavailable', 'file was deleted', 'content not available',
-                    'not available right now', 'no sources found', 'no streams found'
+                    '404 not found', 'page not found', 'file not found', '404 error', 'something went wrong'
                 ];
                 for (var k = 0; k < mediaErrors.length; k++) {
                     if (combined.indexOf(mediaErrors[k]) !== -1) return mediaErrors[k];
@@ -2162,7 +2173,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
             }
         }
 
-        setTimeout(checkHealthOnce, 250);
+        setTimeout(checkHealthOnce, 550);
 
         setTimeout(function() {
             if (reportedError || autoPlayTried) return;
