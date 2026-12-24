@@ -3625,9 +3625,16 @@ fun OmniBeatMovieCinemaPlayer(
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
             if (!nativeHasPrepared) return
-            val nextMs = (vv.currentPosition + (deltaSec * 1000L)).coerceAtLeast(0L).toInt()
+            val baseMs = if (System.currentTimeMillis() < seekGraceUntilMs) currentPosSec * 1000L else vv.currentPosition.toLong()
+            val maxMs = if (durationSec > 0L) durationSec * 1000L else Long.MAX_VALUE
+            val nextMs = (baseMs + (deltaSec * 1000L)).coerceIn(0L, maxMs)
             seekGraceUntilMs = System.currentTimeMillis() + 1_500L
-            runCatching { vv.seekTo(nextMs) }
+            val mp = nativeMediaPlayerRef
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mp != null) {
+                runCatching { mp.seekTo(nextMs, MediaPlayer.SEEK_CLOSEST) }.onFailure { runCatching { vv.seekTo(nextMs.toInt()) } }
+            } else {
+                runCatching { vv.seekTo(nextMs.toInt()) }
+            }
             currentPosSec = (nextMs / 1000L)
         } else {
             execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.seekBy($deltaSec);")
@@ -3637,12 +3644,19 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     fun seekTo(targetSec: Long) {
-        val safeSec = targetSec.coerceAtLeast(0L)
+        val maxSec = if (durationSec > 0L) durationSec else Long.MAX_VALUE
+        val safeSec = targetSec.coerceIn(0L, maxSec)
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
             if (!nativeHasPrepared) return
+            val targetMs = safeSec * 1000L
             seekGraceUntilMs = System.currentTimeMillis() + 1_500L
-            runCatching { vv.seekTo((safeSec * 1000L).toInt()) }
+            val mp = nativeMediaPlayerRef
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mp != null) {
+                runCatching { mp.seekTo(targetMs, MediaPlayer.SEEK_CLOSEST) }.onFailure { runCatching { vv.seekTo(targetMs.toInt()) } }
+            } else {
+                runCatching { vv.seekTo(targetMs.toInt()) }
+            }
             currentPosSec = safeSec
         } else {
             execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.seekTo($safeSec);")
@@ -5281,13 +5295,23 @@ fun OmniBeatOfflineMoviePlayer(
 
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
-    val isLiked = likedMovies.any { it.pageUrl == record.movie.pageUrl }
+
+    var activeRecord by remember(record.videoFilePath) { mutableStateOf(record) }
+    var isCheckingOrRepairing by remember(record.videoFilePath) { mutableStateOf(true) }
+    var isRepairingSeekIndex by remember(record.videoFilePath) { mutableStateOf(false) }
+    var repairPct by remember(record.videoFilePath) { mutableIntStateOf(0) }
+
+    val isLiked = likedMovies.any { it.pageUrl == activeRecord.movie.pageUrl }
 
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var hasPrepared by remember(activeRecord.videoFilePath) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosSec by remember { mutableLongStateOf(initialResumeSec) }
+    var seekGraceUntilMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
     var isLandscape by remember { mutableStateOf(true) }
@@ -5305,16 +5329,39 @@ fun OmniBeatOfflineMoviePlayer(
     var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(record.subtitleFilePath) {
-        if (record.subtitleFilePath.isNotBlank()) {
+    // One-time automatic lossless seek-index repair for previously downloaded .ts / fragmented .mp4 files
+    LaunchedEffect(record.videoFilePath) {
+        isCheckingOrRepairing = true
+        isRepairingSeekIndex = false
+        repairPct = 0
+        val needsFix = withContext(Dispatchers.IO) {
+            OmniBeatMovieDownloadManager.needsSeekIndexRepair(File(record.videoFilePath))
+        }
+        if (needsFix) {
+            isRepairingSeekIndex = true
+            val fixed = OmniBeatMovieDownloadManager.ensureSeekableOfflineRecord(
+                context = context,
+                record = record,
+                onProgressPct = { pct -> repairPct = pct }
+            )
+            activeRecord = fixed
+            isRepairingSeekIndex = false
+        } else {
+            activeRecord = record
+        }
+        isCheckingOrRepairing = false
+    }
+
+    LaunchedEffect(activeRecord.subtitleFilePath) {
+        if (activeRecord.subtitleFilePath.isNotBlank()) {
             val loaded = withContext(Dispatchers.IO) {
-                val f = File(record.subtitleFilePath)
+                val f = File(activeRecord.subtitleFilePath)
                 if (f.exists() && f.length() > 10L) {
                     val cues = MovieSubtitleParser.parse(f.readText(Charsets.UTF_8))
                     if (cues.isNotEmpty()) {
                         MovieSubtitleTrack(
                             id = "offline_sub",
-                            label = record.subtitleLabel.ifBlank { if (isEn) "Downloaded Subtitles" else "כתוביות שמורות" },
+                            label = activeRecord.subtitleLabel.ifBlank { if (isEn) "Downloaded Subtitles" else "כתוביות שמורות" },
                             cues = cues,
                             isFromSource = true
                         )
@@ -5360,6 +5407,11 @@ fun OmniBeatOfflineMoviePlayer(
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            activity?.window?.attributes = activity?.window?.attributes?.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             activity?.window?.insetsController?.let { ic ->
                 ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
@@ -5373,20 +5425,22 @@ fun OmniBeatOfflineMoviePlayer(
                 activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             }
             if (currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, record.movie, currentPosSec, durationSec, 0)
+                OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
             }
             runCatching { videoViewRef?.stopPlayback() }
         }
     }
 
-    LaunchedEffect(videoViewRef) {
+    LaunchedEffect(videoViewRef, hasPrepared) {
         while (true) {
             val vv = videoViewRef
-            if (vv != null) {
+            if (vv != null && hasPrepared) {
                 runCatching {
                     val pos = (vv.currentPosition / 1000L).coerceAtLeast(0L)
                     val dur = (vv.duration / 1000L).coerceAtLeast(0L)
-                    currentPosSec = pos
+                    if (!isScrubbing && System.currentTimeMillis() >= seekGraceUntilMs) {
+                        currentPosSec = pos
+                    }
                     if (dur > 0L) durationSec = dur
                     isPlaying = vv.isPlaying
                 }
@@ -5395,8 +5449,8 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, isLocked) {
-        if (controlsVisible && isPlaying && !isLocked) {
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, isScrubbing) {
+        if (controlsVisible && isPlaying && !isLocked && !isScrubbing) {
             delay(4_500L)
             controlsVisible = false
         }
@@ -5423,11 +5477,12 @@ fun OmniBeatOfflineMoviePlayer(
 
     fun togglePlayPause() {
         val vv = videoViewRef ?: return
+        if (!hasPrepared) return
         runCatching {
             if (vv.isPlaying) {
                 vv.pause()
                 isPlaying = false
-                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, record.movie, currentPosSec, durationSec, 0)
+                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
             } else {
                 vv.start()
                 isPlaying = true
@@ -5435,18 +5490,36 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
+    fun performAccurateSeek(targetMs: Long) {
+        val vv = videoViewRef ?: return
+        if (!hasPrepared) return
+        val maxMs = if (durationSec > 0L) (durationSec * 1000L) else Long.MAX_VALUE
+        val clampedMs = targetMs.coerceIn(0L, maxMs)
+        seekGraceUntilMs = System.currentTimeMillis() + 1_200L
+        currentPosSec = clampedMs / 1000L
+        val mp = mediaPlayerRef
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mp != null) {
+            runCatching { mp.seekTo(clampedMs, MediaPlayer.SEEK_CLOSEST) }
+                .onFailure { runCatching { vv.seekTo(clampedMs.toInt()) } }
+        } else {
+            runCatching { vv.seekTo(clampedMs.toInt()) }
+        }
+    }
+
     fun seekBy(deltaSec: Long) {
         val vv = videoViewRef ?: return
-        val nextMs = ((vv.currentPosition) + (deltaSec * 1000L)).coerceAtLeast(0L).toInt()
-        runCatching { vv.seekTo(nextMs) }
-        currentPosSec = (nextMs / 1000L)
+        if (!hasPrepared) return
+        val baseMs = if (System.currentTimeMillis() < seekGraceUntilMs) {
+            currentPosSec * 1000L
+        } else {
+            vv.currentPosition.toLong()
+        }
+        performAccurateSeek(baseMs + (deltaSec * 1000L))
         seekFeedbackText = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
     }
 
     fun seekToSec(sec: Long) {
-        val vv = videoViewRef ?: return
-        runCatching { vv.seekTo((sec * 1000L).toInt()) }
-        currentPosSec = sec.coerceAtLeast(0L)
+        performAccurateSeek(sec.coerceAtLeast(0L) * 1000L)
     }
 
     fun applySpeed(speed: Float) {
@@ -5477,44 +5550,94 @@ fun OmniBeatOfflineMoviePlayer(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { ctx ->
-                FrameLayout(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    val vv = VideoView(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            android.view.Gravity.CENTER
-                        )
-                        setVideoPath(record.videoFilePath)
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
-                            if (initialResumeSec > 5L && initialResumeSec < durationSec - 10L) {
-                                this@apply.seekTo((initialResumeSec * 1000L).toInt())
+        if (!isCheckingOrRepairing) {
+            key(activeRecord.videoFilePath) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            val vv = VideoView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    android.view.Gravity.CENTER
+                                )
+                                setVideoPath(activeRecord.videoFilePath)
+                                setOnPreparedListener { mp ->
+                                    mediaPlayerRef = mp
+                                    hasPrepared = true
+                                    durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
+                                    mp.setOnSeekCompleteListener {
+                                        seekGraceUntilMs = System.currentTimeMillis() + 250L
+                                        val actualSec = runCatching { (mp.currentPosition / 1000L).coerceAtLeast(0L) }.getOrDefault(currentPosSec)
+                                        if (!isScrubbing) currentPosSec = actualSec
+                                    }
+                                    if (initialResumeSec > 5L && durationSec > 30L && initialResumeSec < durationSec - 10L) {
+                                        seekGraceUntilMs = System.currentTimeMillis() + 1_200L
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            runCatching { mp.seekTo(initialResumeSec * 1000L, MediaPlayer.SEEK_CLOSEST) }
+                                                .onFailure { this@apply.seekTo((initialResumeSec * 1000L).toInt()) }
+                                        } else {
+                                            this@apply.seekTo((initialResumeSec * 1000L).toInt())
+                                        }
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
+                                        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
+                                    }
+                                    this@apply.start()
+                                    isPlaying = true
+                                }
                             }
-                            this@apply.start()
-                            isPlaying = true
+                            addView(vv)
+                            videoViewRef = vv
                         }
-                    }
-                    addView(vv)
-                    videoViewRef = vv
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val sc = when (aspectMode) {
+                                CinemaAspectMode.FIT -> 1.0f
+                                CinemaAspectMode.FILL -> 1.18f
+                                CinemaAspectMode.STRETCH -> 1.08f
+                                CinemaAspectMode.ZOOM -> 1.28f
+                            }
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                )
+            }
+        }
+
+        if (isCheckingOrRepairing) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(color = accent, strokeWidth = 3.2.dp, modifier = Modifier.size(44.dp))
+                Text(
+                    text = activeRecord.movie.title,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isRepairingSeekIndex) {
+                    val pctTxt = if (repairPct > 0) " ($repairPct%)" else ""
+                    Text(
+                        text = if (isEn) "Optimizing file for fast seeking$pctTxt..." else "מכין קובץ לדילוג מהיר (פעם אחת)$pctTxt...",
+                        color = accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
                 }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val sc = when (aspectMode) {
-                        CinemaAspectMode.FIT -> 1.0f
-                        CinemaAspectMode.FILL -> 1.18f
-                        CinemaAspectMode.STRETCH -> 1.08f
-                        CinemaAspectMode.ZOOM -> 1.28f
-                    }
-                    scaleX = sc
-                    scaleY = sc
-                }
-        )
+            }
+        }
 
         if (nightFilterEnabled) {
             Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
@@ -5523,7 +5646,7 @@ fun OmniBeatOfflineMoviePlayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(isLocked) {
+                .pointerInput(isLocked, isCleanScreen) {
                     detectTapGestures(
                         onTap = { if (!isCleanScreen) controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
@@ -5569,7 +5692,7 @@ fun OmniBeatOfflineMoviePlayer(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = (if (controlsVisible) subStyle.bottomPaddingDp + 64f else subStyle.bottomPaddingDp).dp)
+                    .padding(bottom = (if (controlsVisible && !isCleanScreen) subStyle.bottomPaddingDp + 64f else subStyle.bottomPaddingDp).dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = subStyle.bgAlpha))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -5637,7 +5760,7 @@ fun OmniBeatOfflineMoviePlayer(
                 )
             }
         }
-        AnimatedVisibility(visible = !isCleanScreen && controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = !isCleanScreen && controlsVisible && !isCheckingOrRepairing, enter = fadeIn(), exit = fadeOut()) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
                 if (isLocked) {
                     Box(
@@ -5661,23 +5784,24 @@ fun OmniBeatOfflineMoviePlayer(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .displayCutoutPadding()
+                            .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 14.dp else 10.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
                             Column {
-                                Text(record.movie.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(activeRecord.movie.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    if (isEn) "Offline • ${record.sizeMbLabel}" else "צפייה אופליין • ${record.sizeMbLabel}",
+                                    if (isEn) "Offline • ${activeRecord.sizeMbLabel}" else "צפייה אופליין • ${activeRecord.sizeMbLabel}",
                                     color = accent,
                                     fontSize = 11.5.sp
                                 )
                             }
                         }
                         Row {
-                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, record.movie) }) {
+                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeRecord.movie) }) {
                                 Icon(
                                     if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                     "Like",
@@ -5715,12 +5839,21 @@ fun OmniBeatOfflineMoviePlayer(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (durationSec > 0L) {
+                            val displaySec = (if (isScrubbing) scrubPosSec else currentPosSec).coerceIn(0L, durationSec)
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(formatCinemaTime(displaySec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     Slider(
-                                        value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
-                                        onValueChange = { seekToSec(it.toLong()) },
+                                        value = displaySec.toFloat(),
+                                        onValueChange = { nextVal ->
+                                            isScrubbing = true
+                                            scrubPosSec = nextVal.toLong()
+                                        },
+                                        onValueChangeFinished = {
+                                            val target = scrubPosSec
+                                            isScrubbing = false
+                                            seekToSec(target)
+                                        },
                                         valueRange = 0f..durationSec.toFloat(),
                                         colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
                                         modifier = Modifier.weight(1f)
