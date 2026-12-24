@@ -1494,7 +1494,7 @@ object DooPlayMoviesRepository {
         val duration = extractDuration(html).ifBlank { movie.durationLabel }
         val rating = extractRating(html).ifBlank { movie.rating }
         val year = extractYear(html).ifBlank { movie.year }
-        val originalTitle = extractOriginalTitle(html).ifBlank { movie.originalTitle }
+        val originalTitle = extractOriginalTitle(html).ifBlank { movie.originalTitle }.ifBlank { extractEnglishSlugFromUrl(movie.pageUrl) }
         val backdrop = extractBackdrop(html, base).ifBlank { movie.backdropUrl.ifBlank { movie.posterUrl } }
         val poster = extractPoster(html, base).ifBlank { movie.posterUrl }
         val genres = extractGenres(html).ifEmpty { movie.genres }
@@ -1962,6 +1962,21 @@ object DooPlayMoviesRepository {
         return out
     }
 
+    private fun extractEnglishSlugFromUrl(pageUrl: String): String {
+        val seg = runCatching { Uri.parse(pageUrl).pathSegments.lastOrNull().orEmpty() }.getOrDefault("")
+        if (seg.isBlank()) return ""
+        val decoded = runCatching { java.net.URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+        val cleaned = decoded
+            .replace(Regex("""-(19\d{2}|20[0-3]\d)$"""), "")
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val latinCount = cleaned.count { it in 'A'..'Z' || it in 'a'..'z' }
+        val hebCount = cleaned.count { it in '\u0590'..'\u05FF' }
+        return if (latinCount >= 3 && hebCount == 0) cleaned else ""
+    }
+
     private fun resolveMediaIdsBest(
         originalTitle: String,
         hebrewTitle: String,
@@ -1974,12 +1989,25 @@ object DooPlayMoviesRepository {
         var tmdb = existingTmdb
         val englishCandidate = originalTitle.takeIf { it.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } }.orEmpty()
 
-        // 1. IMDb public suggestion API (fast & year-aware)
+        // 1. IMDb public suggestion API (fast & year-aware, try with and without year)
         if (imdb.isBlank() && englishCandidate.isNotBlank()) {
             imdb = resolveImdbIdQuick(englishCandidate, year)
+            if (imdb.isBlank() && year.isNotBlank()) {
+                imdb = resolveImdbIdQuick("$englishCandidate $year", year)
+            }
         }
 
-        // 2. TMDb public search (gives exact TMDb numeric ID required by VidLink / Videasy!)
+        // 2. Cinemeta Stremio public JSON catalog (very accurate IMDb lookup for recent 2024-2026 films!)
+        if (imdb.isBlank() && englishCandidate.isNotBlank()) {
+            imdb = resolveImdbViaCinemeta(englishCandidate, year, isSeries)
+        }
+
+        // 3. Exact IMDb -> TMDb conversion via Wikidata P345 statement search (100% exact match!)
+        if (imdb.isNotBlank() && tmdb.isBlank()) {
+            tmdb = resolveTmdbFromImdbViaWikidata(imdb, isSeries)
+        }
+
+        // 4. TMDb public search fallback (with full browser headers)
         if (tmdb.isBlank()) {
             if (englishCandidate.isNotBlank()) {
                 tmdb = resolveTmdbIdPublicSearch(englishCandidate, year, isSeries)
@@ -1989,10 +2017,10 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // 3. Wikidata lookup (gives BOTH P345=IMDb & P4947/P4983=TMDb in one shot!)
+        // 5. Wikidata entity search (English then Hebrew — returns BOTH P345=IMDb & P4947/P4983=TMDb!)
         if (imdb.isBlank() || tmdb.isBlank()) {
             val wd = if (englishCandidate.isNotBlank()) {
-                resolveIdsViaWikidata(englishCandidate, "en", isSeries)
+                resolveIdsViaWikidata(englishCandidate, "en", year, isSeries)
             } else {
                 "" to ""
             }
@@ -2000,9 +2028,13 @@ object DooPlayMoviesRepository {
             if (tmdb.isBlank()) tmdb = wd.second
         }
         if (imdb.isBlank() || tmdb.isBlank()) {
-            val wdHe = resolveIdsViaWikidata(hebrewTitle, "he", isSeries)
+            val wdHe = resolveIdsViaWikidata(hebrewTitle, "he", year, isSeries)
             if (imdb.isBlank()) imdb = wdHe.first
             if (tmdb.isBlank()) tmdb = wdHe.second
+        }
+        // Final cross-conversion if Wikidata gave imdbId but not tmdbId
+        if (imdb.isNotBlank() && tmdb.isBlank()) {
+            tmdb = resolveTmdbFromImdbViaWikidata(imdb, isSeries)
         }
         if (imdb.isBlank() && englishCandidate.isBlank()) {
             imdb = resolveImdbIdQuick(hebrewTitle, year)
@@ -2010,19 +2042,69 @@ object DooPlayMoviesRepository {
         return imdb to tmdb
     }
 
+    private fun resolveImdbViaCinemeta(queryTitle: String, year: String, isSeries: Boolean): String {
+        val clean = queryTitle.trim()
+        if (clean.length < 2) return ""
+        val type = if (isSeries) "series" else "movie"
+        val enc = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val raw = httpGet("https://v3-cinemeta.strem.io/catalog/$type/top/search=$enc.json") ?: return ""
+        return runCatching {
+            val arr = JSONObject(raw).optJSONArray("metas") ?: return@runCatching ""
+            var fallback = ""
+            for (i in 0 until arr.length().coerceAtMost(10)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("imdb_id").ifBlank { o.optString("id") }.trim()
+                if (!id.startsWith("tt")) continue
+                if (fallback.isBlank()) fallback = id
+                val rel = o.optString("releaseInfo")
+                if (year.isNotBlank() && rel.contains(year)) return@runCatching id
+            }
+            fallback
+        }.getOrDefault("")
+    }
+
+    private fun resolveTmdbFromImdbViaWikidata(imdbId: String, isSeries: Boolean): String {
+        if (!imdbId.startsWith("tt")) return ""
+        val encQuery = URLEncoder.encode("haswbstatement:P345=$imdbId", "UTF-8")
+        val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=$encQuery&format=json&srlimit=3")
+            ?: return ""
+        return runCatching {
+            val arr = JSONObject(searchRaw).optJSONObject("query")?.optJSONArray("search") ?: return@runCatching ""
+            val qIds = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val qid = arr.optJSONObject(i)?.optString("title")?.trim().orEmpty()
+                if (qid.startsWith("Q")) qIds.add(qid)
+            }
+            if (qIds.isEmpty()) return@runCatching ""
+            val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qIds.joinToString("|")}&props=claims&format=json")
+                ?: return@runCatching ""
+            val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching ""
+            val prop = if (isSeries) "P4983" else "P4947"
+            for (qid in qIds) {
+                val pVal = entities.optJSONObject(qid)
+                    ?.optJSONObject("claims")
+                    ?.optJSONArray(prop)
+                    ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                    ?.optString("value")?.trim().orEmpty()
+                if (pVal.all { it.isDigit() } && pVal.length >= 2) return@runCatching pVal
+            }
+            ""
+        }.getOrDefault("")
+    }
+
     private fun resolveTmdbIdPublicSearch(queryTitle: String, year: String, isSeries: Boolean): String {
         val clean = queryTitle.trim()
         if (clean.length < 2) return ""
         val media = if (isSeries) "tv" else "movie"
         val enc = URLEncoder.encode(clean, "UTF-8")
-        val html = httpGet("https://www.themoviedb.org/search/$media?query=$enc") ?: return ""
+        val html = httpGet("https://www.themoviedb.org/search/$media?query=$enc", referer = "https://www.themoviedb.org/") ?: return ""
         val cardRegex = Regex("""href=["']/$media/(\d{2,9})(?:-[^"']*)?["']""", RegexOption.IGNORE_CASE)
         var firstId = ""
         for (m in cardRegex.findAll(html)) {
             val id = m.groupValues[1]
             if (firstId.isBlank()) firstId = id
             if (year.isNotBlank()) {
-                val windowEnd = (m.range.last + 420).coerceAtMost(html.length)
+                val windowEnd = (m.range.last + 480).coerceAtMost(html.length)
                 val snippet = html.substring(m.range.first, windowEnd)
                 if (snippet.contains(year)) return id
             } else {
@@ -2058,50 +2140,46 @@ object DooPlayMoviesRepository {
         }.getOrDefault("")
     }
 
-    private fun resolveIdsViaWikidata(title: String, lang: String, isSeries: Boolean): Pair<String, String> {
+    private fun resolveIdsViaWikidata(title: String, lang: String, year: String, isSeries: Boolean): Pair<String, String> {
         val clean = title.trim()
         if (clean.length < 2) return "" to ""
         val enc = URLEncoder.encode(clean, "UTF-8")
-        val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$enc&language=$lang&format=json&limit=5")
+        val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$enc&language=$lang&format=json&limit=8")
             ?: return "" to ""
         return runCatching {
             val arr = JSONObject(searchRaw).optJSONArray("search") ?: return@runCatching ("" to "")
-            val qIds = mutableListOf<String>()
+            val scored = mutableListOf<Pair<Int, String>>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val desc = o.optString("description").lowercase()
                 val qid = o.optString("id").trim()
-                if (qid.startsWith("Q")) {
-                    if (desc.contains("סרט") || desc.contains("film") || desc.contains("movie") || desc.contains("סדרה") || desc.contains("comedy") || desc.contains("drama")) {
-                        qIds.add(0, qid)
-                    } else {
-                        qIds.add(qid)
-                    }
-                }
+                if (!qid.startsWith("Q")) continue
+                var score = 0
+                if (desc.contains("סרט") || desc.contains("film") || desc.contains("movie") || desc.contains("סדרה") || desc.contains("television")) score += 10
+                if (year.isNotBlank() && desc.contains(year)) score += 20
+                scored.add(score to qid)
             }
+            val qIds = scored.sortedByDescending { it.first }.map { it.second }.take(6)
             if (qIds.isEmpty()) return@runCatching ("" to "")
-            val joined = qIds.take(5).joinToString("|")
-            val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$joined&props=claims&format=json")
+            val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qIds.joinToString("|")}&props=claims&format=json")
                 ?: return@runCatching ("" to "")
             val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching ("" to "")
             val tmdbProp = if (isSeries) "P4983" else "P4947"
             var foundImdb = ""
             var foundTmdb = ""
-            for (qid in qIds.take(5)) {
+            for (qid in qIds) {
                 val claims = entities.optJSONObject(qid)?.optJSONObject("claims") ?: continue
-                if (foundImdb.isBlank()) {
-                    val p345 = claims.optJSONArray("P345")
-                        ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
-                        ?.optString("value")?.trim().orEmpty()
-                    if (p345.startsWith("tt")) foundImdb = p345
+                val p345 = claims.optJSONArray("P345")
+                    ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                    ?.optString("value")?.trim().orEmpty()
+                val pTmdb = claims.optJSONArray(tmdbProp)
+                    ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                    ?.optString("value")?.trim().orEmpty()
+                if (p345.startsWith("tt") && pTmdb.all { it.isDigit() } && pTmdb.length >= 2) {
+                    return@runCatching (p345 to pTmdb)
                 }
-                if (foundTmdb.isBlank()) {
-                    val pTmdb = claims.optJSONArray(tmdbProp)
-                        ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
-                        ?.optString("value")?.trim().orEmpty()
-                    if (pTmdb.all { it.isDigit() } && pTmdb.length >= 2) foundTmdb = pTmdb
-                }
-                if (foundImdb.isNotBlank() && foundTmdb.isNotBlank()) break
+                if (foundImdb.isBlank() && p345.startsWith("tt")) foundImdb = p345
+                if (foundTmdb.isBlank() && pTmdb.all { it.isDigit() } && pTmdb.length >= 2) foundTmdb = pTmdb
             }
             foundImdb to foundTmdb
         }.getOrDefault("" to "")
@@ -2114,40 +2192,67 @@ object DooPlayMoviesRepository {
         val bestImdbFirst = imdbId.ifBlank { tmdbId }
         if (bestAnyId.isBlank()) return out
 
-        // 1. TMDb-native ad-free HD players (ONLY use verified numeric TMDb ID so they never show "Couldn't Find This Content"!)
+        // 1. Clean, ad-free 2026 TMDb-native HD players (no popups, instant HLS playback)
         if (tmdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
-                    id = "direct_vidlink_tmdb_$tmdbId",
-                    label = "שרת ישיר 1 (VidLink HD)",
+                    id = "direct_vidking_$tmdbId",
+                    label = "שרת ישיר 1 (VidKing HD)",
                     quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidlink.pro/$media/$tmdbId?autoplay=true&title=false"
+                    langLabel = "ללא פרסומות",
+                    embedUrl = if (isSeries) "https://www.vidking.net/embed/tv/$tmdbId/1/1?autoPlay=true"
+                        else "https://www.vidking.net/embed/movie/$tmdbId?autoPlay=true"
                 )
             )
             out.add(
                 MovieServerOption(
-                    id = "direct_videasy_tmdb_$tmdbId",
+                    id = "direct_videasy_$tmdbId",
                     label = "שרת ישיר 2 (Videasy HD)",
                     quality = "HD",
+                    langLabel = "ללא פרסומות",
+                    embedUrl = if (isSeries) "https://player.videasy.net/tv/$tmdbId/1/1"
+                        else "https://player.videasy.net/movie/$tmdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidfast_$tmdbId",
+                    label = "שרת ישיר 3 (VidFast HD)",
+                    quality = "HD",
                     langLabel = "נגן ישיר",
-                    embedUrl = "https://player.videasy.net/$media/$tmdbId"
+                    embedUrl = if (isSeries) "https://vidfast.pro/tv/$tmdbId/1/1?autoPlay=true"
+                        else "https://vidfast.pro/movie/$tmdbId?autoPlay=true"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidlink_$tmdbId",
+                    label = "שרת ישיר 4 (VidLink HD)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = if (isSeries) "https://vidlink.pro/tv/$tmdbId/1/1?autoplay=true"
+                        else "https://vidlink.pro/movie/$tmdbId?autoplay=true"
                 )
             )
         }
 
-        // 2. Dual-ID reliable HD embed mirrors
+        // 2. Live 2026 VidSrc official domains + reliable dual-ID backups (ad-heavy 2embed/multiembed removed!)
         out.add(
             MovieServerOption(
-                id = "direct_vidsrc_xyz_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (VidSrc HD)",
+                id = "direct_vidsrc_sh_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (VidSrc SH)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
-                embedUrl = if (imdbId.isNotBlank()) {
-                    "https://vidsrc.xyz/embed/$media/$imdbId"
-                } else {
-                    "https://vidsrc.xyz/embed/$media?tmdb=$tmdbId"
-                }
+                embedUrl = "https://vidsrc.sh/embed/$media/$bestImdbFirst"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_embed_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst"
             )
         )
         out.add(
@@ -2166,37 +2271,6 @@ object DooPlayMoviesRepository {
                 quality = "HD",
                 langLabel = "נגן ישיר",
                 embedUrl = "https://player.autoembed.cc/embed/$media/$bestAnyId"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "direct_multiembed_$bestAnyId",
-                label = "שרת ישיר ${out.size + 1} (SuperEmbed)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = if (tmdbId.isNotBlank()) {
-                    "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
-                } else {
-                    "https://multiembed.mov/?video_id=$imdbId"
-                }
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "direct_vidsrcme_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (VidSrc Mirror)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "direct_2embed_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (2Embed)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://www.2embed.cc/embed/$bestImdbFirst"
             )
         )
         return out
