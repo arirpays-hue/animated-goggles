@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,7 +48,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2393,7 +2399,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     title = "סדרות",
                     titleEn = "Series",
                     query = "series",
-                    colorHex = 0xFF6A1B9AL,
+                    colorHex = 0xFF00A896L,
                     group = "תוכן וגילוי",
                     groupEn = "Content & Discovery"
                 )
@@ -2431,18 +2437,23 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             rowPair.forEach { cat ->
                                 val isMoviesCat = cat.titleEn.equals("Movies", ignoreCase = true) || cat.title == "סרטים"
                                 val isSeriesCat = cat.titleEn.equals("Series", ignoreCase = true) || cat.title == "סדרות"
-                                DesignedCategoryCard(
-                                    category = cat,
-                                    isEn = isEn,
-                                    onClick = {
-                                        when {
-                                            isMoviesCat -> OmniBeatMoviesBridge.open()
-                                            isSeriesCat -> OmniBeatSeriesBridge.open()
-                                            else -> vm.openCategoryHub(cat)
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                if (isSeriesCat) {
+                                    SeriesCategoryCard(
+                                        title = if (isEn) "Series" else "סדרות",
+                                        onClick = { OmniBeatSeriesBridge.open() },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    DesignedCategoryCard(
+                                        category = cat,
+                                        isEn = isEn,
+                                        onClick = {
+                                            if (isMoviesCat) OmniBeatMoviesBridge.open()
+                                            else vm.openCategoryHub(cat)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                             if (rowPair.size == 1) Spacer(Modifier.weight(1f))
                         }
@@ -7001,6 +7012,151 @@ private fun OptionSheetRow(icon: ImageVector, label: String, tint: Color = Spoti
         Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(14.dp))
         Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+
+@Composable
+private fun SeriesCategoryCard(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .height(110.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF00C9A7), // Vibrant Emerald Teal
+                        Color(0xFF0083A8), // Electric Ocean Cyan
+                        Color(0xFF0A1F38)  // Deep Midnight Navy
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color(0x997CFFE8),
+                        Color(0x33FFFFFF),
+                        Color(0x2200C9A7)
+                    )
+                ),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+    ) {
+        // Subtle geometric stacked-episode bars & warm golden glow in the background
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x45FFB74D), Color.Transparent),
+                    center = Offset(size.width * 0.14f, size.height * 0.16f),
+                    radius = size.width * 0.55f
+                ),
+                radius = size.width * 0.55f,
+                center = Offset(size.width * 0.14f, size.height * 0.16f)
+            )
+            val barW = size.width * 0.24f
+            val barH = size.height * 0.11f
+            for (i in 0..2) {
+                val x = size.width * (0.08f + i * 0.06f)
+                val y = size.height * (0.42f + i * 0.17f)
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.08f + i * 0.03f),
+                    topLeft = Offset(x, y),
+                    size = Size(barW + i * 18f, barH),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+            }
+        }
+
+        // Category Title (top-start -> top-right in RTL, matching all sibling cards)
+        Text(
+            text = title,
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 16.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        )
+
+        // Custom Multi-Color Vector TV / Series Badge (bottom-end -> bottom-left in RTL)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp)
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x5207182B))
+                .border(1.dp, Color(0x667CFFE8), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(26.dp)) {
+                val w = size.width
+                val h = size.height
+
+                // Back stacked season/episode layer (warm amber-gold)
+                drawRoundRect(
+                    color = Color(0xFFFFCA28),
+                    topLeft = Offset(w * 0.22f, h * 0.06f),
+                    size = Size(w * 0.56f, h * 0.14f),
+                    cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
+                )
+                // Middle stacked episode layer (bright aqua-cyan)
+                drawRoundRect(
+                    color = Color(0xFF40E8FF),
+                    topLeft = Offset(w * 0.14f, h * 0.18f),
+                    size = Size(w * 0.72f, h * 0.16f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
+                )
+                // Main crisp widescreen TV / Series frame
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color.White, Color(0xFFD6FFF6))
+                    ),
+                    topLeft = Offset(w * 0.06f, h * 0.30f),
+                    size = Size(w * 0.88f, h * 0.54f),
+                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
+                )
+                // Inner dark-teal glass screen
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFF0A2E47), Color(0xFF0E4D64))
+                    ),
+                    topLeft = Offset(w * 0.14f, h * 0.38f),
+                    size = Size(w * 0.72f, h * 0.38f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
+                )
+                // Vibrant Coral-Gold Play Triangle inside the screen
+                val playPath = Path().apply {
+                    moveTo(w * 0.43f, h * 0.46f)
+                    lineTo(w * 0.63f, h * 0.57f)
+                    lineTo(w * 0.43f, h * 0.68f)
+                    close()
+                }
+                drawPath(
+                    path = playPath,
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFFFFD54F), Color(0xFFFF6E40))
+                    )
+                )
+                // Minimalist TV stand bar at bottom
+                drawLine(
+                    color = Color(0xFF7CFFE8),
+                    start = Offset(w * 0.32f, h * 0.93f),
+                    end = Offset(w * 0.68f, h * 0.93f),
+                    strokeWidth = h * 0.08f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
     }
 }
 
