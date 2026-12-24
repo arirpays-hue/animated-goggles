@@ -985,7 +985,7 @@ object OmniBeatMoviesStore {
     val defaultSources: List<MovieSourceSite> = listOf(
         MovieSourceSite(
             id = "dooplay_milly",
-            name = "DooPlay IL (מובנה)",
+            name = "שרת מובנה (עברית)",
             baseUrl = "https://dooplay.milly-style.co.il",
             languageTag = "HE",
             isBuiltIn = true
@@ -3653,7 +3653,116 @@ object DooPlayMoviesRepository {
     fun isLoggedIntoSource(source: MovieSourceSite): Boolean {
         val cookie = runCatching { CookieManager.getInstance().getCookie(source.baseUrl) }.getOrNull().orEmpty()
         return cookie.contains("wordpress_logged_in", ignoreCase = true) ||
+            cookie.contains("wordpress_sec_", ignoreCase = true) ||
             cookie.contains("wp-settings-", ignoreCase = true)
+    }
+
+    /**
+     * Discovers the site's direct Google Sign-In / OAuth endpoint (e.g., Nextend Social Login,
+     * WP Social Login, miniOrange, or direct accounts.google.com link) so the login dialog
+     * opens Google Sign-In immediately without making the user search the site.
+     */
+    suspend fun resolveDirectGoogleLoginUrl(source: MovieSourceSite): String = withContext(Dispatchers.IO) {
+        val base = source.baseUrl.trimEnd('/')
+        val pagesToInspect = listOf(
+            "$base/wp-login.php",
+            "$base/?action=login",
+            "$base/account/",
+            "$base/"
+        )
+        var discoveredLoginPage = ""
+        for (pageUrl in pagesToInspect) {
+            val html = httpGet(pageUrl, referer = "$base/") ?: continue
+            val directGoogle = extractGoogleLoginUrlFromHtml(html, base)
+            if (directGoogle.isNotBlank()) return@withContext directGoogle
+            if (discoveredLoginPage.isBlank() &&
+                (html.contains("wp-submit", true) || html.contains("user_login", true) || html.contains("loginform", true))
+            ) {
+                discoveredLoginPage = pageUrl
+            }
+            // Follow explicit login page link once if found on homepage
+            if (pageUrl == "$base/" && discoveredLoginPage.isBlank()) {
+                val loginHref = Regex(
+                    """<a[^>]+href=["']([^"']*(?:wp-login\.php|action=login|/login/?|/signin/?)[^"']*)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(decodeHtml(it), base) }.orEmpty()
+                if (loginHref.startsWith("http", true) && loginHref !in pagesToInspect) {
+                    val loginHtml = httpGet(loginHref, referer = "$base/")
+                    if (loginHtml != null) {
+                        val nestedGoogle = extractGoogleLoginUrlFromHtml(loginHtml, base)
+                        if (nestedGoogle.isNotBlank()) return@withContext nestedGoogle
+                        discoveredLoginPage = loginHref
+                    }
+                }
+            }
+        }
+        discoveredLoginPage.ifBlank { "$base/?action=login" }
+    }
+
+    private fun extractGoogleLoginUrlFromHtml(html: String, base: String): String {
+        val normalized = html.replace("\/", "/")
+
+        // 1. Direct Google OAuth2 authorization URL embedded in HTML
+        val directOauth = Regex(
+            """https?://accounts\.google\.com/(?:o/oauth2|signin/oauth)[^\s"'<>]+""",
+            RegexOption.IGNORE_CASE
+        ).find(normalized)?.value?.let { decodeHtml(it).trim() }.orEmpty()
+        if (directOauth.startsWith("https://accounts.google.com/", true)) {
+            return directOauth
+        }
+
+        // 2. Known WordPress / Nextend / miniOrange / Social Login Google endpoints in href or data attributes
+        val socialHrefRegex = Regex(
+            """(?:href|data-redirect|data-url|data-href)=["']([^"']*(?:loginSocial=google|provider=google|social_login=google|action=google|oauthredirect[^"']*google|google_oauth|google-login|/auth/google|/login/google|wp_google|mo_oauth[^"']*google)[^"']*)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        socialHrefRegex.find(normalized)?.groupValues?.getOrNull(1)?.let { raw ->
+            val resolved = resolveUrl(decodeHtml(raw), base)
+            if (resolved.startsWith("http", true) && !resolved.endsWith("#")) {
+                return resolved
+            }
+        }
+
+        // 3. Any anchor tag whose attributes or label clearly indicate Google Sign-In
+        val anchorRegex = Regex("""<a ([^>]+)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        for (m in anchorRegex.findAll(normalized)) {
+            val attrs = m.groupValues[1]
+            val inner = stripTags(m.groupValues[2]).trim()
+            val hrefRaw = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(attrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (hrefRaw.isBlank() || hrefRaw.startsWith("#") || hrefRaw.startsWith("javascript:", true)) continue
+
+            val combinedLow = "$attrs $inner".lowercase()
+            val mentionsGoogle = combinedLow.contains("google") || inner.contains("גוגל")
+            if (!mentionsGoogle) continue
+
+            val isBadNonLogin = combinedLow.contains("drive.google.com") ||
+                combinedLow.contains("play.google.com") ||
+                combinedLow.contains("fonts.google") ||
+                combinedLow.contains("google-analytics") ||
+                combinedLow.contains("googletagmanager") ||
+                combinedLow.contains("googlesyndication") ||
+                combinedLow.contains("google.com/search") ||
+                combinedLow.contains("translate.google")
+            if (isBadNonLogin) continue
+
+            val isLoginContext = combinedLow.contains("login") ||
+                combinedLow.contains("signin") ||
+                combinedLow.contains("sign-in") ||
+                combinedLow.contains("oauth") ||
+                combinedLow.contains("social") ||
+                combinedLow.contains("nsl") ||
+                combinedLow.contains("auth") ||
+                combinedLow.contains("connect") ||
+                inner.contains("התחבר") ||
+                inner.contains("כניסה") ||
+                inner.contains("המשך")
+            if (isLoginContext) {
+                val resolved = resolveUrl(decodeHtml(hrefRaw), base)
+                if (resolved.startsWith("http", true)) return resolved
+            }
+        }
+        return ""
     }
 
     fun isSourceWebsiteUrl(url: String, sourceBaseUrl: String): Boolean {
