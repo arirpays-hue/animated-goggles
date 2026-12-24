@@ -479,7 +479,9 @@ data class MovieDetailData(
     val imdbId: String = "",
     val tmdbId: String = "",
     val originalTitle: String = "",
-    val isFallbackWebPageOnly: Boolean = false
+    val isFallbackWebPageOnly: Boolean = false,
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0
 )
 
 data class MovieSubtitleCue(
@@ -1431,7 +1433,9 @@ object OmniBeatSubtitleSourcesEngine {
         tmdbId: String,
         originalTitle: String = "",
         hebrewTitle: String = "",
-        isSeries: Boolean = false
+        isSeries: Boolean = false,
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 1
     ): List<MovieSubtitleTrack> = withContext(Dispatchers.IO) {
         val cleanImdb = imdbId.trim().takeIf { it.startsWith("tt") }.orEmpty()
         val cleanTmdb = tmdbId.trim().takeIf { it.all { ch -> ch.isDigit() } && it.length >= 2 }.orEmpty()
@@ -1441,8 +1445,8 @@ object OmniBeatSubtitleSourcesEngine {
         val collected = coroutineScope {
             val jobs = listOf(
                 async { if (cleanImdb.isNotBlank()) fetchFromWizdom(cleanImdb) else emptyList() },
-                async { if (cleanImdb.isNotBlank()) fetchFromWizdomStremioAddon(cleanImdb, isSeries) else emptyList() },
-                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesV3(cleanImdb, isSeries) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromWizdomStremioAddon(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesV3(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
                 async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "heb") else emptyList() },
                 async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "eng") else emptyList() }
             )
@@ -1567,9 +1571,11 @@ object OmniBeatSubtitleSourcesEngine {
         return emptyList()
     }
 
-    private fun fetchFromWizdomStremioAddon(imdbId: String, isSeries: Boolean): List<MovieSubtitleTrack> {
+    private fun fetchFromWizdomStremioAddon(imdbId: String, isSeries: Boolean, seasonNumber: Int = 1, episodeNumber: Int = 1): List<MovieSubtitleTrack> {
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
         val ep = if (isSeries) {
-            "https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/subtitles/series/$imdbId:1:1.json"
+            "https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/subtitles/series/$imdbId:$sNum:$eNum.json"
         } else {
             "https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/subtitles/movie/$imdbId.json"
         }
@@ -1637,9 +1643,11 @@ object OmniBeatSubtitleSourcesEngine {
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchFromOpenSubtitlesV3(imdbId: String, isSeries: Boolean): List<MovieSubtitleTrack> {
+    private fun fetchFromOpenSubtitlesV3(imdbId: String, isSeries: Boolean, seasonNumber: Int = 1, episodeNumber: Int = 1): List<MovieSubtitleTrack> {
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
         val ep = if (isSeries) {
-            "https://opensubtitles-v3.strem.io/subtitles/series/$imdbId:1:1.json"
+            "https://opensubtitles-v3.strem.io/subtitles/series/$imdbId:$sNum:$eNum.json"
         } else {
             "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
         }
@@ -2575,7 +2583,9 @@ object OmniBeatMovieDownloadManager {
             tmdbId = detail.tmdbId,
             originalTitle = detail.originalTitle.ifBlank { detail.movie.originalTitle },
             hebrewTitle = detail.movie.title,
-            isSeries = detail.movie.isSeries
+            isSeries = detail.movie.isSeries,
+            seasonNumber = detail.seasonNumber.coerceAtLeast(1),
+            episodeNumber = detail.episodeNumber.coerceAtLeast(1)
         )
         for (trk in publicTracks.take(5)) {
             val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(trk.url, trk.label, trk.language)
@@ -3992,7 +4002,7 @@ object DooPlayMoviesRepository {
         )
     }
 
-    private fun resolveDooPlayEmbedUrl(base: String, srv: MovieServerOption, referer: String): String {
+    internal fun resolveDooPlayEmbedUrl(base: String, srv: MovieServerOption, referer: String): String {
         val restUrl = "$base/wp-json/dooplayer/v2/${srv.postId}/${srv.mediaType}/${srv.nume}"
         httpGet(restUrl, referer = referer)?.let { jsonStr ->
             val extracted = extractEmbedUrlFromJsonOrHtml(jsonStr, base)
@@ -4057,7 +4067,7 @@ object DooPlayMoviesRepository {
         return ""
     }
 
-    private fun httpGet(url: String, referer: String = ""): String? {
+    internal fun httpGet(url: String, referer: String = ""): String? {
         return runCatching {
             val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val rb = Request.Builder()
@@ -4074,7 +4084,7 @@ object DooPlayMoviesRepository {
         }.getOrNull()
     }
 
-    private fun parseDooPlayMovieCards(html: String, base: String, sourceId: String): List<MovieItem> {
+    internal fun parseDooPlayMovieCards(html: String, base: String, sourceId: String): List<MovieItem> {
         val out = mutableListOf<MovieItem>()
         val articleRegex = Regex("""<article\b[^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
         for (m in articleRegex.findAll(html)) {
@@ -4111,7 +4121,7 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun parseDooPlaySearchHtml(html: String, base: String, sourceId: String): List<MovieItem> {
+    internal fun parseDooPlaySearchHtml(html: String, base: String, sourceId: String): List<MovieItem> {
         val out = mutableListOf<MovieItem>()
         val resRegex = Regex("""<div[^>]*class=["'][^"']*result-item[^"']*["'][^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
         for (m in resRegex.findAll(html)) {
@@ -4143,7 +4153,7 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun parseDooPlayJsonSearch(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
+    internal fun parseDooPlayJsonSearch(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
         val root = JSONObject(raw)
         val out = mutableListOf<MovieItem>()
         val keys = root.keys()
@@ -4173,7 +4183,7 @@ object DooPlayMoviesRepository {
         out
     }.getOrDefault(emptyList())
 
-    private fun parseWpRestMovies(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
+    internal fun parseWpRestMovies(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
@@ -4205,7 +4215,7 @@ object DooPlayMoviesRepository {
         }
     }.getOrDefault(emptyList())
 
-    private fun detectLoginWall(html: String): Boolean {
+    internal fun detectLoginWall(html: String): Boolean {
         return html.contains("לצפייה בסרט יש להתחבר") ||
             html.contains("יש להתחבר כדי לצפות") ||
             html.contains("must be logged in", ignoreCase = true) ||
@@ -4213,7 +4223,7 @@ object DooPlayMoviesRepository {
             html.contains("class='login_box'", ignoreCase = true)
     }
 
-    private fun extractOriginalTitle(html: String): String {
+    internal fun extractOriginalTitle(html: String): String {
         val patterns = listOf(
             Regex("""שם מקורי[\s\S]{0,180}?(?:class=["'][^"']*valor[^"']*["'][^>]*>|<td[^>]*>|<span[^>]*>|<p[^>]*>)\s*([^<]{1,100})<""", RegexOption.IGNORE_CASE),
             Regex("""צפו בסרט\s+([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80}?)\s+(?:בחינם|לצפייה|מתורגם|עם|באיכות)"""),
@@ -4234,13 +4244,13 @@ object DooPlayMoviesRepository {
         return ""
     }
 
-    private fun extractImdbId(html: String): String {
+    internal fun extractImdbId(html: String): String {
         val m = Regex("""imdb\.com/title/(tt\d{7,9})""", RegexOption.IGNORE_CASE).find(html)
             ?: Regex("""["'](tt\d{7,9})["']""").find(html)
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
-    private fun extractTmdbId(html: String): String {
+    internal fun extractTmdbId(html: String): String {
         val patterns = listOf(
             Regex("""themoviedb\.org/(?:movie|tv)/(\d{2,9})""", RegexOption.IGNORE_CASE),
             Regex("""data-tmdb=["'](\d{2,9})["']""", RegexOption.IGNORE_CASE),
@@ -4253,7 +4263,7 @@ object DooPlayMoviesRepository {
         return ""
     }
 
-    private fun extractDirectDriveAndStreamLinks(html: String, base: String): List<MovieServerOption> {
+    internal fun extractDirectDriveAndStreamLinks(html: String, base: String): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
         val normalized = html.replace("\\/", "/")
 
@@ -4330,7 +4340,7 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun extractEnglishSlugFromUrl(pageUrl: String): String {
+    internal fun extractEnglishSlugFromUrl(pageUrl: String): String {
         val seg = runCatching { Uri.parse(pageUrl).pathSegments.lastOrNull().orEmpty() }.getOrDefault("")
         if (seg.isBlank()) return ""
         val decoded = runCatching { java.net.URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
@@ -4345,7 +4355,7 @@ object DooPlayMoviesRepository {
         return if (latinCount >= 3 && hebCount == 0) cleaned else ""
     }
 
-    private fun resolveMediaIdsBest(
+    internal fun resolveMediaIdsBest(
         originalTitle: String,
         hebrewTitle: String,
         year: String,
@@ -4676,7 +4686,7 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun extractDooPlayServerOptions(html: String, base: String): List<MovieServerOption> {
+    internal fun extractDooPlayServerOptions(html: String, base: String): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
         val tagRegex = Regex("""<(?:li|div|a)\b[^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)</(?:li|div|a)>""", RegexOption.IGNORE_CASE)
         for ((idx, m) in tagRegex.findAll(html).withIndex()) {
@@ -4709,7 +4719,7 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun extractInlineIframes(html: String, base: String): List<String> {
+    internal fun extractInlineIframes(html: String, base: String): List<String> {
         val out = mutableListOf<String>()
         val regex = Regex("""<iframe[^>]+(?:data-litespeed-src|data-lazy-src|data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         for (m in regex.findAll(html)) {
@@ -4723,7 +4733,7 @@ object DooPlayMoviesRepository {
         return out.distinct().take(6)
     }
 
-    private fun extractSubtitleUrlsFromHtml(html: String, base: String): List<MovieSubtitleTrack> {
+    internal fun extractSubtitleUrlsFromHtml(html: String, base: String): List<MovieSubtitleTrack> {
         val found = mutableListOf<MovieSubtitleTrack>()
         val trackRegex = Regex("""<track[^>]+src=["']([^"']+\.(?:vtt|srt)[^"']*)["'][^>]*>""", RegexOption.IGNORE_CASE)
         for ((idx, m) in trackRegex.findAll(html).withIndex()) {
@@ -4785,7 +4795,7 @@ object DooPlayMoviesRepository {
         return ""
     }
 
-    private fun extractSynopsis(html: String): String {
+    internal fun extractSynopsis(html: String): String {
         val patterns = listOf(
             Regex("""<div[^>]*class=["'][^"']*wp-content[^"']*["'][^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE),
             Regex("""<meta[^>]+(?:name|property)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -4798,32 +4808,32 @@ object DooPlayMoviesRepository {
         return ""
     }
 
-    private fun extractDuration(html: String): String {
+    internal fun extractDuration(html: String): String {
         val m = Regex("""class=["']runtime["'][^>]*>([^<]{2,24})<""", RegexOption.IGNORE_CASE).find(html)
         return m?.groupValues?.getOrNull(1)?.let { decodeHtml(it).trim() }.orEmpty()
     }
 
-    private fun extractRating(html: String): String {
+    internal fun extractRating(html: String): String {
         val m = Regex("""(?:itemprop=["']ratingValue["']|class=["']dt_rating_vgs["'])[^>]*>(\d(?:\.\d)?)<""", RegexOption.IGNORE_CASE).find(html)
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
-    private fun extractYear(html: String): String {
+    internal fun extractYear(html: String): String {
         val m = Regex("""class=["']date["'][^>]*>[^<]*(19\d{2}|20[0-3]\d)""", RegexOption.IGNORE_CASE).find(html)
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
-    private fun extractBackdrop(html: String, base: String): String {
+    internal fun extractBackdrop(html: String, base: String): String {
         val m = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
         return m?.groupValues?.getOrNull(1)?.let { resolveUrl(it, base) }.orEmpty()
     }
 
-    private fun extractPoster(html: String, base: String): String {
+    internal fun extractPoster(html: String, base: String): String {
         val posterBlock = Regex("""<div[^>]*class=["']poster["'][^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE).find(html)?.value.orEmpty()
         return if (posterBlock.isNotBlank()) extractFirstImageSrc(posterBlock, base) else ""
     }
 
-    private fun extractGenres(html: String): List<String> {
+    internal fun extractGenres(html: String): List<String> {
         val block = Regex("""<div[^>]*class=["']sgeneros["'][^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE).find(html)?.value.orEmpty()
         if (block.isBlank()) return emptyList()
         return Regex("""<a[^>]*>([^<]+)</a>""").findAll(block)
@@ -4834,7 +4844,7 @@ object DooPlayMoviesRepository {
             .toList()
     }
 
-    private fun extractCast(html: String): List<String> {
+    internal fun extractCast(html: String): List<String> {
         val names = Regex("""itemprop=["']name["'][^>]*>([^<]{2,40})<""").findAll(html)
             .map { decodeHtml(it.groupValues[1]).trim() }
             .filter { it.isNotBlank() }
@@ -4853,20 +4863,27 @@ object DooPlayMoviesRepository {
             .ifBlank { raw.trim() }
     }
 
-    private fun resolveUrl(raw: String, base: String): String {
+    internal fun resolveUrl(raw: String, base: String): String {
         val u = raw.trim().replace("\\/", "/")
+        val cleanBase = base.trimEnd('/')
         return when {
             u.isBlank() -> ""
             u.startsWith("http://", true) || u.startsWith("https://", true) -> u
             u.startsWith("//") -> "https:$u"
-            u.startsWith("/") -> "$base$u"
-            else -> "$base/$u"
+            u.startsWith("/") -> {
+                val parsed = runCatching { Uri.parse(cleanBase) }.getOrNull()
+                val origin = if (parsed != null && !parsed.scheme.isNullOrBlank() && !parsed.authority.isNullOrBlank()) {
+                    "${parsed.scheme}://${parsed.authority}"
+                } else cleanBase
+                "$origin$u"
+            }
+            else -> "$cleanBase/$u"
         }
     }
 
-    private fun stripTags(s: String): String = s.replace(Regex("<[^>]+>"), " ")
+    internal fun stripTags(s: String): String = s.replace(Regex("<[^>]+>"), " ")
 
-    private fun decodeHtml(s: String): String {
+    internal fun decodeHtml(s: String): String {
         return s
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
