@@ -41,8 +41,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -6067,5 +6069,715 @@ object OmniBeatAdaptiveStreamRouter {
         runCatching { CookieManager.getInstance().getCookie(url) }
             .getOrNull()?.takeIf { it.isNotBlank() }?.let { map["Cookie"] = it }
         return map
+    }
+}
+
+
+// =====================================================================
+// OMNIBEAT AI MOVIE CONCIERGE (Mood Presets + Free-Text Chat + Live Catalog Resolution)
+// =====================================================================
+
+data class MovieMoodPreset(
+    val key: String,
+    val labelHe: String,
+    val labelEn: String,
+    val subtitleHe: String,
+    val subtitleEn: String,
+    val promptHe: String,
+    val promptEn: String,
+    val genreKeys: List<String>,
+    val seedKeywords: List<String>,
+    val curatedTitles: List<Pair<String, String>>
+) {
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+    fun subtitle(isEn: Boolean): String = if (isEn) subtitleEn else subtitleHe
+    fun prompt(isEn: Boolean): String = if (isEn) promptEn else promptHe
+}
+
+data class AiMoviePick(
+    val title: String,
+    val reason: String,
+    val vibeTag: String = "",
+    val searchQuery: String = "",
+    val movie: MovieItem? = null
+)
+
+data class AiMovieChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val moodKey: String = "",
+    val picks: List<AiMoviePick> = emptyList(),
+    val usedCloudAi: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+val OmniBeatMovieMoods: List<MovieMoodPreset> = listOf(
+    MovieMoodPreset(
+        key = "adrenaline",
+        labelHe = "אדרנלין ואקשן",
+        labelEn = "Adrenaline",
+        subtitleHe = "קצב מהיר, מרדפים וקרבות",
+        subtitleEn = "Fast-paced action & chases",
+        promptHe = "בא לי סרט אקשן סוחף עם אדרנלין גבוה, קרבות מעולים וקצב שלא עוצר לרגע.",
+        promptEn = "I want a high-adrenaline action movie with great fights and nonstop pace.",
+        genreKeys = listOf("action", "adventure", "crime"),
+        seedKeywords = listOf("אקשן", "פעולה", "קרב", "מרדף", "מלחמה", "יריות", "אדרנלין", "פיצוצים", "action", "fight", "chase", "war", "john wick", "batman", "mad max"),
+        curatedTitles = listOf(
+            "ג'ון וויק" to "John Wick",
+            "האביר האפל" to "The Dark Knight",
+            "מקס הזועם" to "Mad Max",
+            "מהיר ועצבני" to "Fast",
+            "גלדיאטור" to "Gladiator",
+            "משימה בלתי אפשרית" to "Mission Impossible"
+        )
+    ),
+    MovieMoodPreset(
+        key = "laugh",
+        labelHe = "צחוק וקליל",
+        labelEn = "Laugh & Chill",
+        subtitleHe = "קומדיה זורמת להורדת הלחץ",
+        subtitleEn = "Fun comedy to unwind",
+        promptHe = "בא לי משהו מצחיק, קליל וזורם שיעשה לי מצב רוח טוב בלי להכביד על הראש.",
+        promptEn = "I want a funny, light, feel-good comedy to relax and laugh.",
+        genreKeys = listOf("comedy", "family", "animation"),
+        seedKeywords = listOf("מצחיק", "קומדיה", "קליל", "צחוק", "זורם", "כיף", "להירגע", "משעמם", "funny", "comedy", "laugh", "chill", "light", "relax"),
+        curatedTitles = listOf(
+            "דדפול" to "Deadpool",
+            "בדרך לחתונה עוצרים בווגאס" to "Hangover",
+            "סופרבאד" to "Superbad",
+            "21 ג'אמפ סטריט" to "Jump Street",
+            "בוראט" to "Borat",
+            "שרק" to "Shrek"
+        )
+    ),
+    MovieMoodPreset(
+        key = "twist",
+        labelHe = "מתח וטוויסט",
+        labelEn = "Plot Twist",
+        subtitleHe = "מותחן חכם שמפתיע בסוף",
+        subtitleEn = "Smart thriller with twists",
+        promptHe = "בא לי מותחן חכם ומרתק שמחזיק אותי דרוך וזורק טוויסט מפתיע.",
+        promptEn = "Give me a smart, gripping thriller with a mind-blowing plot twist.",
+        genreKeys = listOf("thriller", "crime", "drama"),
+        seedKeywords = listOf("מתח", "מותחן", "טוויסט", "מפתיע", "תעלומה", "בלש", "חקירה", "פסיכולוגי", "חכם", "thriller", "twist", "mystery", "detective", "mind", "inception", "shutter"),
+        curatedTitles = listOf(
+            "התחלה" to "Inception",
+            "שאטר איילנד" to "Shutter Island",
+            "שבעה חטאים" to "Se7en",
+            "רצח כתוב היטב" to "Knives Out",
+            "האסירים" to "Prisoners",
+            "נעלמת" to "Gone Girl"
+        )
+    ),
+    MovieMoodPreset(
+        key = "dark_night",
+        labelHe = "לילה אפל",
+        labelEn = "Late Night Horror",
+        subtitleHe = "אימה, מסתורין ואווירה אפלה",
+        subtitleEn = "Horror & dark suspense",
+        promptHe = "בא לי סרט אימה או מותחן אפל ומקפיץ שמתאים לצפייה בלילה.",
+        promptEn = "Recommend a creepy horror or dark suspense movie for late night.",
+        genreKeys = listOf("horror", "thriller"),
+        seedKeywords = listOf("אימה", "מפחיד", "לילה", "אפל", "רוחות", "שדים", "זומבים", "מקפיץ", "horror", "scary", "creepy", "dark", "night", "zombie"),
+        curatedTitles = listOf(
+            "לזמן את הרוע" to "Conjuring",
+            "מקום שקט" to "Quiet Place",
+            "תברח" to "Get Out",
+            "זה" to "It",
+            "הנוסע השמיני" to "Alien",
+            "צעקה" to "Scream"
+        )
+    ),
+    MovieMoodPreset(
+        key = "scifi",
+        labelHe = "מד״ב ועתידני",
+        labelEn = "Sci-Fi & Future",
+        subtitleHe = "חלל, סייברפאנק ועולמות חדשים",
+        subtitleEn = "Space, cyberpunk & future",
+        promptHe = "בא לי סרט מדע בדיוני מרהיב עם עולם עתידני, טכנולוגיה, חלל או סייברפאנק.",
+        promptEn = "I want an immersive sci-fi movie with space, cyberpunk, or futuristic worlds.",
+        genreKeys = listOf("scifi", "adventure", "action"),
+        seedKeywords = listOf("מדע בדיוני", "מדב", "מד״ב", "חלל", "עתיד", "עתידני", "סייברפאנק", "רובוט", "חייזרים", "דיסטופיה", "scifi", "sci-fi", "cyberpunk", "space", "future", "matrix", "dune", "interstellar"),
+        curatedTitles = listOf(
+            "בין כוכבים" to "Interstellar",
+            "חולית" to "Dune",
+            "מטריקס" to "Matrix",
+            "בלייד ראנר" to "Blade Runner",
+            "משחקי הרעב" to "Hunger Games",
+            "אווטאר" to "Avatar"
+        )
+    ),
+    MovieMoodPreset(
+        key = "emotional",
+        labelHe = "מרגש ועמוק",
+        labelEn = "Emotional",
+        subtitleHe = "דרמה חזקה שנשארת איתך",
+        subtitleEn = "Moving drama with depth",
+        promptHe = "בא לי דרמה מרגשת, אנושית וחזקה עם סיפור שנשאר בראש גם אחרי הסיום.",
+        promptEn = "I want an emotional, powerful drama with a story that stays with me.",
+        genreKeys = listOf("drama", "israeli"),
+        seedKeywords = listOf("מרגש", "עמוק", "דרמה", "לבכות", "עצוב", "השראה", "אמיתי", "ביוגרפיה", "ישראלי", "אהבה", "רומנטי", "emotional", "drama", "deep", "sad", "inspiring", "romance"),
+        curatedTitles = listOf(
+            "חומות של תקווה" to "Shawshank",
+            "פורסט גאמפ" to "Forrest Gump",
+            "אופנהיימר" to "Oppenheimer",
+            "מחוברים לחיים" to "Intouchables",
+            "המרדף לאושר" to "Pursuit of Happyness",
+            "אפס ביחסי אנוש" to "Zero Motivation"
+        )
+    ),
+    MovieMoodPreset(
+        key = "friends",
+        labelHe = "חברים ומשפחה",
+        labelEn = "Friends & Family",
+        subtitleHe = "כיף לכולם, אנימציה והרפתקה",
+        subtitleEn = "Crowd-pleasers & adventure",
+        promptHe = "בא לי סרט הרפתקאות, אנימציה או כיף קבוצתי שמתאים לצפייה עם חברים או משפחה.",
+        promptEn = "Give me a fun adventure, animation, or crowd-pleasing movie for friends or family.",
+        genreKeys = listOf("animation", "family", "adventure"),
+        seedKeywords = listOf("חברים", "משפחה", "אנימציה", "מצויר", "הרפתקה", "הרפתקאות", "ילדים", "קבוצתי", "friends", "family", "animation", "adventure", "spider"),
+        curatedTitles = listOf(
+            "ספיידרמן" to "Spider-Man",
+            "הקול בראש" to "Inside Out",
+            "שומרי הגלקסיה" to "Guardians of the Galaxy",
+            "שודדי הקאריביים" to "Pirates of the Caribbean",
+            "קונג פו פנדה" to "Kung Fu Panda",
+            "משפחת סופר על" to "Incredibles"
+        )
+    ),
+    MovieMoodPreset(
+        key = "surprise",
+        labelHe = "הפתע אותי",
+        labelEn = "Surprise Me",
+        subtitleHe = "בחירה מפתיעה ואיכותית של ה-AI",
+        subtitleEn = "Top-rated wildcard picks",
+        promptHe = "תפתיע אותי עם הסרטים הכי טובים ומפתיעים שיש כרגע בקטלוג עם דירוג גבוה.",
+        promptEn = "Surprise me with top-rated, standout movies available right now.",
+        genreKeys = listOf("action", "thriller", "scifi", "comedy"),
+        seedKeywords = listOf("הפתעה", "הפתע", "לא יודע", "תבחר", "הכי טוב", "מומלץ", "איכותי", "surprise", "random", "best", "top"),
+        curatedTitles = listOf(
+            "פרזיטים" to "Parasite",
+            "הזאב מוול סטריט" to "Wolf of Wall Street",
+            "מועדון קרב" to "Fight Club",
+            "פייט קלאב" to "Django",
+            "ג'וקר" to "Joker",
+            "הנוקמים" to "Avengers"
+        )
+    )
+)
+
+object OmniBeatAiMovieEngine {
+
+    private val aiHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(9, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private data class RawAiPick(
+        val title: String,
+        val searchQuery: String,
+        val altSearchQuery: String,
+        val reason: String,
+        val vibeTag: String
+    )
+
+    private data class AiPlanResponse(
+        val reply: String,
+        val genreKeys: List<String>,
+        val picks: List<RawAiPick>,
+        val usedCloudAi: Boolean
+    )
+
+    suspend fun recommendMovies(
+        source: MovieSourceSite,
+        mood: MovieMoodPreset?,
+        userMessage: String,
+        history: List<AiMovieChatMessage>,
+        catalogMovies: List<MovieItem>,
+        likedMovies: List<MovieItem>,
+        watchlist: List<MovieItem>,
+        isEn: Boolean
+    ): AiMovieChatMessage = withContext(Dispatchers.IO) {
+        val cleanMsg = userMessage.trim()
+        val effectivePrompt = when {
+            cleanMsg.isNotBlank() && mood != null ->
+                if (isEn) "[Mood: ${mood.labelEn}] $cleanMsg" else "[מצב רוח: ${mood.labelHe}] $cleanMsg"
+            cleanMsg.isNotBlank() -> cleanMsg
+            mood != null -> mood.prompt(isEn)
+            else -> OmniBeatMovieMoods.last().prompt(isEn)
+        }
+
+        val previouslyShownUrls = history
+            .flatMap { it.picks }
+            .mapNotNull { it.movie?.pageUrl?.trimEnd('/')?.lowercase() }
+            .toSet()
+
+        val cloudPlan = queryCloudMovieAi(
+            effectivePrompt = effectivePrompt,
+            mood = mood,
+            history = history,
+            catalogMovies = catalogMovies,
+            likedMovies = likedMovies,
+            watchlist = watchlist,
+            isEn = isEn
+        )
+
+        val plan = cloudPlan ?: buildLocalSmartPlan(
+            mood = mood,
+            userMessage = cleanMsg,
+            catalogMovies = catalogMovies,
+            likedMovies = likedMovies,
+            previouslyShownUrls = previouslyShownUrls,
+            isEn = isEn
+        )
+
+        val resolvedPicks = resolveAiPicksToCatalog(
+            source = source,
+            plan = plan,
+            catalogMovies = catalogMovies,
+            previouslyShownUrls = previouslyShownUrls,
+            isEn = isEn
+        )
+
+        AiMovieChatMessage(
+            id = "ai_${System.currentTimeMillis()}_${effectivePrompt.hashCode()}",
+            isUser = false,
+            text = plan.reply,
+            moodKey = mood?.key.orEmpty(),
+            picks = resolvedPicks,
+            usedCloudAi = plan.usedCloudAi
+        )
+    }
+
+    private fun queryCloudMovieAi(
+        effectivePrompt: String,
+        mood: MovieMoodPreset?,
+        history: List<AiMovieChatMessage>,
+        catalogMovies: List<MovieItem>,
+        likedMovies: List<MovieItem>,
+        watchlist: List<MovieItem>,
+        isEn: Boolean
+    ): AiPlanResponse? {
+        val langRule = if (isEn) {
+            "Respond in natural, concise English."
+        } else {
+            "Respond in natural, friendly Israeli Hebrew (עברית טבעית וזורמת)."
+        }
+
+        val catalogPreview = catalogMovies
+            .take(36)
+            .joinToString(" | ") { m ->
+                val y = if (m.year.isNotBlank()) " (${m.year})" else ""
+                "${m.title}$y"
+            }
+
+        val likedPreview = likedMovies.take(8).joinToString(", ") { it.title }
+        val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
+        val validGenreList = OmniBeatMovieGenres.filter { it.key != "all" }.joinToString(", ") { it.key }
+
+        val systemPrompt = buildString {
+            append("You are OmniBeat's AI Movie Concierge inside a cinema streaming app. ")
+            append(langRule).append(" ")
+            append("Do NOT use emojis anywhere. ")
+            append("Recommend 4 to 5 specific movies that match the user's mood or free-text request. ")
+            append("When suitable movies exist in the available catalog list below, prioritize picking at least 2 of them with their exact title so the app can play them immediately, plus 2-3 iconic matches. ")
+            append("Return ONLY valid raw JSON (no markdown fences, no extra text) in this exact schema: ")
+            append("""{"reply":"short 1-2 sentence tailored response","genres":["genre_key"],"picks":[{"title":"Display Title","searchQuery":"exact title to search in source","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line why it fits the mood","vibeTag":"2-3 word vibe label"}]}""")
+            append("\nValid genre keys: ").append(validGenreList)
+            if (likedPreview.isNotBlank()) append("\nUser liked movies: ").append(likedPreview)
+            if (savedPreview.isNotBlank()) append("\nUser watchlist: ").append(savedPreview)
+            if (catalogPreview.isNotBlank()) append("\nCurrently loaded catalog sample: ").append(catalogPreview)
+        }
+
+        val messagesArr = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemPrompt)
+            })
+            history.takeLast(6).forEach { msg ->
+                val content = if (msg.isUser) {
+                    msg.text
+                } else {
+                    val titles = msg.picks.joinToString(", ") { it.title }
+                    if (titles.isNotBlank()) "${msg.text} [Recommended: $titles]" else msg.text
+                }
+                put(JSONObject().apply {
+                    put("role", if (msg.isUser) "user" else "assistant")
+                    put("content", content.take(450))
+                })
+            }
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", effectivePrompt.take(500))
+            })
+        }
+
+        val bodyObj = JSONObject().apply {
+            put("model", "openai")
+            put("messages", messagesArr)
+            put("temperature", 0.72)
+            put("jsonMode", true)
+        }
+
+        val rawResponse = runCatching {
+            val req = Request.Builder()
+                .url("https://text.pollinations.ai/openai")
+                .post(bodyObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "application/json, text/plain")
+                .build()
+            aiHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull() ?: return null
+
+        return parseCloudAiPlan(rawResponse, mood, isEn)
+    }
+
+    private fun parseCloudAiPlan(rawResponse: String, mood: MovieMoodPreset?, isEn: Boolean): AiPlanResponse? {
+        val textContent = runCatching {
+            val trimmed = rawResponse.trim()
+            if (trimmed.startsWith("{")) {
+                val root = JSONObject(trimmed)
+                val choices = root.optJSONArray("choices")
+                if (choices != null && choices.length() > 0) {
+                    choices.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                } else {
+                    trimmed
+                }
+            } else {
+                trimmed
+            }
+        }.getOrDefault(rawResponse)
+
+        val cleaned = textContent
+            .replace(Regex("""```json\s*""", RegexOption.IGNORE_CASE), "")
+            .replace("```", "")
+            .trim()
+        val firstBrace = cleaned.indexOf('{')
+        val lastBrace = cleaned.lastIndexOf('}')
+        if (firstBrace < 0 || lastBrace <= firstBrace) return null
+        val jsonSlice = cleaned.substring(firstBrace, lastBrace + 1)
+
+        return runCatching {
+            val obj = JSONObject(jsonSlice)
+            val reply = obj.optString("reply").trim()
+                .replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), "")
+                .trim()
+            val validGenreKeys = OmniBeatMovieGenres.map { it.key }.toSet()
+            val genres = mutableListOf<String>()
+            val gArr = obj.optJSONArray("genres")
+            if (gArr != null) {
+                for (i in 0 until gArr.length()) {
+                    val gk = gArr.optString(i).trim().lowercase()
+                    if (gk in validGenreKeys && gk != "all") genres.add(gk)
+                }
+            }
+            if (genres.isEmpty() && mood != null) genres.addAll(mood.genreKeys)
+
+            val picks = mutableListOf<RawAiPick>()
+            val pArr = obj.optJSONArray("picks")
+            if (pArr != null) {
+                for (i in 0 until pArr.length().coerceAtMost(6)) {
+                    val p = pArr.optJSONObject(i) ?: continue
+                    val title = p.optString("title").trim()
+                    if (title.length < 2) continue
+                    val sq = p.optString("searchQuery").trim().ifBlank { title }
+                    val alt = p.optString("altSearchQuery").trim()
+                    val reason = p.optString("reason").trim()
+                        .replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), "")
+                        .trim()
+                    val vibe = p.optString("vibeTag").trim()
+                        .replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), "")
+                        .trim()
+                    picks.add(RawAiPick(title = title, searchQuery = sq, altSearchQuery = alt, reason = reason, vibeTag = vibe))
+                }
+            }
+            if (reply.isBlank() && picks.isEmpty()) return@runCatching null
+            val finalReply = reply.ifBlank {
+                if (isEn) "Here are tailored movie picks matching your vibe:"
+                else "הנה כמה סרטים שבחרתי בדיוק בשביל המצב רוח שלך:"
+            }
+            AiPlanResponse(
+                reply = finalReply,
+                genreKeys = genres.distinct().take(2),
+                picks = picks,
+                usedCloudAi = true
+            )
+        }.getOrNull()
+    }
+
+    private fun buildLocalSmartPlan(
+        mood: MovieMoodPreset?,
+        userMessage: String,
+        catalogMovies: List<MovieItem>,
+        likedMovies: List<MovieItem>,
+        previouslyShownUrls: Set<String>,
+        isEn: Boolean
+    ): AiPlanResponse {
+        val low = userMessage.lowercase()
+        val inferredMood = mood ?: OmniBeatMovieMoods
+            .map { preset ->
+                val hits = preset.seedKeywords.count { kw -> low.contains(kw.lowercase()) }
+                preset to hits
+            }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first
+
+        val detectedGenres = mutableListOf<String>()
+        if (low.contains("ישראלי") || low.contains("israel")) detectedGenres.add("israeli")
+        if (low.contains("סייברפאנק") || low.contains("חלל") || low.contains("עתיד") || low.contains("מדב") || low.contains("מד״ב") || low.contains("מדע בדיוני") || low.contains("sci") || low.contains("cyber")) detectedGenres.add("scifi")
+        if (low.contains("אקשן") || low.contains("פעולה") || low.contains("קרב") || low.contains("מרדף") || low.contains("action") || low.contains("fight")) detectedGenres.add("action")
+        if (low.contains("מצחיק") || low.contains("קומדיה") || low.contains("קליל") || low.contains("צחוק") || low.contains("comedy") || low.contains("funny")) detectedGenres.add("comedy")
+        if (low.contains("מתח") || low.contains("טוויסט") || low.contains("תעלומה") || low.contains("בלש") || low.contains("thriller") || low.contains("twist")) detectedGenres.add("thriller")
+        if (low.contains("אימה") || low.contains("מפחיד") || low.contains("רוחות") || low.contains("זומבי") || low.contains("horror") || low.contains("scary")) detectedGenres.add("horror")
+        if (low.contains("פשע") || low.contains("מאפיה") || low.contains("שוד") || low.contains("crime") || low.contains("heist")) detectedGenres.add("crime")
+        if (low.contains("אנימציה") || low.contains("מצויר") || low.contains("animation")) detectedGenres.add("animation")
+        if (low.contains("משפחה") || low.contains("ילדים") || low.contains("family")) detectedGenres.add("family")
+        if (low.contains("דרמה") || low.contains("מרגש") || low.contains("עצוב") || low.contains("עמוק") || low.contains("drama") || low.contains("emotional")) detectedGenres.add("drama")
+        if (low.contains("הרפתק") || low.contains("adventure")) detectedGenres.add("adventure")
+
+        if (detectedGenres.isEmpty()) {
+            detectedGenres.addAll(inferredMood?.genreKeys ?: listOf("action", "thriller"))
+        }
+
+        val activePreset = inferredMood ?: OmniBeatMovieMoods.first()
+        val wantsRecent = low.contains("חדש") || low.contains("2024") || low.contains("2025") || low.contains("2026") || low.contains("new") || low.contains("recent")
+
+        val picks = mutableListOf<RawAiPick>()
+
+        // 1. Direct keyword search if user mentioned a specific movie / actor / theme in free text
+        val cleanedTokens = userMessage
+            .replace(Regex("""[^\p{L}\p{N}\s'-]"""), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+        val stopWords = setOf(
+            "בא", "לי", "סרט", "סרטים", "משהו", "רוצה", "תמליץ", "תביא", "הצעות", "לפי", "מצב", "רוח",
+            "עם", "על", "של", "או", "גם", "בלי", "מאוד", "הכי", "טוב", "טובים", "לערב", "עכשיו", "כמו", "בסגנון",
+            "want", "movie", "movies", "something", "good", "like", "with", "for", "me", "recommend", "watch", "tonight"
+        )
+        val meaningfulTokens = cleanedTokens.filterNot { it.lowercase() in stopWords }
+
+        // Score loaded catalog movies against user's prompt & rating/year
+        val scoredCatalog = catalogMovies
+            .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
+            .map { m ->
+                var score = 0
+                val hay = "${m.title} ${m.originalTitle} ${m.synopsis} ${m.genres.joinToString(" ")}".lowercase()
+                meaningfulTokens.forEach { tok -> if (hay.contains(tok.lowercase())) score += 25 }
+                activePreset.seedKeywords.forEach { kw -> if (hay.contains(kw.lowercase())) score += 8 }
+                val ratingNum = m.rating.toDoubleOrNull() ?: 0.0
+                score += (ratingNum * 2.0).toInt()
+                val yearNum = m.year.toIntOrNull() ?: 0
+                if (wantsRecent && yearNum >= 2023) score += 18
+                m to score
+            }
+            .sortedByDescending { it.second }
+
+        scoredCatalog.filter { it.second >= 22 }.take(2).forEach { (m, _) ->
+            picks.add(
+                RawAiPick(
+                    title = m.title,
+                    searchQuery = m.title,
+                    altSearchQuery = m.originalTitle,
+                    reason = if (isEn) {
+                        "Matches your request right inside the current catalog${if (m.rating.isNotBlank()) " (rated ${m.rating})" else ""}."
+                    } else {
+                        "זמין לצפייה מיידית ומתאים בדיוק למה שביקשת${if (m.rating.isNotBlank()) " (דירוג ${m.rating})" else ""}."
+                    },
+                    vibeTag = activePreset.label(isEn)
+                )
+            )
+        }
+
+        // 2. Add curated titles for the detected mood (shuffled lightly for freshness)
+        activePreset.curatedTitles.shuffled().take(4).forEach { (heTitle, enTitle) ->
+            if (picks.none { it.title.equals(heTitle, true) || it.altSearchQuery.equals(enTitle, true) }) {
+                picks.add(
+                    RawAiPick(
+                        title = if (isEn) enTitle else heTitle,
+                        searchQuery = if (isEn) enTitle else heTitle,
+                        altSearchQuery = if (isEn) heTitle else enTitle,
+                        reason = if (isEn) {
+                            "Classic ${activePreset.labelEn.lowercase()} pick — ${activePreset.subtitleEn.lowercase()}."
+                        } else {
+                            "בחירה מדויקת לאווירת ${activePreset.labelHe} — ${activePreset.subtitleHe}."
+                        },
+                        vibeTag = activePreset.label(isEn)
+                    )
+                )
+            }
+        }
+
+        val reply = when {
+            userMessage.isNotBlank() && inferredMood != null -> if (isEn) {
+                "Got your vibe (${inferredMood.labelEn}). Here are tailored picks matched to your request:"
+            } else {
+                "קלטתי את הכיוון שלך (${inferredMood.labelHe}). אספתי לך סרטים שמתאימים בדיוק למה שתיארת:"
+            }
+            inferredMood != null -> if (isEn) {
+                "Setting the mood for ${inferredMood.labelEn} — ${inferredMood.subtitleEn.lowercase()}. Tap any movie below to watch:"
+            } else {
+                "הולכים על ${inferredMood.labelHe} — ${inferredMood.subtitleHe}. לחץ על כל סרט למטה לצפייה מיידית:"
+            }
+            else -> if (isEn) {
+                "Here are standout movies tailored to what you wrote:"
+            } else {
+                "הנה ההמלצות הכי מתאימות למה שכתבת:"
+            }
+        }
+
+        return AiPlanResponse(
+            reply = reply,
+            genreKeys = detectedGenres.distinct().take(2),
+            picks = picks.take(5),
+            usedCloudAi = false
+        )
+    }
+
+    private suspend fun resolveAiPicksToCatalog(
+        source: MovieSourceSite,
+        plan: AiPlanResponse,
+        catalogMovies: List<MovieItem>,
+        previouslyShownUrls: Set<String>,
+        isEn: Boolean
+    ): List<AiMoviePick> = coroutineScope {
+        val usedUrls = HashSet<String>(previouslyShownUrls)
+
+        val resolvedFromPicks = plan.picks.take(5).map { raw ->
+            async(Dispatchers.IO) {
+                val localMatch = findBestCatalogMatch(catalogMovies, raw.searchQuery, raw.altSearchQuery, usedUrls)
+                if (localMatch != null) {
+                    return@async AiMoviePick(
+                        title = localMatch.title,
+                        reason = raw.reason.ifBlank {
+                            if (isEn) "Matched to your mood" else "מתאים למצב הרוח שבחרת"
+                        },
+                        vibeTag = raw.vibeTag,
+                        searchQuery = raw.searchQuery,
+                        movie = localMatch
+                    )
+                }
+
+                // Live search against the active movie source
+                val searchedPrimary = if (raw.searchQuery.isNotBlank()) {
+                    DooPlayMoviesRepository.searchMovies(source, raw.searchQuery)
+                } else emptyList()
+                val matchPrimary = findBestCatalogMatch(searchedPrimary, raw.searchQuery, raw.altSearchQuery, usedUrls)
+                    ?: searchedPrimary.firstOrNull { it.pageUrl.trimEnd('/').lowercase() !in usedUrls }
+
+                val finalMovie = if (matchPrimary != null) {
+                    matchPrimary
+                } else if (raw.altSearchQuery.isNotBlank() && !raw.altSearchQuery.equals(raw.searchQuery, true)) {
+                    val searchedAlt = DooPlayMoviesRepository.searchMovies(source, raw.altSearchQuery)
+                    findBestCatalogMatch(searchedAlt, raw.altSearchQuery, raw.searchQuery, usedUrls)
+                        ?: searchedAlt.firstOrNull { it.pageUrl.trimEnd('/').lowercase() !in usedUrls }
+                } else null
+
+                AiMoviePick(
+                    title = finalMovie?.title ?: raw.title,
+                    reason = raw.reason.ifBlank {
+                        if (isEn) "Recommended for this mood" else "המלצה מותאמת למצב הרוח"
+                    },
+                    vibeTag = raw.vibeTag,
+                    searchQuery = raw.searchQuery.ifBlank { raw.title },
+                    movie = finalMovie
+                )
+            }
+        }.awaitAll()
+
+        val deduped = mutableListOf<AiMoviePick>()
+        val seenTitles = HashSet<String>()
+        for (p in resolvedFromPicks) {
+            val urlKey = p.movie?.pageUrl?.trimEnd('/')?.lowercase()
+            val titleKey = normalizeTitleKey(p.title)
+            if (urlKey != null && !usedUrls.add(urlKey)) continue
+            if (titleKey.isNotBlank() && !seenTitles.add(titleKey)) continue
+            deduped.add(p)
+        }
+
+        // Ensure at least 4 playable movies from the source by supplementing from the AI's chosen genre(s)
+        val playableCount = deduped.count { it.movie != null }
+        if (playableCount < 4) {
+            val targetGenres = plan.genreKeys.mapNotNull { gk ->
+                OmniBeatMovieGenres.firstOrNull { it.key == gk }
+            }.ifEmpty { listOf(OmniBeatMovieGenres.first()) }
+
+            for (g in targetGenres.take(2)) {
+                val genreCatalog = DooPlayMoviesRepository.fetchCatalog(source, g, page = 1)
+                for (m in genreCatalog.shuffled()) {
+                    val uKey = m.pageUrl.trimEnd('/').lowercase()
+                    val tKey = normalizeTitleKey(m.title)
+                    if (uKey in usedUrls || tKey in seenTitles) continue
+                    usedUrls.add(uKey)
+                    seenTitles.add(tKey)
+                    deduped.add(
+                        AiMoviePick(
+                            title = m.title,
+                            reason = if (isEn) {
+                                "Available now in ${g.labelEn}${if (m.rating.isNotBlank()) " • Rated ${m.rating}" else ""}"
+                            } else {
+                                "זמין לצפייה מיידית בקטגוריית ${g.labelHe}${if (m.rating.isNotBlank()) " • דירוג ${m.rating}" else ""}"
+                            },
+                            vibeTag = g.label(isEn),
+                            searchQuery = m.title,
+                            movie = m
+                        )
+                    )
+                    if (deduped.count { it.movie != null } >= 5) break
+                }
+                if (deduped.count { it.movie != null } >= 5) break
+            }
+        }
+
+        // Put playable resolved movies first so the user can tap & watch immediately
+        (deduped.filter { it.movie != null }.take(6) + deduped.filter { it.movie == null }.take(2))
+    }
+
+    private fun findBestCatalogMatch(
+        candidates: List<MovieItem>,
+        q1: String,
+        q2: String,
+        excludedUrls: Set<String>
+    ): MovieItem? {
+        val k1 = normalizeTitleKey(q1)
+        val k2 = normalizeTitleKey(q2)
+        if (k1.isBlank() && k2.isBlank()) return null
+        val eligible = candidates.filter { it.pageUrl.trimEnd('/').lowercase() !in excludedUrls }
+        if (eligible.isEmpty()) return null
+
+        // 1. Exact normalized match
+        eligible.firstOrNull { m ->
+            val mt = normalizeTitleKey(m.title)
+            val mo = normalizeTitleKey(m.originalTitle)
+            (k1.isNotBlank() && (mt == k1 || mo == k1)) || (k2.isNotBlank() && (mt == k2 || mo == k2))
+        }?.let { return it }
+
+        // 2. Contains match (safe minimum length 3)
+        eligible.firstOrNull { m ->
+            val mt = normalizeTitleKey(m.title)
+            val mo = normalizeTitleKey(m.originalTitle)
+            (k1.length >= 3 && (mt.contains(k1) || mo.contains(k1))) ||
+                (k2.length >= 3 && (mt.contains(k2) || mo.contains(k2)))
+        }?.let { return it }
+
+        return null
+    }
+
+    private fun normalizeTitleKey(raw: String): String {
+        return raw.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}]"""), "")
+            .trim()
     }
 }
