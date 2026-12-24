@@ -15,6 +15,13 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.LruCache
 import android.webkit.CookieManager
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +61,7 @@ import java.net.Socket
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -79,6 +87,342 @@ object OmniBeatMoviesBridge {
 
     fun close() {
         _showMoviesHub.value = false
+    }
+}
+
+// =====================================================================
+// OMNIBEAT STREAMING SECURITY & ANTI-TRACKING FIREWALL
+// Hardens WebViews, blocks malware droppers/APKs/trackers/cryptominers,
+// enforces SSRF protection, and validates binary video magic bytes!
+// =====================================================================
+object OmniBeatSecurityGuard {
+
+    private val secureRandom = SecureRandom()
+    @Volatile private var serviceWorkerFirewallInstalled = false
+
+    private val _blockedEventsCount = MutableStateFlow(0)
+    val blockedEventsCount: StateFlow<Int> = _blockedEventsCount.asStateFlow()
+
+    fun recordBlocked() {
+        _blockedEventsCount.update { it + 1 }
+    }
+
+    fun resetSessionStats() {
+        _blockedEventsCount.value = 0
+    }
+
+    fun generateSecureToken(prefix: String = "t"): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        val sb = StringBuilder(prefix.length + 33)
+        sb.append(prefix).append('_')
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append("0123456789abcdef"[v ushr 4])
+            sb.append("0123456789abcdef"[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    private val DANGEROUS_EXTENSIONS = listOf(
+        ".apk", ".apks", ".xapk", ".aab", ".dex", ".odex", ".vdex", ".jar",
+        ".so", ".elf", ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".scr",
+        ".pif", ".vbs", ".vbe", ".ps1", ".sh", ".bash", ".dmg", ".pkg", ".deb",
+        ".rpm", ".crx", ".xpi", ".hta", ".lnk", ".dll", ".sys", ".zip", ".rar", ".7z"
+    )
+
+    private val DANGEROUS_URL_TOKENS = listOf(
+        "apk-download", "download-apk", "install-apk", "virus-detected",
+        "cleaner-apk", "flash-update", "chrome-update", "android-update",
+        "system-warning", "security-alert", "update-player.apk", "codec-setup",
+        "vpn-required", "install-extension"
+    )
+
+    private val DANGEROUS_MIME_TOKENS = listOf(
+        "vnd.android.package-archive", "x-msdownload", "x-dosexec", "x-executable",
+        "x-sh", "x-shellscript", "x-bat", "java-archive", "x-mach-binary",
+        "x-elf", "x-sharedlib", "application/zip", "x-rar-compressed",
+        "x-7z-compressed", "x-debian-package", "x-msi"
+    )
+
+    private val TRACKER_AD_MINER_HOSTS = listOf(
+        // Ad & popunder networks
+        "doubleclick.net", "googlesyndication", "adservice.google", "adnxs.com",
+        "popads", "popcash", "popunder", "propellerads", "exoclick", "exosrv",
+        "exdynsrv", "magsrv", "juicyads", "adsterra", "hilltopads", "onclickperformance",
+        "onclkds", "onclickalgo", "clickadu", "clickaine", "galaksion", "monetag",
+        "acscdn.com", "trafficjunky", "trafficstars", "trafficforce", "traffichunt",
+        "mgid.com", "taboola.com", "outbrain.com", "revcontent", "criteo.com",
+        "pubmatic.com", "rubiconproject", "syndication.realsrv", "realsrv.com",
+        "tsyndicate.com", "a-ads.com", "adskeeper", "adserver", "adspyglass",
+        "admaven", "ad-maven", "dtscout", "pushground", "richpush", "evadav",
+        "zeropark", "bidvertiser", "bebi.com", "undertone", "smartadserver",
+        "openx.net", "casalemedia", "sharethrough", "spotxchange", "springserve",
+        "adform.net", "adsrvr.org", "adroll.com", "bidswitch.net", "indexww.com",
+        "lijit.com", "sovrn.com", "33across.com", "triplelift.com", "teads.tv",
+        "alwingulla", "highperformanceformat", "profitablegate", "effectivegatecpm",
+        "bidgear", "mellowads", "coinzilla", "bitmedia.io", "cointraffic",
+        // Gambling / adult / redirect spam
+        "bet365", "1xbet", "mostbet", "betano", "stake.com", "roobet", "parimatch",
+        "melbet", "linebet", "plugrush", "chaturbate", "stripchat", "bongacams",
+        "livejasmin", "camsoda", "xhamster", "pornhub",
+        // Trackers, analytics, session replay & device fingerprinting
+        "googletagmanager", "google-analytics", "analytics.google", "histats.com",
+        "mc.yandex.ru", "yandex.ru/metrika", "clarity.ms", "hotjar.com", "amung.us",
+        "whos.amung", "fullstory.com", "mouseflow.com", "smartlook.com", "logrocket.com",
+        "mixpanel.com", "amplitude.com", "segment.io", "segment.com", "heap.io",
+        "heapanalytics", "kissmetrics", "matomo.", "piwik.", "statcounter.com",
+        "connect.facebook.net", "fbevents", "facebook.com/tr", "tiktok.com/i18n/pixel",
+        "snapchat.com/scevent", "bat.bing.com", "scorecardresearch", "quantserve",
+        "comscore.com", "bluekai.com", "demdex.net", "krxd.net", "rlcdn.com",
+        "tapad.com", "doubleverify", "moatads.com", "fingerprintjs", "fpjs.io",
+        "fpcdn.io", "openfpcdn", "appsflyer.com", "adjust.com", "branch.io",
+        "kochava.com", "sentry.io", "bugsnag.com", "newrelic.com", "nr-data.net",
+        "datadoghq.com", "sharethis.com", "addthis.com",
+        // Push notification spam & chat spyware
+        "onesignal.com", "pushwoosh", "gravitec.net", "izooto.com", "webpushr",
+        "pushnami", "sendpulse", "notix.io", "tidio.co", "tawk.to", "crisp.chat",
+        "jivosite.com", "intercom.io", "smartsupp.com",
+        // Anti-debugger & browser cryptominers
+        "disable-devtool", "devtool-detect", "coinhive", "coin-hive", "cryptoloot",
+        "crypto-loot", "jsecoin", "minero.cc", "webminepool", "monerominer",
+        "authedmine", "deepminer", "coinimp", "mineralt", "browsermine"
+    )
+
+    private val TRACKER_PATH_PATTERNS = listOf(
+        "/g/collect", "/j/collect", "/r/collect", "/fbevents.js", "/gtag/js",
+        "/gtm.js", "/analytics.js", "/fingerprint.js", "/fp.min.js",
+        "/sw.js", "/service-worker.js", "/serviceworker.js", "/push-sw.js"
+    )
+
+    fun isDangerousPayloadUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isBlank()) return false
+        val low = clean.lowercase()
+        val pathNoQuery = low.substringBefore('?').substringBefore('#')
+        if (DANGEROUS_EXTENSIONS.any { pathNoQuery.endsWith(it) }) return true
+        if (DANGEROUS_URL_TOKENS.any { low.contains(it) }) return true
+        return false
+    }
+
+    fun isDangerousMimeType(mime: String): Boolean {
+        val low = mime.lowercase().trim()
+        if (low.isBlank()) return false
+        return DANGEROUS_MIME_TOKENS.any { low.contains(it) }
+    }
+
+    fun isBlockedTrackerOrAdUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isBlank()) return false
+        val low = clean.lowercase()
+        if (isDangerousPayloadUrl(low)) return true
+        if (TRACKER_AD_MINER_HOSTS.any { low.contains(it) }) return true
+        val pathNoQuery = low.substringBefore('?').substringBefore('#')
+        if (TRACKER_PATH_PATTERNS.any { pathNoQuery.endsWith(it) || low.contains("$it?") }) return true
+        return false
+    }
+
+    fun isSafePublicHttpUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.length !in 10..2048) return false
+        if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+        if (isDangerousPayloadUrl(clean)) return false
+        val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        val host = parsed.host.orEmpty().trim().lowercase().trim('[', ']')
+        if (host.isBlank() || !host.contains('.')) return false
+        if (isPrivateOrLoopbackHost(host)) return false
+        return true
+    }
+
+    fun isPrivateOrLoopbackHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase().trim('[', ']')
+        if (h.isBlank()) return true
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
+        if (h == "::1" || h == "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") ||
+            h.startsWith("::ffff:127.") || h.startsWith("::ffff:10.") || h.startsWith("::ffff:192.168.")
+        ) {
+            return true
+        }
+        val ipv4 = h.split('.')
+        if (ipv4.size == 4 && ipv4.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) {
+            val a = ipv4[0].toInt()
+            val b = ipv4[1].toInt()
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 100 && b in 64..127) return true
+        }
+        return false
+    }
+
+    fun hasDangerousMagicBytes(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val n = minOf(bytes.size, length)
+        if (n < 2) return false
+        // ZIP / APK / XAPK / JAR
+        if (n >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()) ||
+                (bytes[2] == 0x07.toByte() && bytes[3] == 0x08.toByte()))
+        ) return true
+        // ELF binary (.so / Linux/Android executable)
+        if (n >= 4 && bytes[0] == 0x7F.toByte() && bytes[1] == 'E'.code.toByte() &&
+            bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte()
+        ) return true
+        // Android DEX / ODEX bytecode
+        if (n >= 4 && bytes[0] == 'd'.code.toByte() && bytes[1] == 'e'.code.toByte() &&
+            (bytes[2] == 'x'.code.toByte() || bytes[2] == 'y'.code.toByte()) && bytes[3] == 0x0A.toByte()
+        ) return true
+        // Windows PE / EXE / DLL
+        if (bytes[0] == 'M'.code.toByte() && bytes[1] == 'Z'.code.toByte()) return true
+        // Unix / Android shell script (#!)
+        if (bytes[0] == '#'.code.toByte() && bytes[1] == '!'.code.toByte()) return true
+        // Java class / Mach-O fat binary
+        if (n >= 4 && bytes[0] == 0xCA.toByte() && bytes[1] == 0xFE.toByte() &&
+            bytes[2] == 0xBA.toByte() && bytes[3] == 0xBE.toByte()
+        ) return true
+        // RAR / 7z archives
+        if (n >= 4 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'a'.code.toByte() &&
+            bytes[2] == 'r'.code.toByte() && bytes[3] == '!'.code.toByte()
+        ) return true
+        if (n >= 4 && bytes[0] == 0x37.toByte() && bytes[1] == 0x7A.toByte() &&
+            bytes[2] == 0xBC.toByte() && bytes[3] == 0xAF.toByte()
+        ) return true
+        // GZIP stream masquerading as video
+        if (bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()) return true
+        return false
+    }
+
+    fun hasValidVideoMagicBytes(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val n = minOf(bytes.size, length)
+        if (n < 12) return false
+        if (hasDangerousMagicBytes(bytes, n)) return false
+        // MP4 / MOV / M4V / fMP4 ISO-BMFF box at offset 4
+        val box4 = String(bytes, 4, 4, Charsets.ISO_8859_1)
+        if (box4 == "ftyp" || box4 == "moov" || box4 == "mdat" || box4 == "moof" ||
+            box4 == "styp" || box4 == "wide" || box4 == "free"
+        ) return true
+        // Matroska / WebM EBML header
+        if (bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+        ) return true
+        // OGG / FLV / AVI(RIFF)
+        val head4 = String(bytes, 0, 4, Charsets.ISO_8859_1)
+        if (head4 == "OggS" || head4 == "RIFF" || head4.startsWith("FLV")) return true
+        // MPEG-PS
+        if (bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() && bytes[2] == 0x01.toByte() &&
+            (bytes[3] == 0xBA.toByte() || bytes[3] == 0xB3.toByte())
+        ) return true
+        // MPEG-TS sync packets (0x47 spaced by 188 bytes)
+        if (n >= 377) {
+            val maxOff = minOf(2048, n - 377)
+            for (off in 0..maxOff) {
+                if (bytes[off] == 0x47.toByte() && bytes[off + 188] == 0x47.toByte() && bytes[off + 376] == 0x47.toByte()) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun verifyDownloadedVideoFileSafe(file: File): Boolean {
+        if (!file.exists() || file.length() < 8_192L) return false
+        return runCatching {
+            val buf = ByteArray(4096)
+            val read = FileInputStream(file).use { it.read(buf) }
+            if (read < 12) return@runCatching false
+            if (hasDangerousMagicBytes(buf, read)) return@runCatching false
+            hasValidVideoMagicBytes(buf, read)
+        }.getOrDefault(false)
+    }
+
+    fun isSafeTelegramExternalUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.length !in 8..512) return false
+        val low = clean.lowercase()
+        return low.startsWith("https://t.me/") ||
+            low.startsWith("https://telegram.me/") ||
+            low.startsWith("https://telegram.dog/") ||
+            low.startsWith("tg://resolve?") ||
+            low.startsWith("tg://msg?")
+    }
+
+    fun isSafeExportExtension(ext: String): Boolean {
+        return ext.lowercase().trim() in setOf("mp4", "ts", "webm", "mkv", "srt")
+    }
+
+    fun installGlobalServiceWorkerFirewall() {
+        if (serviceWorkerFirewallInstalled) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            synchronized(this) {
+                if (serviceWorkerFirewallInstalled) return
+                runCatching {
+                    ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+                        override fun shouldInterceptRequest(request: WebResourceRequest?): WebResourceResponse? {
+                            val u = request?.url?.toString().orEmpty()
+                            if (u.isBlank() || isBlockedTrackerOrAdUrl(u) || !isSafePublicHttpUrl(u)) {
+                                recordBlocked()
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            return super.shouldInterceptRequest(request)
+                        }
+                    })
+                    serviceWorkerFirewallInstalled = true
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun hardenWebView(
+        webView: WebView,
+        allowFirstPartyCookies: Boolean = true,
+        allowThirdPartyCookies: Boolean = false,
+        strictHttpsOnly: Boolean = false
+    ) {
+        installGlobalServiceWorkerFirewall()
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(allowFirstPartyCookies)
+            cm.setAcceptThirdPartyCookies(webView, allowThirdPartyCookies)
+        }
+        webView.settings.apply {
+            allowFileAccess = false
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            setGeolocationEnabled(false)
+            databaseEnabled = false
+            saveFormData = false
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            mixedContentMode = if (strictHttpsOnly) {
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            } else {
+                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
+        }
+    }
+
+    fun purgeEphemeralWebViewTraces(webView: WebView?, wipeAllCookies: Boolean = false) {
+        runCatching {
+            webView?.clearCache(true)
+            webView?.clearHistory()
+            webView?.clearFormData()
+        }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
+        if (wipeAllCookies) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+        }
     }
 }
 
@@ -696,6 +1040,19 @@ object OmniBeatMoviesStore {
                         rec.videoFilePath.isNotBlank() && File(rec.videoFilePath).let { it.exists() && it.length() > 1024L }
                     }
                 _downloadedMovies.value = decodedDownloads
+                if (!OmniBeatMovieDownloadManager.hasActiveDownloads()) {
+                    val moviesDir = File(
+                        context.applicationContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                            ?: context.applicationContext.filesDir,
+                        "omnibeat_offline_movies"
+                    )
+                    moviesDir.listFiles()?.forEach { f ->
+                        val n = f.name.lowercase()
+                        if (n.endsWith(".download.part") || n.endsWith(".remux.mp4") || n.endsWith("_seekfix.mp4")) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                }
                 _continueWatching.value = decodeContinue(p.getString("continue_json", "[]").orEmpty())
                 _subtitleStyle.value = MovieSubtitleStylePrefs(
                     enabled = p.getBoolean("sub_enabled", true),
@@ -1519,6 +1876,14 @@ object OmniBeatMovieDownloadManager {
         }
     }
 
+    private data class HlsDownloadResult(
+        val bytesWritten: Long,
+        val isFmp4: Boolean,
+        val expectedDurationSec: Double
+    )
+
+    fun hasActiveDownloads(): Boolean = activeJobs.isNotEmpty() || _activeDownloads.value.isNotEmpty()
+
     fun isDownloading(movieId: String): Boolean = _activeDownloads.value.containsKey(movieId)
 
     fun cancelDownload(movieId: String) {
@@ -1795,13 +2160,14 @@ object OmniBeatMovieDownloadManager {
                         includeSubtitles = includeSubtitles,
                         isEn = isEn
                     )
-                    bytes to false
+                    HlsDownloadResult(bytesWritten = bytes, isFmp4 = false, expectedDurationSec = 0.0)
                 }
 
                 if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
 
-                var downloadedBytes = dlOutcome.first
-                val resolvedFmp4 = dlOutcome.second
+                var downloadedBytes = dlOutcome.bytesWritten
+                val resolvedFmp4 = dlOutcome.isFmp4
+                val expectedDurationSec = dlOutcome.expectedDurationSec
                 if (verified.isHls && resolvedFmp4) ext = "mp4"
 
                 if (downloadedBytes <= 8_192L || !tempVideo.exists()) {
@@ -1848,6 +2214,34 @@ object OmniBeatMovieDownloadManager {
                         ext = "mp4"
                     } else {
                         runCatching { remuxedFile.delete() }
+                    }
+                }
+
+                if (!OmniBeatSecurityGuard.isSafeExportExtension(ext) ||
+                    !OmniBeatSecurityGuard.verifyDownloadedVideoFileSafe(sourceReadyFile)
+                ) {
+                    OmniBeatSecurityGuard.recordBlocked()
+                    runCatching { sourceReadyFile.delete() }
+                    runCatching { tempVideo.delete() }
+                    _lastNotice.value = if (isEn) {
+                        "Blocked unsafe or corrupted file from server."
+                    } else {
+                        "קובץ לא בטוח או פגום מהשרת נחסם ונמחק אוטומטית."
+                    }
+                    return@launch
+                }
+
+                if (expectedDurationSec >= 60.0) {
+                    val actualDurationSec = readActualVideoDurationSec(sourceReadyFile)
+                    if (actualDurationSec > 0.0 && actualDurationSec < expectedDurationSec * 0.90) {
+                        runCatching { sourceReadyFile.delete() }
+                        runCatching { tempVideo.delete() }
+                        _lastNotice.value = if (isEn) {
+                            "Download interrupted before completion. Partial file discarded."
+                        } else {
+                            "ההורדה נקטעה לפני הסיום. הקובץ החלקי נמחק ולא נשמר."
+                        }
+                        return@launch
                     }
                 }
 
@@ -2021,7 +2415,8 @@ object OmniBeatMovieDownloadManager {
         quickProbe: Boolean = false,
         callTag: String = ""
     ): ProbedStream? {
-        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
+        if (OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(url)) return null
         if (looksLikeSingleSegmentUrl(url)) return null
 
         val client = if (quickProbe) probeHttp else dlHttp
@@ -2098,10 +2493,19 @@ object OmniBeatMovieDownloadManager {
                             return@use null
                         }
 
+                        if (OmniBeatSecurityGuard.isDangerousMimeType(ct) ||
+                            OmniBeatSecurityGuard.isDangerousPayloadUrl(finalUrl) ||
+                            OmniBeatSecurityGuard.hasDangerousMagicBytes(peekBuf, totalRead)
+                        ) {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            return@use null
+                        }
+
                         val lowPeek = peekText.take(400).lowercase()
                         if (ct.contains("text/html") || ct.contains("javascript") || ct.contains("text/css") ||
                             ct.contains("image/") || ct.contains("font/") || ct.contains("text/vtt") ||
-                            lowPeek.startsWith("<!doctype") || lowPeek.startsWith("<html")
+                            lowPeek.startsWith("<!doctype") || lowPeek.startsWith("<html") ||
+                            lowPeek.startsWith("<?php") || lowPeek.startsWith("<script")
                         ) {
                             return@use null
                         }
@@ -2111,9 +2515,12 @@ object OmniBeatMovieDownloadManager {
                             pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") ||
                             lowUrl.contains("videoplayback") || lowUrl.contains("drive.usercontent.google.com/download") ||
                             lowUrl.contains("telesco.pe") || lowUrl.contains("cdn-telegram.org")
-                        val isVideoBinary = ct.startsWith("video/") ||
-                            ct.contains("matroska") ||
-                            ((ct.contains("octet-stream") || ct.contains("binary")) && (isExplicitFullVideoUrl || knownSize >= 4_000_000L))
+                        val hasVideoSignature = OmniBeatSecurityGuard.hasValidVideoMagicBytes(peekBuf, totalRead)
+                        val isVideoBinary = hasVideoSignature && (
+                            ct.startsWith("video/") ||
+                                ct.contains("matroska") ||
+                                ((ct.contains("octet-stream") || ct.contains("binary")) && (isExplicitFullVideoUrl || knownSize >= 4_000_000L))
+                            )
                         val sizeOk = if (isExplicitFullVideoUrl) {
                             (knownSize < 0L || knownSize > 256_000L)
                         } else {
@@ -2275,9 +2682,13 @@ object OmniBeatMovieDownloadManager {
                             emitDownloadProgress(movieId, token, title, copied, total, startMs, includeSubtitles, isEn)
                         }
                     }
-                    if (isCancelled(movieId, token)) throw CancellationException()
+                    if (!isActive || isCancelled(movieId, token)) throw CancellationException()
                     output.flush()
                 }
+            }
+            if (total > 0L && copied < (total * 99L) / 100L) {
+                runCatching { outFile.delete() }
+                return@use 0L
             }
             copied
         }
@@ -2372,17 +2783,21 @@ object OmniBeatMovieDownloadManager {
         title: String,
         includeSubtitles: Boolean,
         isEn: Boolean
-    ): Pair<Long, Boolean> = withContext(Dispatchers.IO) {
+    ): HlsDownloadResult = withContext(Dispatchers.IO) {
         if (!isActive || isCancelled(movieId, token)) throw CancellationException()
         var playlistUrl = m3u8Url
-        var manifest = initialManifest.ifBlank { fetchTextWithHeaders(playlistUrl, headers, movieId) ?: return@withContext (0L to false) }
+        var manifest = initialManifest.ifBlank {
+            fetchTextWithHeaders(playlistUrl, headers, movieId)
+                ?: return@withContext HlsDownloadResult(0L, false, 0.0)
+        }
 
         if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
             val bestVariant = pickBestHlsVariant(manifest, playlistUrl)
             if (bestVariant != null) {
                 if (!isActive || isCancelled(movieId, token)) throw CancellationException()
                 playlistUrl = bestVariant
-                manifest = fetchTextWithHeaders(playlistUrl, headers, movieId) ?: return@withContext (0L to false)
+                manifest = fetchTextWithHeaders(playlistUrl, headers, movieId)
+                    ?: return@withContext HlsDownloadResult(0L, false, 0.0)
             }
         }
 
@@ -2390,12 +2805,17 @@ object OmniBeatMovieDownloadManager {
         var aesKeyBytes: ByteArray? = null
         var explicitIv: ByteArray? = null
         var mediaSeq = 0L
+        var expectedDurationSec = 0.0
 
         val segmentUrls = mutableListOf<String>()
         for (rawLine in manifest.lines()) {
             val ln = rawLine.trim()
             if (ln.isBlank()) continue
             when {
+                ln.startsWith("#EXTINF:", ignoreCase = true) -> {
+                    val durVal = ln.substringAfter(":").substringBefore(",").trim().toDoubleOrNull()
+                    if (durVal != null && durVal > 0.0) expectedDurationSec += durVal
+                }
                 ln.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
                     mediaSeq = ln.substringAfter(":").trim().toLongOrNull() ?: 0L
                 }
@@ -2422,16 +2842,20 @@ object OmniBeatMovieDownloadManager {
             }
         }
 
-        if (segmentUrls.isEmpty()) return@withContext (0L to false)
+        if (segmentUrls.isEmpty()) return@withContext HlsDownloadResult(0L, false, 0.0)
 
         val isFmp4 = initMapUrl.isNotBlank()
         val totalSegs = segmentUrls.size
+        val maxAllowedFailed = if (totalSegs < 25) 0 else minOf(3, maxOf(1, totalSegs / 100))
         val workerCount = minOf(16, totalSegs)
         val maxWindowAhead = 24
         val readyMap = ConcurrentHashMap<Int, ByteArray>()
         val nextClaimIdx = AtomicInteger(0)
         val nextWriteIdx = AtomicInteger(0)
         val completedSegs = AtomicInteger(0)
+        val succeededSegs = AtomicInteger(0)
+        val failedSegs = AtomicInteger(0)
+        val consecutiveFailed = AtomicInteger(0)
         val totalCopied = AtomicLong(0L)
         val startMs = System.currentTimeMillis()
 
@@ -2440,10 +2864,10 @@ object OmniBeatMovieDownloadManager {
 
         BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
             if (initMapUrl.isNotBlank()) {
-                fetchBytesWithRetry(initMapUrl, headers, movieId, token, retries = 3)?.let { mapBytes ->
-                    output.write(mapBytes)
-                    totalCopied.addAndGet(mapBytes.size.toLong())
-                }
+                val mapBytes = fetchBytesWithRetry(initMapUrl, headers, movieId, token, retries = 3)
+                    ?: throw java.io.IOException("Failed to fetch HLS init segment")
+                output.write(mapBytes)
+                totalCopied.addAndGet(mapBytes.size.toLong())
             }
 
             coroutineScope {
@@ -2458,8 +2882,29 @@ object OmniBeatMovieDownloadManager {
                             }
                             if (!isActive || isCancelled(movieId, token)) throw CancellationException()
 
-                            var segData = fetchBytesWithRetry(segmentUrls[idx], headers, movieId, token, retries = 3) ?: ByteArray(0)
+                            val segUrl = segmentUrls[idx]
+                            var segData = if (OmniBeatSecurityGuard.isSafePublicHttpUrl(segUrl)) {
+                                fetchBytesWithRetry(segUrl, headers, movieId, token, retries = 3) ?: ByteArray(0)
+                            } else {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                ByteArray(0)
+                            }
                             if (!isActive || isCancelled(movieId, token)) throw CancellationException()
+                            if (segData.isNotEmpty() && OmniBeatSecurityGuard.hasDangerousMagicBytes(segData, segData.size)) {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                segData = ByteArray(0)
+                            }
+
+                            if (segData.isEmpty()) {
+                                val consec = consecutiveFailed.incrementAndGet()
+                                val totalFails = failedSegs.incrementAndGet()
+                                if (consec >= 4 || totalFails > maxAllowedFailed) {
+                                    throw java.io.IOException("HLS download interrupted ($totalFails/$totalSegs segments failed)")
+                                }
+                            } else {
+                                consecutiveFailed.set(0)
+                                succeededSegs.incrementAndGet()
+                            }
 
                             val key = aesKeyBytes
                             if (key != null && key.size == 16 && segData.isNotEmpty()) {
@@ -2508,7 +2953,10 @@ object OmniBeatMovieDownloadManager {
                 workers.awaitAll()
             }
 
-            if (isCancelled(movieId, token)) throw CancellationException()
+            if (!isActive || isCancelled(movieId, token)) throw CancellationException()
+            if (succeededSegs.get() < totalSegs - maxAllowedFailed) {
+                throw java.io.IOException("Incomplete HLS stream (${succeededSegs.get()}/$totalSegs)")
+            }
 
             synchronized(writeLock) {
                 while (true) {
@@ -2518,9 +2966,16 @@ object OmniBeatMovieDownloadManager {
                     nextWriteIdx.incrementAndGet()
                 }
             }
+            if (nextWriteIdx.get() < totalSegs) {
+                throw java.io.IOException("Incomplete HLS write (${nextWriteIdx.get()}/$totalSegs)")
+            }
             output.flush()
         }
-        totalCopied.get() to isFmp4
+        HlsDownloadResult(
+            bytesWritten = totalCopied.get(),
+            isFmp4 = isFmp4,
+            expectedDurationSec = expectedDurationSec
+        )
     }
 
     private fun stripFakeMpegTsPrefix(data: ByteArray): ByteArray {
@@ -2673,10 +3128,18 @@ object OmniBeatMovieDownloadManager {
         mimeType: String
     ): String {
         if (!srcFile.exists() || srcFile.length() <= 0L) return ""
+        val safeName = displayName
+            .replace("\u0000", "")
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace("..", "")
+            .trim()
+        val fileExt = safeName.substringAfterLast('.', "").lowercase()
+        if (!OmniBeatSecurityGuard.isSafeExportExtension(fileExt)) return ""
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                     put(MediaStore.Downloads.MIME_TYPE, mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OmniBeat Movies")
                     put(MediaStore.Downloads.IS_PENDING, 1)
@@ -2694,7 +3157,7 @@ object OmniBeatMovieDownloadManager {
                 @Suppress("DEPRECATION")
                 val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OmniBeat Movies")
                     .apply { if (!exists()) mkdirs() }
-                val dst = File(dlDir, displayName)
+                val dst = File(dlDir, safeName)
                 srcFile.copyTo(dst, overwrite = true)
                 Uri.fromFile(dst).toString()
             }
@@ -2703,9 +3166,12 @@ object OmniBeatMovieDownloadManager {
 
     private fun sanitizeFileName(raw: String): String {
         return raw
+            .replace("\u0000", "")
+            .replace("..", "")
             .replace(Regex("""[\\/:*?"<>|]+"""), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+            .trimStart('.')
             .take(54)
             .ifBlank { "OmniBeat_Movie" }
     }
@@ -2719,6 +3185,27 @@ object OmniBeatMovieDownloadManager {
      * Fast (~5ms) check that detects raw .ts files OR fragmented/unindexed .mp4 files
      * whose seek table snaps back to 00:00 when skipping ahead.
      */
+    private fun readActualVideoDurationSec(file: File): Double {
+        if (!file.exists() || file.length() < 8_192L) return 0.0
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            var maxUs = 0L
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                    val d = runCatching { fmt.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+                    if (d > maxUs) maxUs = d
+                }
+            }
+            maxUs / 1_000_000.0
+        } catch (_: Throwable) {
+            0.0
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     fun needsSeekIndexRepair(file: File): Boolean {
         if (!file.exists() || file.length() < 32_768L) return false
         if (file.name.endsWith(".ts", ignoreCase = true)) return true
@@ -4403,18 +4890,20 @@ object OmniBeatLocalStreamProxy {
     }
 
     fun registerDirectStream(url: String, headers: Map<String, String>): String {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return ""
         val port = ensureStarted()
         pruneOldStreams()
-        val token = "d${tokenSeq.incrementAndGet()}_${Integer.toHexString(url.hashCode())}"
+        val token = OmniBeatSecurityGuard.generateSecureToken("d${tokenSeq.incrementAndGet()}")
         streamMap[token] = ProxyEntry(targetUrl = url, headers = headers, isHls = false)
         prefetchExecutor.execute { warmHeadChunk(token, url, headers) }
         return "http://127.0.0.1:$port/stream/$token"
     }
 
     fun registerHlsStream(m3u8Url: String, headers: Map<String, String>): String {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(m3u8Url)) return ""
         val port = ensureStarted()
         pruneOldStreams()
-        val token = "h${tokenSeq.incrementAndGet()}_${Integer.toHexString(m3u8Url.hashCode())}"
+        val token = OmniBeatSecurityGuard.generateSecureToken("h${tokenSeq.incrementAndGet()}")
         streamMap[token] = ProxyEntry(targetUrl = m3u8Url, headers = headers, isHls = true)
         return "http://127.0.0.1:$port/hls/$token/index.m3u8"
     }
@@ -4468,14 +4957,23 @@ object OmniBeatLocalStreamProxy {
                 val method = parts[0].uppercase()
                 val rawPath = parts[1]
                 var rangeHeader = ""
+                var hasOriginHeader = false
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
                     if (line.startsWith("Range:", ignoreCase = true)) {
                         rangeHeader = line.substringAfter(":").trim()
+                    } else if (line.startsWith("Origin:", ignoreCase = true)) {
+                        hasOriginHeader = true
                     }
                 }
                 val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+                // Only local MediaPlayer (GET/HEAD, never browser cross-origin Origin requests) may access the proxy!
+                if ((method != "GET" && method != "HEAD") || hasOriginHeader) {
+                    sendSimpleError(out, 403, "Forbidden")
+                    out.flush()
+                    return
+                }
                 when {
                     rawPath.startsWith("/stream/") -> {
                         val token = rawPath.removePrefix("/stream/").substringBefore("?").substringBefore("/")
@@ -4494,6 +4992,11 @@ object OmniBeatLocalStreamProxy {
                         }
                         val encodedTarget = extractQueryParam(rawPath, "u")
                         val playlistUrl = if (encodedTarget.isNotBlank()) decodeB64Url(encodedTarget) else entry.targetUrl
+                        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(playlistUrl) || OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(playlistUrl)) {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            sendSimpleError(out, 403, "Blocked")
+                            return
+                        }
                         serveHlsPlaylist(out, token, entry, playlistUrl)
                     }
                     rawPath.startsWith("/hlsseg/") -> {
@@ -4504,8 +5007,9 @@ object OmniBeatLocalStreamProxy {
                         }
                         val segUrl = decodeB64Url(extractQueryParam(rawPath, "u"))
                         val nextEncoded = extractQueryParam(rawPath, "n")
-                        if (segUrl.isBlank()) {
-                            sendSimpleError(out, 400, "Bad Request")
+                        if (segUrl.isBlank() || !OmniBeatSecurityGuard.isSafePublicHttpUrl(segUrl) || OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(segUrl)) {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            sendSimpleError(out, 403, "Blocked")
                             return
                         }
                         serveHlsSegment(out, entry, segUrl, nextEncoded)
@@ -4671,7 +5175,9 @@ object OmniBeatLocalStreamProxy {
         if (nextEncodedCsv.isNotBlank()) {
             nextEncodedCsv.split(",").forEach { b64 ->
                 val nu = decodeB64Url(b64)
-                if (nu.isNotBlank()) scheduleHlsPrefetch(nu, entry.headers)
+                if (nu.isNotBlank() && OmniBeatSecurityGuard.isSafePublicHttpUrl(nu) && !OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(nu)) {
+                    scheduleHlsPrefetch(nu, entry.headers)
+                }
             }
         }
 
