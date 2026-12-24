@@ -90,16 +90,16 @@ data class SeriesContinueEntry(
 
 val OmniBeatSeriesGenres: List<MovieGenreOption> = listOf(
     MovieGenreOption("all", "הכל", "All", emptyList(), ""),
-    MovieGenreOption("drama", "דרמה", "Drama", listOf("drama", "דרמה", "דרמות", "סדרות-דרמה"), ""),
-    MovieGenreOption("action", "אקשן והרפתקאות", "Action", listOf("action-adventure", "action", "adventure", "אקשן", "פעולה", "אקשן-והרפתקאות", "הרפתקאות"), ""),
-    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("comedy", "קומדיה", "קומדיות", "סדרות-קומדיה"), ""),
-    MovieGenreOption("thriller", "מתח ומסתורין", "Mystery", listOf("mystery", "thriller", "מתח", "מסתורין", "מתח-ומסתורין", "מותחן"), ""),
-    MovieGenreOption("crime", "פשע", "Crime", listOf("crime", "פשע", "סדרות-פשע"), ""),
-    MovieGenreOption("scifi", "מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", listOf("sci-fi-fantasy", "science-fiction", "fantasy", "מדע-בדיוני", "מדע-בדיוני-ופנטזיה", "פנטזיה"), ""),
-    MovieGenreOption("animation", "אנימציה", "Animation", listOf("animation", "אנימציה", "אנימה", "anime", "מצוירים"), ""),
-    MovieGenreOption("horror", "אימה", "Horror", listOf("horror", "אימה", "סדרות-אימה"), ""),
-    MovieGenreOption("family", "משפחה", "Family", listOf("family", "משפחה", "ילדים", "ילדים-ומשפחה"), ""),
-    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("israeli", "סדרות-ישראליות", "ישראלי", "ישראליות"), "")
+    MovieGenreOption("drama", "דרמה", "Drama", listOf("דרמה", "דרמות", "drama", "סדרות-דרמה"), ""),
+    MovieGenreOption("action", "אקשן והרפתקאות", "Action", listOf("פעולה-והרפתקאות", "אקשן-והרפתקאות", "פעולה", "אקשן", "action-adventure", "action", "adventure", "הרפתקאות"), ""),
+    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("קומדיה", "קומדיות", "comedy", "סדרות-קומדיה"), ""),
+    MovieGenreOption("thriller", "מתח ומסתורין", "Mystery", listOf("מסתורין", "מתח", "מתח-ומסתורין", "מותחן", "mystery", "thriller"), ""),
+    MovieGenreOption("crime", "פשע", "Crime", listOf("פשע", "crime", "סדרות-פשע"), ""),
+    MovieGenreOption("scifi", "מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", listOf("מדע-בדיוני-ופנטזיה", "מדע-בדיוני", "פנטזיה", "sci-fi-fantasy", "science-fiction", "fantasy"), ""),
+    MovieGenreOption("animation", "אנימציה", "Animation", listOf("אנימציה", "אנימה", "מצוירים", "animation", "anime"), ""),
+    MovieGenreOption("horror", "אימה", "Horror", listOf("אימה", "horror", "סדרות-אימה"), ""),
+    MovieGenreOption("family", "משפחה", "Family", listOf("משפחה", "ילדים", "ילדים-ומשפחה", "family"), ""),
+    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("ישראלי", "ישראליות", "סדרות-ישראליות", "israeli"), "")
 )
 
 object OmniBeatSeriesStore {
@@ -484,7 +484,10 @@ object OmniBeatSeriesRepository {
             }
             for (u in urlsToTry) {
                 val html = DooPlayMoviesRepository.httpGet(u, referer = "$base/") ?: continue
-                val parsed = DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id)
+                val parsed = (
+                    DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true)
+                        .ifEmpty { DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = false) }
+                    )
                     .filter { isLikelySeriesCardUrl(it.pageUrl) }
                     .map { cleanSeriesItem(it) }
                 if (parsed.isNotEmpty()) {
@@ -534,8 +537,9 @@ object OmniBeatSeriesRepository {
         }.distinct()
 
         for (u in archiveUrls) {
-            val html = DooPlayMoviesRepository.httpGet(u, referer = "$base/") ?: continue
-            val parsed = DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id)
+            val (finalUrl, html) = DooPlayMoviesRepository.httpGetWithFinalUrl(u, referer = "$base/") ?: continue
+            if (!DooPlayMoviesRepository.isTaxonomyArchiveUrl(finalUrl, base)) continue
+            val parsed = DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true)
                 .filter { isLikelySeriesCardUrl(it.pageUrl) }
                 .map { cleanSeriesItem(it).let { s -> if (s.genres.isEmpty()) s.copy(genres = listOf(genre.labelHe)) else s } }
             if (parsed.isNotEmpty()) {
@@ -544,7 +548,7 @@ object OmniBeatSeriesRepository {
             }
         }
 
-        // WP REST API strictly filtered by real taxonomy term IDs
+        // WP REST API strictly verified so unfiltered responses are NEVER accepted
         if (results.size < 6) {
             val termIds = matchedTerms.map { it.id }.filter { it > 0 }.distinct()
             for (tid in termIds) {
@@ -554,7 +558,7 @@ object OmniBeatSeriesRepository {
                 )
                 for (ru in restUrls) {
                     val jsonStr = DooPlayMoviesRepository.httpGet(ru, referer = "$base/") ?: continue
-                    val fromRest = DooPlayMoviesRepository.parseWpRestMovies(jsonStr, base, source.id)
+                    val fromRest = DooPlayMoviesRepository.parseWpRestMovies(jsonStr, base, source.id, requiredTermId = tid)
                         .map { cleanSeriesItem(it).let { s -> if (s.genres.isEmpty()) s.copy(genres = listOf(genre.labelHe)) else s } }
                     if (fromRest.isNotEmpty()) {
                         results.addAll(fromRest)
@@ -565,12 +569,13 @@ object OmniBeatSeriesRepository {
             }
         }
 
-        // Last-resort verified curated series titles (ONLY on page 1 if site has no archive for this genre!)
+        // Verified curated series fallback (ONLY on page 1 if site has no archive for this genre — e.g. TMDb TV has no Horror taxonomy)
         if (results.isEmpty() && page <= 1) {
-            val matchingMood = OmniBeatSeriesMoods.firstOrNull { genre.key in it.genreKeys }
+            val matchingMood = OmniBeatSeriesMoods.firstOrNull { genre.key == it.genreKeys.firstOrNull() }
+                ?: OmniBeatSeriesMoods.firstOrNull { genre.key in it.genreKeys }
             if (matchingMood != null) {
                 val curatedResolved = coroutineScope {
-                    matchingMood.curatedTitles.take(8).map { (heT, enT) ->
+                    matchingMood.curatedTitles.take(14).map { (heT, enT) ->
                         async(Dispatchers.IO) {
                             val s1 = searchSeries(source, heT)
                             val hit1 = s1.firstOrNull { DooPlayGenreResolver.isStrictTitleMatch(it.title, it.originalTitle, heT) }
@@ -604,16 +609,18 @@ object OmniBeatSeriesRepository {
         }
 
         DooPlayMoviesRepository.httpGet("$base/?s=$enc", referer = "$base/")?.let { html ->
-            collected.addAll(
-                DooPlayMoviesRepository.parseDooPlaySearchHtml(html, base, source.id)
-                    .filter { isLikelySeriesCardUrl(it.pageUrl) }
-                    .map { cleanSeriesItem(it) }
-            )
-            collected.addAll(
-                DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id)
-                    .filter { isLikelySeriesCardUrl(it.pageUrl) }
-                    .map { cleanSeriesItem(it) }
-            )
+            val fromSearchBoxes = DooPlayMoviesRepository.parseDooPlaySearchHtml(html, base, source.id)
+                .filter { isLikelySeriesCardUrl(it.pageUrl) }
+                .map { cleanSeriesItem(it) }
+            if (fromSearchBoxes.isNotEmpty()) {
+                collected.addAll(fromSearchBoxes)
+            } else {
+                collected.addAll(
+                    DooPlayMoviesRepository.parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true)
+                        .filter { isLikelySeriesCardUrl(it.pageUrl) }
+                        .map { cleanSeriesItem(it) }
+                )
+            }
         }
 
         if (collected.isEmpty()) {
@@ -1474,7 +1481,13 @@ val OmniBeatSeriesMoods: List<MovieMoodPreset> = listOf(
             "ונסדיי" to "Wednesday",
             "טקס חצות" to "Midnight Mass",
             "חניבעל" to "Hannibal",
-            "הצהובות" to "Yellowjackets"
+            "הצהובות" to "Yellowjackets",
+            "סליפי הולו" to "Sleepy Hollow",
+            "על טבעי" to "Supernatural",
+            "רוע" to "Evil",
+            "האימה" to "The Terror",
+            "קאסל רוק" to "Castle Rock",
+            "דקסטר" to "Dexter"
         )
     ),
     MovieMoodPreset(
