@@ -3803,6 +3803,38 @@ object OmniBeatServerHealthEngine {
     private fun hostOf(url: String): String =
         runCatching { Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
 
+    private val HEBREW_SUB_EMBED_HOSTS = listOf(
+        "vidsrcme.ru", "vidsrc-embed.ru", "vidsrc.to", "vidsrc.cc",
+        "pstream.org", "vidfast.pro", "vidlink.pro", "autoembed.cc"
+    )
+
+    private fun isHebrewSourceServer(srv: MovieServerOption): Boolean {
+        return srv.langLabel.contains("עברית") ||
+            srv.label.contains("עברית") ||
+            srv.langLabel.contains("Google Drive", true) ||
+            srv.langLabel.contains("טלגרם") ||
+            srv.id.startsWith("gdrive_") ||
+            srv.id.startsWith("dp_") ||
+            srv.id.startsWith("iframe_") ||
+            srv.id.startsWith("ep_iframe_") ||
+            srv.id.startsWith("tg_") ||
+            srv.id.startsWith("direct_stream_")
+    }
+
+    private fun serverSubtitleTierScore(srv: MovieServerOption, host: String): Int {
+        if (isHebrewSourceServer(srv)) {
+            return if (srv.directStreamUrl.isNotBlank()) 4_200 else 4_000
+        }
+        val isBackup = srv.langLabel.contains("גיבוי")
+        val hasBuiltInHebrewSubs = HEBREW_SUB_EMBED_HOSTS.any { h -> host == h || host.endsWith(".$h") }
+        return when {
+            hasBuiltInHebrewSubs && !isBackup -> 3_000
+            hasBuiltInHebrewSubs -> 2_600
+            !isBackup -> 2_200
+            else -> 1_200
+        }
+    }
+
     fun reportPlaybackFailure(url: String) {
         val clean = url.trim()
         if (clean.isBlank()) return
@@ -3864,21 +3896,19 @@ object OmniBeatServerHealthEngine {
         }
 
         val aliveRanked = probed
-            .filter { (_, h, _) -> h.alive }
+            .filter { (srv, h, _) ->
+                // Never drop a Hebrew source server on soft timeouts — only drop confirmed dead/failed servers
+                h.alive || (!h.hardDead && isHebrewSourceServer(srv))
+            }
             .sortedByDescending { (srv, h, origIdx) ->
                 val target = srv.directStreamUrl.ifBlank { srv.embedUrl }
                 val host = hostOf(target)
-                val isDirect = srv.directStreamUrl.isNotBlank()
-                val isHebrewSource = srv.langLabel.contains("עברית") || srv.id.startsWith("gdrive_") || srv.id.startsWith("dp_") || srv.id.startsWith("iframe_")
-                val baseScore = when {
-                    isDirect -> 1_200
-                    isHebrewSource -> 1_050
-                    else -> 800 - (origIdx * 12)
-                }
-                val latencyPenalty = (h.latencyMs / 18L).toInt().coerceAtMost(300)
+                val tierScore = serverSubtitleTierScore(srv, host)
+                val orderScore = (20 - origIdx.coerceAtMost(20)) * 22
+                val latencyPenalty = if (h.alive) (h.latencyMs / 120L).toInt().coerceAtMost(25) else 45
                 val failPenalty = hostPenaltyScore(host)
-                val winBonus = (hostWins[host] ?: 0) * 35
-                baseScore - latencyPenalty - failPenalty + winBonus
+                val winBonus = ((hostWins[host] ?: 0) * 18).coerceAtMost(90)
+                tierScore + orderScore - latencyPenalty - failPenalty + winBonus
             }
             .map { it.first }
 
@@ -3920,10 +3950,12 @@ object OmniBeatServerHealthEngine {
                 if (code == 404 || code == 410 || code == 451 || code in 500..599) {
                     return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = true)
                 }
-                if (code == 403 && !url.contains("drive.google.com", true)) {
-                    val srvHdr = resp.header("Server").orEmpty().lowercase()
-                    val isCfChallenge = srvHdr.contains("cloudflare") && resp.header("cf-mitigated").orEmpty().contains("challenge", true)
-                    return@use CachedHealth(alive = isCfChallenge, latencyMs = lat + 900L, checkedAtMs = now, hardDead = !isCfChallenge)
+                if (code == 403 || code == 429) {
+                    // Anti-bot / Cloudflare / Drive preview often returns 403 to bare OkHttp while playing fine in WebView!
+                    // Only reject if the response body explicitly says the media is missing/deleted.
+                    val errBody = runCatching { resp.body?.string().orEmpty().take(12_000).lowercase() }.getOrDefault("")
+                    val explicitDead = DEAD_SIGNATURES.any { errBody.contains(it) }
+                    return@use CachedHealth(alive = !explicitDead, latencyMs = lat + 300L, checkedAtMs = now, hardDead = explicitDead)
                 }
                 if (!resp.isSuccessful && code != 206) {
                     return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = false)
@@ -5237,7 +5269,7 @@ object DooPlayMoviesRepository {
                 label = "שרת ישיר 1 (VidSrc ME)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst"
+                embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst?ds_lang=he"
             )
         )
         if (tmdbId.isNotBlank()) {
@@ -5298,7 +5330,7 @@ object DooPlayMoviesRepository {
                     id = "direct_vidsrccc_$tmdbId",
                     label = "שרת ישיר ${out.size + 1} (VidSrc CC)",
                     quality = "HD",
-                    langLabel = "גיבוי",
+                    langLabel = "נגן ישיר",
                     embedUrl = if (isSeries) "https://vidsrc.cc/v2/embed/tv/$tmdbId/1/1"
                         else "https://vidsrc.cc/v2/embed/movie/$tmdbId"
                 )
@@ -5339,7 +5371,7 @@ object DooPlayMoviesRepository {
                 label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
                 quality = "HD",
                 langLabel = "גיבוי",
-                embedUrl = "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst"
+                embedUrl = "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst?ds_lang=he"
             )
         )
         return out
