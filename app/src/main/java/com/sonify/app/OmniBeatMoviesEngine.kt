@@ -15,6 +15,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,17 +26,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.URLEncoder
+import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 // =====================================================================
 // OMNIBEAT MOVIES — DATA MODELS, BRIDGE, SOURCES, SUBTITLES & DOWNLOADS
@@ -209,6 +227,12 @@ object OmniBeatDetectedStreamCache {
         val k = keyFor(pageUrl)
         val cleanStream = streamUrl.trim()
         if (k.isBlank() || cleanStream.isBlank()) return
+        val low = cleanStream.lowercase()
+        val junkKeywords = listOf(
+            "trailer", "preview", "teaser", "sample", "promo", "banner",
+            "sprite", "thumb", "logo", "intro", "bumper", "preroll", "midroll", "doubleclick"
+        )
+        if (junkKeywords.any { low.contains(it) }) return
         val existing = map[k]
         val chosen = when {
             existing == null -> cleanStream
@@ -228,6 +252,7 @@ object OmniBeatDetectedStreamCache {
         val k = keyFor(pageUrl)
         val cleanSub = subUrl.trim()
         if (k.isBlank() || cleanSub.isBlank()) return
+        if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(cleanSub)) return
         val existing = map[k]
         val mergedSubs = ((existing?.subtitleUrls.orEmpty()) + cleanSub).distinct()
         map[k] = DetectedMovieMedia(
@@ -246,25 +271,85 @@ object OmniBeatDetectedStreamCache {
 // =====================================================================
 object MovieSubtitleParser {
 
+    private val NON_SUBTITLE_PATH_TOKENS = listOf(
+        "/thumbs/", "/thumbnails/", "/thumb/", "/sprites/", "/sprite/",
+        "/storyboard/", "/storyboards/", "/trickplay/", "/seek/", "/scrub/",
+        "sprite-", "sprites-", "thumbs.", "thumb.", "thumbnail.", "thumbnails.",
+        "storyboard.", "storyboards.", "trickplay.", "mosaic.", "tiles.",
+        "chapters.", "chapter.", "metadata.", "markers.", "preview.vtt",
+        "previews.vtt", "seek.vtt", "scrub.vtt", "bif.vtt", "frames.vtt",
+        "cuepoints", "timeline.vtt"
+    )
+
+    private val SPRITE_IMAGE_EXT_REGEX = Regex(
+        """\.(?:jpg|jpeg|png|webp|gif|avif|bmp)(?:[?#].*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isThumbnailOrNonSubtitleUrl(url: String): Boolean {
+        val clean = url.trim().lowercase()
+        if (clean.isBlank()) return true
+        val pathPart = clean.substringBefore('?').substringBefore('#')
+        if (NON_SUBTITLE_PATH_TOKENS.any { pathPart.contains(it) || clean.contains(it) }) {
+            // Allow genuine subtitle API endpoints unless their filename explicitly says sprite/thumb
+            val isKnownSubApi = clean.contains("wizdom.xyz") ||
+                clean.contains("opensubtitles") ||
+                clean.contains("baby-beamup.club")
+            if (!isKnownSubApi || pathPart.contains("sprite") || pathPart.contains("thumb") || pathPart.contains("storyboard")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isThumbnailSpriteCueText(rawText: String): Boolean {
+        val t = rawText.trim()
+        if (t.isBlank()) return true
+        val low = t.lowercase()
+        if (low.contains("#xywh=")) return true
+        if (low.contains("thumbs/sprite") || low.contains("/sprites/") || low.contains("storyboard")) return true
+        // Single-line or multi-line pure image filename/URL (e.g. sprite-001.jpg or https://.../tile_1.webp)
+        val nonBlankLines = t.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (nonBlankLines.isNotEmpty() && nonBlankLines.all { line ->
+                !line.contains(' ') && SPRITE_IMAGE_EXT_REGEX.containsMatchIn(line)
+            }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun isHtmlOrJsonPayload(rawContent: String): Boolean {
+        val head = rawContent.trimStart().take(240).lowercase()
+        return head.startsWith("<!doctype") ||
+            head.startsWith("<html") ||
+            head.startsWith("<head") ||
+            head.startsWith("<script") ||
+            head.startsWith("{\"error") ||
+            head.startsWith("{\"statuscode") ||
+            head.startsWith("{\"message")
+    }
+
     fun parse(rawContent: String): List<MovieSubtitleCue> {
         val cleaned = rawContent
             .replace("\uFEFF", "")
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .trim()
-        if (cleaned.isBlank()) return emptyList()
+        if (cleaned.isBlank() || isHtmlOrJsonPayload(cleaned)) return emptyList()
 
         val blocks = cleaned.split(Regex("\n\\s*\n+"))
         val cues = ArrayList<MovieSubtitleCue>(blocks.size)
         val timeRegex = Regex(
             """(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{2,3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{2,3})"""
         )
+        var skippedSpriteCues = 0
 
         for (block in blocks) {
             val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
             if (lines.isEmpty()) continue
             val firstUpper = lines.first().uppercase()
-            if (firstUpper.startsWith("WEBVTT") || firstUpper.startsWith("NOTE") || firstUpper.startsWith("STYLE")) {
+            if (firstUpper.startsWith("WEBVTT") || firstUpper.startsWith("NOTE") || firstUpper.startsWith("STYLE") || firstUpper.startsWith("REGION")) {
                 continue
             }
             val timeLineIdx = lines.indexOfFirst { it.contains("-->") }
@@ -275,12 +360,25 @@ object MovieSubtitleParser {
             val endMs = toMillis(m.groupValues[5], m.groupValues[6], m.groupValues[7], m.groupValues[8])
             if (endMs <= startMs) continue
 
-            val textLines = lines.drop(timeLineIdx + 1)
+            val rawDialogue = lines.drop(timeLineIdx + 1)
+            if (rawDialogue.isEmpty()) continue
+            if (rawDialogue.all { isThumbnailSpriteCueText(it) }) {
+                skippedSpriteCues++
+                continue
+            }
+
+            val textLines = rawDialogue
+                .filterNot { isThumbnailSpriteCueText(it) }
                 .map { cleanCueText(it) }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !isThumbnailSpriteCueText(it) }
             if (textLines.isEmpty()) continue
 
             cues.add(MovieSubtitleCue(startMs = startMs, endMs = endMs, text = textLines.joinToString("\n")))
+        }
+
+        // If the file consisted heavily of thumbnail sprite cues, reject the entire file
+        if (skippedSpriteCues > 0 && skippedSpriteCues * 2 >= (cues.size + skippedSpriteCues)) {
+            return emptyList()
         }
         return cues.sortedBy { it.startMs }
     }
@@ -322,6 +420,9 @@ object MovieSubtitleParser {
 
     private fun cleanCueText(raw: String): String {
         return raw
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
             .replace(Regex("<[^>]+>"), "")
             .replace(Regex("""\{\\[^}]+\}"""), "")
             .replace("&amp;", "&")
@@ -769,7 +870,402 @@ object OmniBeatMoviesStore {
 }
 
 // =====================================================================
-// MOVIE & SUBTITLES DOWNLOAD MANAGER (Direct MP4 + HLS M3U8 + SRT Export to Device)
+// MULTI-SOURCE PUBLIC SUBTITLE STREAMING ENGINE (Wizdom + Wyzie + OpenSubtitles REST & v3)
+// =====================================================================
+object OmniBeatSubtitleSourcesEngine {
+
+    private val subHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(9, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectionPool(ConnectionPool(12, 90, TimeUnit.SECONDS))
+            .build()
+    }
+
+    private val parsedCache = ConcurrentHashMap<String, List<MovieSubtitleCue>>()
+    private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
+    private const val FAILED_COOLDOWN_MS = 3 * 60 * 1000L
+
+    fun isRecentlyFailed(url: String): Boolean {
+        val ts = failedUrlTimestamps[url.trim()] ?: return false
+        if (System.currentTimeMillis() - ts > FAILED_COOLDOWN_MS) {
+            failedUrlTimestamps.remove(url.trim())
+            return false
+        }
+        return true
+    }
+
+    suspend fun searchPublicSubtitles(
+        imdbId: String,
+        tmdbId: String,
+        originalTitle: String = "",
+        hebrewTitle: String = "",
+        isSeries: Boolean = false
+    ): List<MovieSubtitleTrack> = withContext(Dispatchers.IO) {
+        val cleanImdb = imdbId.trim().takeIf { it.startsWith("tt") }.orEmpty()
+        val cleanTmdb = tmdbId.trim().takeIf { it.all { ch -> ch.isDigit() } && it.length >= 2 }.orEmpty()
+        if (cleanImdb.isBlank() && cleanTmdb.isBlank()) return@withContext emptyList()
+
+        // Only query verified keyless subtitle sources (removed sub.wyzie.ru which now requires an API key in 2026)
+        val collected = coroutineScope {
+            val jobs = listOf(
+                async { if (cleanImdb.isNotBlank()) fetchFromWizdom(cleanImdb) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromWizdomStremioAddon(cleanImdb, isSeries) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesV3(cleanImdb, isSeries) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "heb") else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "eng") else emptyList() }
+            )
+            jobs.awaitAll().flatten()
+        }
+
+        val unique = collected
+            .filter {
+                it.url.startsWith("http", ignoreCase = true) &&
+                    !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) &&
+                    !isRecentlyFailed(it.url)
+            }
+            .distinctBy { it.url.trim().lowercase() }
+
+        val hebrewTracks = unique.filter { isHebrewLang(it.language) }.take(12)
+        val englishTracks = unique.filter { isEnglishLang(it.language) }.take(6)
+        (hebrewTracks + englishTracks).take(16)
+    }
+
+    suspend fun downloadAndParseSubtitle(
+        url: String,
+        label: String = "כתוביות אונליין",
+        language: String = "he",
+        referer: String = ""
+    ): MovieSubtitleTrack? = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return@withContext null
+        if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(cleanUrl)) {
+            failedUrlTimestamps[cleanUrl] = System.currentTimeMillis()
+            return@withContext null
+        }
+
+        parsedCache[cleanUrl]?.takeIf { it.isNotEmpty() }?.let { cachedCues ->
+            return@withContext MovieSubtitleTrack(
+                id = "sub_${cleanUrl.hashCode()}",
+                label = label,
+                language = language,
+                url = cleanUrl,
+                cues = cachedCues,
+                isFromSource = true
+            )
+        }
+
+        if (isRecentlyFailed(cleanUrl)) return@withContext null
+
+        val candidateUrls = buildList {
+            add(cleanUrl)
+            if (cleanUrl.contains("wizdom.xyz/api/files/sub/", ignoreCase = true)) {
+                add(cleanUrl.replace("/api/files/sub/", "/files/sub/", ignoreCase = true))
+            } else if (cleanUrl.contains("wizdom.xyz/files/sub/", ignoreCase = true)) {
+                add(cleanUrl.replace("/files/sub/", "/api/files/sub/", ignoreCase = true))
+            }
+            if (cleanUrl.contains("opensubtitles.org", ignoreCase = true) && cleanUrl.endsWith(".gz", ignoreCase = true)) {
+                add(cleanUrl.removeSuffix(".gz"))
+            }
+        }.distinct()
+
+        for (u in candidateUrls) {
+            val bytes = httpGetBytes(u, referer = referer) ?: continue
+            val text = decodeSubtitlePayload(bytes)
+            if (text.isBlank() || MovieSubtitleParser.isHtmlOrJsonPayload(text)) continue
+            val cues = MovieSubtitleParser.parse(text)
+            if (cues.isNotEmpty()) {
+                parsedCache[cleanUrl] = cues
+                failedUrlTimestamps.remove(cleanUrl)
+                return@withContext MovieSubtitleTrack(
+                    id = "sub_${cleanUrl.hashCode()}",
+                    label = label,
+                    language = language,
+                    url = cleanUrl,
+                    cues = cues,
+                    isFromSource = true
+                )
+            }
+        }
+
+        failedUrlTimestamps[cleanUrl] = System.currentTimeMillis()
+        null
+    }
+
+    private fun fetchFromWizdom(imdbId: String): List<MovieSubtitleTrack> {
+        val endpoints = listOf(
+            "https://wizdom.xyz/api/releases/$imdbId",
+            "https://wizdom.xyz/api/search?action=by_id&imdb=$imdbId"
+        )
+        for (ep in endpoints) {
+            val raw = httpGetString(ep, referer = "https://wizdom.xyz/") ?: continue
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) continue
+            val parsed = runCatching {
+                val arr = if (trimmed.startsWith("[")) {
+                    JSONArray(trimmed)
+                } else {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("subs") ?: obj.optJSONArray("results") ?: obj.optJSONArray("data") ?: JSONArray()
+                }
+                buildList {
+                    for (i in 0 until arr.length().coerceAtMost(8)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val subId = o.optString("id").ifBlank { o.optInt("id", 0).takeIf { it > 0 }?.toString().orEmpty() }.trim()
+                        if (subId.isBlank() || subId == "0") continue
+                        val rel = o.optString("versioname")
+                            .ifBlank { o.optString("version") }
+                            .ifBlank { o.optString("release") }
+                            .trim()
+                            .take(36)
+                        val lbl = if (rel.isNotBlank()) "עברית • Wizdom ($rel)" else "עברית • Wizdom #${i + 1}"
+                        add(
+                            MovieSubtitleTrack(
+                                id = "wizdom_$subId",
+                                label = lbl,
+                                language = "he",
+                                url = "https://wizdom.xyz/api/files/sub/$subId",
+                                isFromSource = true
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return emptyList()
+    }
+
+    private fun fetchFromWizdomStremioAddon(imdbId: String, isSeries: Boolean): List<MovieSubtitleTrack> {
+        val ep = if (isSeries) {
+            "https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/subtitles/series/$imdbId:1:1.json"
+        } else {
+            "https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/subtitles/movie/$imdbId.json"
+        }
+        val raw = httpGetString(ep) ?: return emptyList()
+        return runCatching {
+            val arr = JSONObject(raw).optJSONArray("subtitles") ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until arr.length().coerceAtMost(6)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val u = o.optString("url").trim()
+                    if (!u.startsWith("http", ignoreCase = true)) continue
+                    val rel = o.optString("title").ifBlank { o.optString("id") }.trim().take(32)
+                    val lbl = if (rel.isNotBlank() && !rel.startsWith("http")) "עברית • Wizdom ($rel)" else "עברית • Wizdom #${i + 1}"
+                    add(
+                        MovieSubtitleTrack(
+                            id = "wizdom_st_${o.optString("id").ifBlank { i.toString() }}",
+                            label = lbl,
+                            language = "he",
+                            url = u,
+                            isFromSource = true
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchFromOpenSubtitlesRest(imdbId: String, subLang3: String): List<MovieSubtitleTrack> {
+        val numId = imdbId.removePrefix("tt").trimStart('0').ifBlank { return emptyList() }
+        val ep = "https://rest.opensubtitles.org/search/imdbid-$numId/sublanguageid-$subLang3"
+        val raw = httpGetString(
+            ep,
+            extraHeaders = mapOf(
+                "X-User-Agent" to "TemporaryUserAgent",
+                "User-Agent" to "TemporaryUserAgent"
+            )
+        ) ?: return emptyList()
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("[")) return emptyList()
+        return runCatching {
+            val arr = JSONArray(trimmed)
+            val lang2 = if (subLang3 == "heb") "he" else "en"
+            val langTitle = if (subLang3 == "heb") "עברית" else "English"
+            val candidates = mutableListOf<Pair<Int, MovieSubtitleTrack>>()
+            for (i in 0 until arr.length().coerceAtMost(24)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val fmt = o.optString("SubFormat").lowercase()
+                if (fmt.isNotBlank() && fmt != "srt" && fmt != "vtt" && fmt != "webvtt") continue
+                val dl = o.optString("SubDownloadLink").trim()
+                if (!dl.startsWith("http", ignoreCase = true)) continue
+                val count = o.optString("SubDownloadsCnt").toIntOrNull() ?: o.optInt("SubDownloadsCnt", 0)
+                val rel = o.optString("MovieReleaseName").trim().take(32)
+                val lbl = if (rel.isNotBlank()) "$langTitle • OpenSubtitles ($rel)" else "$langTitle • OpenSubtitles #${i + 1}"
+                candidates.add(
+                    count to MovieSubtitleTrack(
+                        id = "osrest_${subLang3}_${o.optString("IDSubtitleFile").ifBlank { i.toString() }}",
+                        label = lbl,
+                        language = lang2,
+                        url = dl,
+                        isFromSource = true
+                    )
+                )
+            }
+            candidates.sortedByDescending { it.first }.map { it.second }.take(5)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchFromOpenSubtitlesV3(imdbId: String, isSeries: Boolean): List<MovieSubtitleTrack> {
+        val ep = if (isSeries) {
+            "https://opensubtitles-v3.strem.io/subtitles/series/$imdbId:1:1.json"
+        } else {
+            "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
+        }
+        val raw = httpGetString(ep) ?: return emptyList()
+        return runCatching {
+            val arr = JSONObject(raw).optJSONArray("subtitles") ?: return@runCatching emptyList()
+            val heOut = mutableListOf<MovieSubtitleTrack>()
+            val enOut = mutableListOf<MovieSubtitleTrack>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("url").trim()
+                if (!u.startsWith("http", ignoreCase = true)) continue
+                val rawLang = o.optString("lang").lowercase().trim()
+                when {
+                    isHebrewLang(rawLang) && heOut.size < 5 -> {
+                        heOut.add(
+                            MovieSubtitleTrack(
+                                id = "osv3_he_${o.optString("id").ifBlank { i.toString() }}",
+                                label = "עברית • OpenSubtitles v3 #${heOut.size + 1}",
+                                language = "he",
+                                url = u,
+                                isFromSource = true
+                            )
+                        )
+                    }
+                    isEnglishLang(rawLang) && enOut.size < 4 -> {
+                        enOut.add(
+                            MovieSubtitleTrack(
+                                id = "osv3_en_${o.optString("id").ifBlank { i.toString() }}",
+                                label = "English • OpenSubtitles v3 #${enOut.size + 1}",
+                                language = "en",
+                                url = u,
+                                isFromSource = true
+                            )
+                        )
+                    }
+                }
+            }
+            heOut + enOut
+        }.getOrDefault(emptyList())
+    }
+
+    fun decodeSubtitlePayload(rawBytes: ByteArray): String {
+        if (rawBytes.size < 8) return ""
+        val payloadBytes = when {
+            rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte() -> extractSubtitleFromZip(rawBytes) ?: return ""
+            rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte() -> gunzipBytes(rawBytes) ?: return ""
+            else -> rawBytes
+        }
+        return decodeTextWithHebrewDetection(payloadBytes)
+    }
+
+    private fun extractSubtitleFromZip(zipBytes: ByteArray): ByteArray? = runCatching {
+        var bestEntryBytes: ByteArray? = null
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val nameLow = entry.name.lowercase()
+                if (!entry.isDirectory && (nameLow.endsWith(".srt") || nameLow.endsWith(".vtt") || nameLow.endsWith(".sub"))) {
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val r = zis.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                    val candidate = out.toByteArray()
+                    if (bestEntryBytes == null || candidate.size > bestEntryBytes!!.size) {
+                        bestEntryBytes = candidate
+                    }
+                }
+                entry = zis.nextEntry
+            }
+        }
+        bestEntryBytes
+    }.getOrNull()
+
+    private fun gunzipBytes(gzBytes: ByteArray): ByteArray? = runCatching {
+        GZIPInputStream(ByteArrayInputStream(gzBytes)).use { gis ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val r = gis.read(buf)
+                if (r <= 0) break
+                out.write(buf, 0, r)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+
+    private fun decodeTextWithHebrewDetection(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        val utf8 = String(bytes, Charsets.UTF_8)
+        if (utf8.contains('\uFFFD')) {
+            return runCatching { String(bytes, Charset.forName("windows-1255")) }.getOrDefault(utf8)
+        }
+        return utf8
+    }
+
+    private fun httpGetString(url: String, referer: String = "", extraHeaders: Map<String, String> = emptyMap()): String? {
+        return runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", extraHeaders["User-Agent"] ?: DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "application/json, text/plain, */*")
+            if (referer.isNotBlank()) rb.header("Referer", referer)
+            extraHeaders.forEach { (k, v) -> if (!k.equals("User-Agent", true)) rb.header(k, v) }
+            subHttp.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun httpGetBytes(url: String, referer: String = ""): ByteArray? {
+        return runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", if (url.contains("opensubtitles.org", true)) "TemporaryUserAgent" else DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "*/*")
+            if (url.contains("opensubtitles.org", true)) {
+                rb.header("X-User-Agent", "TemporaryUserAgent")
+            }
+            if (referer.isNotBlank()) rb.header("Referer", referer)
+            subHttp.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.bytes()
+            }
+        }.getOrNull()
+    }
+
+    private fun isHebrewLang(lang: String): Boolean {
+        val l = lang.lowercase().trim()
+        return l == "he" || l == "heb" || l == "iw" || l.startsWith("he-") || l.contains("hebrew")
+    }
+
+    private fun isEnglishLang(lang: String): Boolean {
+        val l = lang.lowercase().trim()
+        return l == "en" || l == "eng" || l.startsWith("en-") || l.contains("english")
+    }
+}
+
+// =====================================================================
+// TURBO MULTI-THREADED MOVIE & SUBTITLES DOWNLOAD MANAGER
+// (16-Worker Parallel Sliding-Window HLS + 8-Chunk Parallel Range MP4 + Speed Meter)
 // =====================================================================
 object OmniBeatMovieDownloadManager {
 
@@ -787,9 +1283,16 @@ object OmniBeatMovieDownloadManager {
     }
 
     private val dlHttp: OkHttpClient by lazy {
+        val disp = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 24
+        }
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .dispatcher(disp)
+            .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -822,7 +1325,7 @@ object OmniBeatMovieDownloadManager {
                         movieId = movie.id,
                         title = movie.title,
                         progressPct = -1,
-                        statusLabel = if (isEn) "Resolving stream..." else "מאתר זרם להורדה...",
+                        statusLabel = if (isEn) "Resolving turbo stream..." else "מאתר זרם להורדה מהירה...",
                         includesSubtitles = includeSubtitles
                     )
                 )
@@ -865,9 +1368,9 @@ object OmniBeatMovieDownloadManager {
 
                 if (streamUrl.isBlank()) {
                     _lastNotice.value = if (isEn) {
-                        "Play the movie for 2 seconds first so OmniBeat captures the protected stream, then tap Download inside the player."
+                        "Play the movie for 2 seconds first so OmniBeat captures the stream, then tap Download inside the player."
                     } else {
-                        "השרת מוגן — פתח את הסרט ל-2 שניות בנגן כדי לאתר את הזרם ולחץ הורדה מתוך הנגן."
+                        "פתח את הסרט ל-2 שניות בנגן כדי לאתר את הזרם ולחץ הורדה מתוך הנגן."
                     }
                     return@launch
                 }
@@ -888,7 +1391,7 @@ object OmniBeatMovieDownloadManager {
                 if (tempVideo.exists()) tempVideo.delete()
 
                 val downloadedBytes = if (isHls) {
-                    downloadHlsStream(
+                    downloadHlsStreamTurbo(
                         m3u8Url = streamUrl,
                         referer = referer,
                         outFile = tempVideo,
@@ -898,7 +1401,7 @@ object OmniBeatMovieDownloadManager {
                         isEn = isEn
                     )
                 } else {
-                    downloadDirectVideo(
+                    downloadDirectVideoTurbo(
                         url = streamUrl,
                         referer = referer,
                         outFile = tempVideo,
@@ -929,13 +1432,14 @@ object OmniBeatMovieDownloadManager {
                             movieId = movie.id,
                             title = movie.title,
                             progressPct = 97,
-                            statusLabel = if (isEn) "Saving subtitles..." else "מוריד ושומר כתוביות...",
+                            statusLabel = if (isEn) "Fetching subtitles..." else "מוריד ושומר כתוביות...",
                             includesSubtitles = true,
                             downloadedBytes = downloadedBytes,
                             totalBytes = downloadedBytes
                         )
                     )
                     val srtTextAndLabel = resolveSubtitleSrtForDownload(
+                        detail = detail,
                         preferredTrack = preferredSubtitleTrack,
                         candidateSubUrls = candidateSubUrls,
                         referer = referer
@@ -993,9 +1497,9 @@ object OmniBeatMovieDownloadManager {
                         "\"${movie.title}\" הורד למכשיר כולל כתוביות!"
                     }
                     includeSubtitles && !savedSubCues -> if (isEn) {
-                        "Downloaded \"${movie.title}\" (no external subtitle track found on source)."
+                        "Downloaded \"${movie.title}\" (no external subtitle track found)."
                     } else {
-                        "\"${movie.title}\" הורד למכשיר (לא נמצא קובץ כתוביות נפרד במקור)."
+                        "\"${movie.title}\" הורד למכשיר (לא נמצא קובץ כתוביות נפרד)."
                     }
                     else -> if (isEn) "Downloaded \"${movie.title}\" to device!" else "\"${movie.title}\" הורד למכשיר בהצלחה!"
                 }
@@ -1012,6 +1516,7 @@ object OmniBeatMovieDownloadManager {
     }
 
     private suspend fun resolveSubtitleSrtForDownload(
+        detail: MovieDetailData,
         preferredTrack: MovieSubtitleTrack?,
         candidateSubUrls: List<String>,
         referer: String
@@ -1034,10 +1539,24 @@ object OmniBeatMovieDownloadManager {
                 if (srt.isNotBlank()) return srt to loaded.label
             }
         }
+        val publicTracks = OmniBeatSubtitleSourcesEngine.searchPublicSubtitles(
+            imdbId = detail.imdbId,
+            tmdbId = detail.tmdbId,
+            originalTitle = detail.originalTitle.ifBlank { detail.movie.originalTitle },
+            hebrewTitle = detail.movie.title,
+            isSeries = detail.movie.isSeries
+        )
+        for (trk in publicTracks.take(5)) {
+            val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(trk.url, trk.label, trk.language)
+            if (loaded != null && loaded.cues.isNotEmpty()) {
+                val srt = MovieSubtitleParser.formatToSrt(loaded.cues)
+                if (srt.isNotBlank()) return srt to loaded.label
+            }
+        }
         return null
     }
 
-    private suspend fun downloadDirectVideo(
+    private suspend fun downloadDirectVideoTurbo(
         url: String,
         referer: String,
         outFile: File,
@@ -1046,13 +1565,60 @@ object OmniBeatMovieDownloadManager {
         includeSubtitles: Boolean,
         isEn: Boolean
     ): Long = withContext(Dispatchers.IO) {
+        val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+        val probe = probeRangeSupport(url, referer, cookieStr)
+        val totalLen = probe.first
+        val supportsRange = probe.second
+
+        if (supportsRange && totalLen >= 4L * 1024L * 1024L) {
+            val workerCount = if (totalLen >= 32L * 1024L * 1024L) 8 else 4
+            val ok = runCatching {
+                RandomAccessFile(outFile, "rw").use { it.setLength(totalLen) }
+                val totalCopied = AtomicLong(0L)
+                val startMs = System.currentTimeMillis()
+                val lastUiMs = AtomicLong(0L)
+                val chunkSize = (totalLen + workerCount - 1L) / workerCount
+
+                val results = coroutineScope {
+                    (0 until workerCount).map { idx ->
+                        val rangeStart = idx * chunkSize
+                        val rangeEnd = ((idx + 1) * chunkSize - 1L).coerceAtMost(totalLen - 1L)
+                        async(Dispatchers.IO) {
+                            if (rangeStart > rangeEnd) return@async true
+                            downloadByteRangeWithRetries(
+                                url = url,
+                                referer = referer,
+                                cookieStr = cookieStr,
+                                outFile = outFile,
+                                startByte = rangeStart,
+                                endByte = rangeEnd,
+                                totalCopied = totalCopied,
+                                totalLen = totalLen,
+                                startMs = startMs,
+                                lastUiMs = lastUiMs,
+                                movieId = movieId,
+                                title = title,
+                                includeSubtitles = includeSubtitles,
+                                isEn = isEn
+                            )
+                        }
+                    }.awaitAll()
+                }
+                results.all { it }
+            }.getOrDefault(false)
+
+            if (ok && outFile.exists() && outFile.length() == totalLen) {
+                return@withContext totalLen
+            }
+            outFile.delete()
+        }
+
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
             .apply {
                 if (referer.isNotBlank()) header("Referer", referer)
-                runCatching { CookieManager.getInstance().getCookie(url) }
-                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+                if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
             }
             .build()
         dlHttp.newCall(req).execute().use { resp ->
@@ -1060,10 +1626,11 @@ object OmniBeatMovieDownloadManager {
             val body = resp.body ?: return@use 0L
             val total = body.contentLength()
             var copied = 0L
+            val startMs = System.currentTimeMillis()
             var lastUiMs = 0L
-            val buf = ByteArray(32 * 1024)
+            val buf = ByteArray(128 * 1024)
             body.byteStream().use { input ->
-                FileOutputStream(outFile).use { output ->
+                BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
                     while (isActive) {
                         val read = input.read(buf)
                         if (read == -1) break
@@ -1072,29 +1639,102 @@ object OmniBeatMovieDownloadManager {
                         val now = System.currentTimeMillis()
                         if (now - lastUiMs >= 300L) {
                             lastUiMs = now
-                            val pct = if (total > 0L) ((copied * 96L) / total).toInt().coerceIn(1, 96) else -1
-                            val mb = "%.1f MB".format(copied / (1024.0 * 1024.0))
-                            val lbl = if (total > 0L) "$pct% • $mb" else mb
-                            updateProgress(
-                                MovieDownloadProgress(
-                                    movieId = movieId,
-                                    title = title,
-                                    progressPct = pct,
-                                    statusLabel = if (isEn) "Downloading $lbl" else "מוריד $lbl",
-                                    includesSubtitles = includeSubtitles,
-                                    downloadedBytes = copied,
-                                    totalBytes = total.coerceAtLeast(0L)
-                                )
-                            )
+                            emitDownloadProgress(movieId, title, copied, total, startMs, includeSubtitles, isEn)
                         }
                     }
+                    output.flush()
                 }
             }
             copied
         }
     }
 
-    private suspend fun downloadHlsStream(
+    private fun probeRangeSupport(url: String, referer: String, cookieStr: String): Pair<Long, Boolean> {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Range", "bytes=0-0")
+                .apply {
+                    if (referer.isNotBlank()) header("Referer", referer)
+                    if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
+                }
+                .build()
+            dlHttp.newCall(req).execute().use { resp ->
+                if (resp.code == 206) {
+                    val cr = resp.header("Content-Range").orEmpty()
+                    val total = cr.substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                    if (total > 0L) return@use (total to true)
+                }
+                val cl = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                val acceptRanges = resp.header("Accept-Ranges").orEmpty().contains("bytes", ignoreCase = true)
+                cl to (acceptRanges && cl > 0L)
+            }
+        }.getOrDefault(0L to false)
+    }
+
+    private suspend fun downloadByteRangeWithRetries(
+        url: String,
+        referer: String,
+        cookieStr: String,
+        outFile: File,
+        startByte: Long,
+        endByte: Long,
+        totalCopied: AtomicLong,
+        totalLen: Long,
+        startMs: Long,
+        lastUiMs: AtomicLong,
+        movieId: String,
+        title: String,
+        includeSubtitles: Boolean,
+        isEn: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        var cursor = startByte
+        var attempt = 0
+        val buf = ByteArray(128 * 1024)
+        while (cursor <= endByte && attempt < 4 && isActive) {
+            attempt++
+            val success = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                    .header("Range", "bytes=$cursor-$endByte")
+                    .apply {
+                        if (referer.isNotBlank()) header("Referer", referer)
+                        if (cookieStr.isNotBlank()) header("Cookie", cookieStr)
+                    }
+                    .build()
+                dlHttp.newCall(req).execute().use { resp ->
+                    if (resp.code != 206 && !(cursor == 0L && resp.isSuccessful)) return@use false
+                    val body = resp.body ?: return@use false
+                    RandomAccessFile(outFile, "rw").use { raf ->
+                        raf.seek(cursor)
+                        body.byteStream().use { input ->
+                            while (isActive && cursor <= endByte) {
+                                val r = input.read(buf)
+                                if (r == -1) break
+                                val toWrite = minOf(r.toLong(), endByte - cursor + 1L).toInt()
+                                raf.write(buf, 0, toWrite)
+                                cursor += toWrite
+                                val agg = totalCopied.addAndGet(toWrite.toLong())
+                                val now = System.currentTimeMillis()
+                                val prev = lastUiMs.get()
+                                if (now - prev >= 280L && lastUiMs.compareAndSet(prev, now)) {
+                                    emitDownloadProgress(movieId, title, agg, totalLen, startMs, includeSubtitles, isEn)
+                                }
+                            }
+                        }
+                    }
+                    cursor > endByte
+                }
+            }.getOrDefault(false)
+            if (success) return@withContext true
+            delay(250L * attempt)
+        }
+        cursor > endByte
+    }
+
+    private suspend fun downloadHlsStreamTurbo(
         m3u8Url: String,
         referer: String,
         outFile: File,
@@ -1114,56 +1754,209 @@ object OmniBeatMovieDownloadManager {
             }
         }
 
-        val segmentUrls = manifest.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-            .map { resolveRelativeUrl(it, playlistUrl) }
+        var initMapUrl = ""
+        var aesKeyBytes: ByteArray? = null
+        var explicitIv: ByteArray? = null
+        var mediaSeq = 0L
+
+        val segmentUrls = mutableListOf<String>()
+        for (rawLine in manifest.lines()) {
+            val ln = rawLine.trim()
+            if (ln.isBlank()) continue
+            when {
+                ln.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
+                    mediaSeq = ln.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                ln.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
+                    val uriM = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)
+                    if (uriM != null) initMapUrl = resolveRelativeUrl(uriM.groupValues[1], playlistUrl)
+                }
+                ln.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
+                    if (ln.contains("METHOD=AES-128", ignoreCase = true)) {
+                        val uriM = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)
+                        if (uriM != null) {
+                            val keyUrl = resolveRelativeUrl(uriM.groupValues[1], playlistUrl)
+                            aesKeyBytes = fetchBytesWithRetry(keyUrl, referer, retries = 3)
+                        }
+                        val ivM = Regex("""IV=0x([0-9A-Fa-f]{1,32})""").find(ln)
+                        if (ivM != null) {
+                            explicitIv = hexTo16Bytes(ivM.groupValues[1])
+                        }
+                    }
+                }
+                !ln.startsWith("#") -> {
+                    segmentUrls.add(resolveRelativeUrl(ln, playlistUrl))
+                }
+            }
+        }
 
         if (segmentUrls.isEmpty()) return@withContext 0L
 
-        var totalCopied = 0L
         val totalSegs = segmentUrls.size
-        val buf = ByteArray(32 * 1024)
-        FileOutputStream(outFile).use { output ->
-            segmentUrls.forEachIndexed { idx, segUrl ->
-                if (!isActive) throw CancellationException()
-                val req = Request.Builder()
-                    .url(segUrl)
-                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
-                    .build()
-                runCatching {
-                    dlHttp.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            resp.body?.byteStream()?.use { input ->
-                                while (isActive) {
-                                    val r = input.read(buf)
-                                    if (r == -1) break
-                                    output.write(buf, 0, r)
-                                    totalCopied += r
+        val workerCount = minOf(16, totalSegs)
+        val maxWindowAhead = 24
+        val readyMap = ConcurrentHashMap<Int, ByteArray>()
+        val nextClaimIdx = AtomicInteger(0)
+        val nextWriteIdx = AtomicInteger(0)
+        val completedSegs = AtomicInteger(0)
+        val totalCopied = AtomicLong(0L)
+        val startMs = System.currentTimeMillis()
+
+        val writeLock = Any()
+        var lastUiMs = 0L
+
+        BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { output ->
+            if (initMapUrl.isNotBlank()) {
+                fetchBytesWithRetry(initMapUrl, referer, retries = 3)?.let { mapBytes ->
+                    output.write(mapBytes)
+                    totalCopied.addAndGet(mapBytes.size.toLong())
+                }
+            }
+
+            coroutineScope {
+                val workers = (0 until workerCount).map {
+                    async(Dispatchers.IO) {
+                        while (isActive) {
+                            val idx = nextClaimIdx.getAndIncrement()
+                            if (idx >= totalSegs) break
+
+                            while (isActive && idx - nextWriteIdx.get() >= maxWindowAhead) {
+                                delay(25L)
+                            }
+                            if (!isActive) throw CancellationException()
+
+                            var segData = fetchBytesWithRetry(segmentUrls[idx], referer, retries = 3) ?: ByteArray(0)
+                            val key = aesKeyBytes
+                            if (key != null && key.size == 16 && segData.isNotEmpty()) {
+                                val iv = explicitIv ?: sequenceToIvBytes(mediaSeq + idx.toLong())
+                                segData = decryptAes128Cbc(segData, key, iv)
+                            }
+                            readyMap[idx] = segData
+                            val doneCount = completedSegs.incrementAndGet()
+                            val bytesSoFar = totalCopied.addAndGet(segData.size.toLong())
+
+                            synchronized(writeLock) {
+                                while (true) {
+                                    val wIdx = nextWriteIdx.get()
+                                    val chunk = readyMap.remove(wIdx) ?: break
+                                    if (chunk.isNotEmpty()) output.write(chunk)
+                                    nextWriteIdx.incrementAndGet()
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs >= 260L || doneCount == totalSegs) {
+                                    lastUiMs = now
+                                    val pct = ((doneCount * 96) / totalSegs).coerceIn(1, 96)
+                                    val mb = "%.1f MB".format(bytesSoFar / (1024.0 * 1024.0))
+                                    val speedStr = formatSpeedMbps(bytesSoFar, startMs)
+                                    val lbl = "$pct% • $mb$speedStr"
+                                    updateProgress(
+                                        MovieDownloadProgress(
+                                            movieId = movieId,
+                                            title = title,
+                                            progressPct = pct,
+                                            statusLabel = if (isEn) "Turbo $lbl" else "הורדה מהירה $lbl",
+                                            includesSubtitles = includeSubtitles,
+                                            downloadedBytes = bytesSoFar,
+                                            totalBytes = 0L
+                                        )
+                                    )
                                 }
                             }
                         }
                     }
                 }
-                if (idx % 3 == 0 || idx == totalSegs - 1) {
-                    val pct = (((idx + 1) * 96) / totalSegs).coerceIn(1, 96)
-                    val mb = "%.1f MB".format(totalCopied / (1024.0 * 1024.0))
-                    updateProgress(
-                        MovieDownloadProgress(
-                            movieId = movieId,
-                            title = title,
-                            progressPct = pct,
-                            statusLabel = if (isEn) "Downloading $pct% • $mb" else "מוריד $pct% • $mb",
-                            includesSubtitles = includeSubtitles,
-                            downloadedBytes = totalCopied,
-                            totalBytes = 0L
-                        )
-                    )
+                workers.awaitAll()
+            }
+
+            synchronized(writeLock) {
+                while (true) {
+                    val wIdx = nextWriteIdx.get()
+                    val chunk = readyMap.remove(wIdx) ?: break
+                    if (chunk.isNotEmpty()) output.write(chunk)
+                    nextWriteIdx.incrementAndGet()
                 }
             }
+            output.flush()
         }
-        totalCopied
+        totalCopied.get()
+    }
+
+    private suspend fun fetchBytesWithRetry(url: String, referer: String, retries: Int = 3): ByteArray? {
+        for (attempt in 1..retries) {
+            val res = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                    .build()
+                dlHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    resp.body?.bytes()
+                }
+            }.getOrNull()
+            if (res != null && res.isNotEmpty()) return res
+            if (attempt < retries) delay(180L * attempt)
+        }
+        return null
+    }
+
+    private fun decryptAes128Cbc(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            cipher.doFinal(data)
+        }.getOrDefault(data)
+    }
+
+    private fun hexTo16Bytes(hex: String): ByteArray {
+        val padded = hex.padStart(32, '0').takeLast(32)
+        val out = ByteArray(16)
+        for (i in 0 until 16) {
+            out[i] = padded.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
+    private fun sequenceToIvBytes(seq: Long): ByteArray {
+        val out = ByteArray(16)
+        var v = seq
+        for (i in 15 downTo 8) {
+            out[i] = (v and 0xFFL).toByte()
+            v = v ushr 8
+        }
+        return out
+    }
+
+    private fun emitDownloadProgress(
+        movieId: String,
+        title: String,
+        copied: Long,
+        total: Long,
+        startMs: Long,
+        includeSubtitles: Boolean,
+        isEn: Boolean
+    ) {
+        val pct = if (total > 0L) ((copied * 96L) / total).toInt().coerceIn(1, 96) else -1
+        val mb = "%.1f MB".format(copied / (1024.0 * 1024.0))
+        val speedStr = formatSpeedMbps(copied, startMs)
+        val lbl = if (total > 0L) "$pct% • $mb$speedStr" else "$mb$speedStr"
+        updateProgress(
+            MovieDownloadProgress(
+                movieId = movieId,
+                title = title,
+                progressPct = pct,
+                statusLabel = if (isEn) "Turbo $lbl" else "הורדה מהירה $lbl",
+                includesSubtitles = includeSubtitles,
+                downloadedBytes = copied,
+                totalBytes = total.coerceAtLeast(0L)
+            )
+        )
+    }
+
+    private fun formatSpeedMbps(bytes: Long, startMs: Long): String {
+        val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.4)
+        val mbPerSec = (bytes / (1024.0 * 1024.0)) / elapsedSec
+        return if (mbPerSec >= 0.05) " • %.1f MB/s".format(mbPerSec) else ""
     }
 
     private fun pickBestHlsVariant(masterText: String, baseUrl: String): String? {
@@ -1227,7 +2020,7 @@ object OmniBeatMovieDownloadManager {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching ""
                 resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(srcFile).use { inp -> inp.copyTo(out, 32 * 1024) }
+                    FileInputStream(srcFile).use { inp -> inp.copyTo(out, 128 * 1024) }
                 }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -1644,20 +2437,15 @@ object DooPlayMoviesRepository {
         ""
     }
 
-    suspend fun fetchSubtitleTrack(url: String, label: String = "כתוביות מהמקור", referer: String = ""): MovieSubtitleTrack? =
-        withContext(Dispatchers.IO) {
-            val body = httpGet(url, referer = referer) ?: return@withContext null
-            val cues = MovieSubtitleParser.parse(body)
-            if (cues.isEmpty()) return@withContext null
-            MovieSubtitleTrack(
-                id = "sub_${url.hashCode()}",
-                label = label,
-                language = if (url.contains("he", true) || url.contains("heb", true) || url.contains("iw", true)) "he" else "auto",
-                url = url,
-                cues = cues,
-                isFromSource = true
-            )
-        }
+    suspend fun fetchSubtitleTrack(url: String, label: String = "כתוביות מהמקור", referer: String = ""): MovieSubtitleTrack? {
+        val guessedLang = if (url.contains("he", true) || url.contains("heb", true) || url.contains("iw", true) || label.contains("עברית")) "he" else "en"
+        return OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(
+            url = url,
+            label = label,
+            language = guessedLang,
+            referer = referer
+        )
+    }
 
     private fun resolveDooPlayEmbedUrl(base: String, srv: MovieServerOption, referer: String): String {
         val restUrl = "$base/wp-json/dooplayer/v2/${srv.postId}/${srv.mediaType}/${srv.nume}"
@@ -1945,7 +2733,7 @@ object DooPlayMoviesRepository {
         for ((idx, m) in streamRegex.findAll(normalized).withIndex()) {
             val u = m.value
             val low = u.lowercase()
-            if (low.contains("trailer") || low.contains("preview") || low.contains("ads") || low.contains("doubleclick")) continue
+            if (listOf("trailer", "preview", "teaser", "sample", "promo", "banner", "sprite", "thumb", "logo", "intro", "loop", "bumper", "preroll", "midroll", "ads", "doubleclick").any { low.contains(it) }) continue
             if (out.none { it.directStreamUrl.equals(u, true) }) {
                 out.add(
                     MovieServerOption(
@@ -2327,16 +3115,26 @@ object DooPlayMoviesRepository {
         val found = mutableListOf<MovieSubtitleTrack>()
         val trackRegex = Regex("""<track[^>]+src=["']([^"']+\.(?:vtt|srt)[^"']*)["'][^>]*>""", RegexOption.IGNORE_CASE)
         for ((idx, m) in trackRegex.findAll(html).withIndex()) {
+            val tag = m.value
+            val kind = Regex("""kind=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)
+                ?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+            if (kind.isNotBlank() && kind != "subtitles" && kind != "captions") continue
             val u = resolveUrl(m.groupValues[1], base)
-            val lbl = Regex("""label=["']([^"']+)["']""").find(m.value)?.groupValues?.getOrNull(1)
+            if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(u)) continue
+            val lbl = Regex("""label=["']([^"']+)["']""").find(tag)?.groupValues?.getOrNull(1)
                 ?.let { decodeHtml(it) } ?: "כתוביות ${idx + 1}"
-            found.add(MovieSubtitleTrack(id = "html_sub_$idx", label = lbl, url = u, isFromSource = true))
+            val lang = Regex("""srclang=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)
+                ?.groupValues?.getOrNull(1)?.lowercase()
+                ?: if (lbl.contains("עברית") || u.contains("he", true) || u.contains("heb", true)) "he" else "auto"
+            found.add(MovieSubtitleTrack(id = "html_sub_$idx", label = lbl, language = lang, url = u, isFromSource = true))
         }
         val rawSubRegex = Regex("""https?://[^\s"'<>]+\.(?:vtt|srt)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
         for (m in rawSubRegex.findAll(html)) {
             val u = m.value.replace("\\/", "/")
+            if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(u)) continue
             if (found.none { it.url == u }) {
-                found.add(MovieSubtitleTrack(id = "raw_sub_${u.hashCode()}", label = "כתוביות מהמקור", url = u, isFromSource = true))
+                val lang = if (u.contains("/he", true) || u.contains(".he.", true) || u.contains("heb", true)) "he" else "auto"
+                found.add(MovieSubtitleTrack(id = "raw_sub_${u.hashCode()}", label = if (lang == "he") "עברית (מהמקור)" else "כתוביות מהמקור", language = lang, url = u, isFromSource = true))
             }
         }
         return found.take(6)
