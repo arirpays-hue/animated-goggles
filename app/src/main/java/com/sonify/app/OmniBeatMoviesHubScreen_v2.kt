@@ -20,7 +20,12 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -31,6 +36,9 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -2181,8 +2189,16 @@ private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
 )
 
 private fun isBlockedAdUrl(url: String): Boolean {
+    if (OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(url)) {
+        OmniBeatSecurityGuard.recordBlocked()
+        return true
+    }
     val low = url.lowercase()
-    return AD_HOST_KEYWORDS.any { low.contains(it) }
+    if (AD_HOST_KEYWORDS.any { low.contains(it) }) {
+        OmniBeatSecurityGuard.recordBlocked()
+        return true
+    }
+    return false
 }
 
 private fun rootDomainOf(url: String): String {
@@ -2291,10 +2307,81 @@ private fun isSourceWebPageUrl(url: String, sourceBaseUrl: String): Boolean {
     return DooPlayMoviesRepository.isSourceWebsiteUrl(url, sourceBaseUrl)
 }
 
-private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): String {
-    return """
+private const val OMNI_WEBVIEW_SECURITY_SHIELD_JS = """
+(function() {
+    if (window.__omniSecShieldInstalled) return;
+    window.__omniSecShieldInstalled = true;
+    try { window.open = function() { return null; }; } catch(e) {}
+    try {
+        window.alert = function() {};
+        window.confirm = function() { return false; };
+        window.prompt = function() { return null; };
+    } catch(e) {}
+    try {
+        if (navigator && typeof navigator.sendBeacon === 'function') {
+            navigator.sendBeacon = function() { return true; };
+        }
+    } catch(e) {}
+    try {
+        if (window.Notification) {
+            window.Notification.requestPermission = function() { return Promise.resolve('denied'); };
+            Object.defineProperty(window.Notification, 'permission', { get: function() { return 'denied'; } });
+        }
+    } catch(e) {}
+    try {
+        if (navigator && navigator.serviceWorker) {
+            navigator.serviceWorker.register = function() { return Promise.reject(new Error('blocked')); };
+            if (typeof navigator.serviceWorker.getRegistrations === 'function') {
+                navigator.serviceWorker.getRegistrations().then(function(regs) {
+                    for (var i = 0; i < regs.length; i++) { regs[i].unregister(); }
+                }).catch(function(){});
+            }
+        }
+    } catch(e) {}
+    try {
+        if (navigator && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition = function(_, err) { if (err) err({ code: 1, message: 'denied' }); };
+            navigator.geolocation.watchPosition = function(_, err) { if (err) err({ code: 1, message: 'denied' }); return -1; };
+        }
+    } catch(e) {}
+    try {
+        if (navigator && navigator.clipboard) {
+            navigator.clipboard.writeText = function() { return Promise.reject(new Error('blocked')); };
+            navigator.clipboard.readText = function() { return Promise.reject(new Error('blocked')); };
+        }
+    } catch(e) {}
+    try {
+        window.RTCPeerConnection = undefined;
+        window.webkitRTCPeerConnection = undefined;
+        window.mozRTCPeerConnection = undefined;
+    } catch(e) {}
+    try {
+        var origAnchorClick = HTMLAnchorElement.prototype.click;
+        var badExts = ['.apk', '.xapk', '.apks', '.exe', '.msi', '.sh', '.bat', '.zip', '.rar', '.7z', '.dex', '.jar'];
+        HTMLAnchorElement.prototype.click = function() {
+            var hasDl = this.hasAttribute && this.hasAttribute('download');
+            var href = (this.getAttribute && this.getAttribute('href')) || '';
+            var target = ((this.getAttribute && this.getAttribute('target')) || '').toLowerCase();
+            var pathLow = href.split('?')[0].split('#')[0].toLowerCase();
+            var isBadExt = false;
+            for (var i = 0; i < badExts.length; i++) {
+                if (pathLow.slice(-badExts[i].length) === badExts[i]) { isBadExt = true; break; }
+            }
+            if (hasDl || target === '_blank' || isBadExt) {
+                return;
+            }
+            return origAnchorClick.apply(this, arguments);
+        };
+    } catch(e) {}
+})();
+"""
+
+private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, bridgeSecret: String): String {
+    val safeSecret = bridgeSecret.replace("'", "")
+    return OMNI_WEBVIEW_SECURITY_SHIELD_JS + """
     (function() {
         var SESSION = $sessionToken;
+        var SECRET = '$safeSecret';
         if (window.__omniCinemaSession === SESSION) return;
         window.__omniCinemaSession = SESSION;
         var resumed = false;
@@ -2333,6 +2420,13 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 var badEls = document.querySelectorAll('ins.adsbygoogle, [id*="popunder" i], [class*="popunder" i], [id*="ad-overlay" i], [class*="ad-overlay" i], a[target="_blank"][style*="fixed"]');
                 for (var i = 0; i < badEls.length; i++) {
                     badEls[i].remove();
+                }
+                var tinyFrames = document.querySelectorAll('iframe');
+                for (var tf = 0; tf < tinyFrames.length; tf++) {
+                    var tr = tinyFrames[tf].getBoundingClientRect();
+                    if ((tr.width > 0 && tr.width <= 3 && tr.height > 0 && tr.height <= 3) || tinyFrames[tf].style.display === 'none') {
+                        tinyFrames[tf].remove();
+                    }
                 }
                 // Remove invisible click-trap full-screen overlays covering the player
                 var fixeds = document.querySelectorAll('div[style*="fixed"], a[style*="fixed"], div[style*="absolute"]');
@@ -2513,7 +2607,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 var err = detectDeadServerError();
                 if (err) {
                     reportedError = true;
-                    window.OmniCinemaBridge.onServerError(SESSION, err);
+                    window.OmniCinemaBridge.onServerError(SECRET, SESSION, err);
                     return;
                 }
             }
@@ -2528,7 +2622,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                         var rl = rn.toLowerCase();
                         if (rl.indexOf('.m3u8') !== -1 || rl.indexOf('.mp4') !== -1 || rl.indexOf('/pl/') !== -1 || rl.indexOf('m3u8-proxy') !== -1) {
                             reportedPerfUrls[rn] = true;
-                            window.OmniCinemaBridge.onVideoStreamUrl(SESSION, rn);
+                            window.OmniCinemaBridge.onVideoStreamUrl(SECRET, SESSION, rn);
                         }
                     }
                 } catch(e) {}
@@ -2544,7 +2638,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                             fUrl.toLowerCase().indexOf('cloudflare') === -1 &&
                             fUrl.toLowerCase().indexOf('challenge') === -1) {
                             reportedSubframes[fUrl] = true;
-                            window.OmniCinemaBridge.onSubframeUrl(SESSION, fUrl);
+                            window.OmniCinemaBridge.onSubframeUrl(SECRET, SESSION, fUrl);
                         }
                     }
                 } catch(e) {}
@@ -2554,15 +2648,15 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
             if (!reportedHealthy && !reportedError && window.OmniCinemaBridge) {
                 if (ticks >= 1 && hasPlayerSurface()) {
                     reportedHealthy = true;
-                    window.OmniCinemaBridge.onCleanEmbedVerified(SESSION, window.location.href || '', hasCrossOriginPlayerFrame());
+                    window.OmniCinemaBridge.onCleanEmbedVerified(SECRET, SESSION, window.location.href || '', hasCrossOriginPlayerFrame());
                 } else if (ticks >= 20 && !hasPlayerSurface()) {
                     reportedError = true;
-                    window.OmniCinemaBridge.onServerError(SESSION, 'blank player page');
+                    window.OmniCinemaBridge.onServerError(SECRET, SESSION, 'blank player page');
                     return;
                 }
             } else if (reportedHealthy && !reportedError && window.OmniCinemaBridge && (ticks === 4 || ticks === 8)) {
                 if (hasCrossOriginPlayerFrame()) {
-                    window.OmniCinemaBridge.onCleanEmbedVerified(SESSION, window.location.href || '', true);
+                    window.OmniCinemaBridge.onCleanEmbedVerified(SECRET, SESSION, window.location.href || '', true);
                 }
             }
 
@@ -2600,7 +2694,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                     var tKind = tEl.kind || tEl.getAttribute('kind') || '';
                     var tSrc = tEl.src || tEl.getAttribute('src') || '';
                     if (tSrc && !isThumbOrNonSubUrl(tSrc, tKind) && window.OmniCinemaBridge) {
-                        window.OmniCinemaBridge.onSubtitleUrl(tSrc);
+                        window.OmniCinemaBridge.onSubtitleUrl(SECRET, tSrc);
                     }
                 }
             }
@@ -2610,7 +2704,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
             var curSrc = v.currentSrc || v.src || '';
             if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
                 reportedSrc = curSrc;
-                window.OmniCinemaBridge.onVideoStreamUrl(SESSION, curSrc);
+                window.OmniCinemaBridge.onVideoStreamUrl(SECRET, SESSION, curSrc);
             }
             try {
                 v.setAttribute('playsinline', '');
@@ -2670,6 +2764,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 }
             } catch(e) {}
             window.OmniCinemaBridge.onVideoState(
+                SECRET,
                 SESSION,
                 !v.paused,
                 Math.floor(curT),
@@ -2852,6 +2947,12 @@ fun OmniBeatMovieCinemaPlayer(
     var pageFinishedForServer by remember { mutableStateOf(false) }
     var lastAutoAdvancedServer by remember { mutableIntStateOf(-1) }
     var embedSessionToken by remember { mutableIntStateOf(1) }
+    var bridgeSecret by remember(detail.movie.pageUrl) { mutableStateOf(OmniBeatSecurityGuard.generateSecureToken("br")) }
+    val blockedThreatsCount by OmniBeatSecurityGuard.blockedEventsCount.collectAsState()
+    LaunchedEffect(detail.movie.pageUrl) {
+        OmniBeatSecurityGuard.resetSessionStats()
+        OmniBeatSecurityGuard.installGlobalServiceWorkerFirewall()
+    }
     // DETACHED off-tree extractor URL: runs in a separate WebView that is NEVER attached to UI!
     var offscreenExtractPageUrl by remember { mutableStateOf("") }
 
@@ -3056,6 +3157,38 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
+    DisposableEffect(activity) {
+        val owner = activity as? LifecycleOwner
+        if (owner == null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        if (currentPosSec > 5L) {
+                            OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                        }
+                        runCatching { webViewRef?.onPause() }
+                        if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
+                            runCatching {
+                                if (nativeVideoViewRef?.isPlaying == true) {
+                                    nativeVideoViewRef?.pause()
+                                    isPlaying = false
+                                }
+                            }
+                        }
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        runCatching { webViewRef?.onResume() }
+                    }
+                    else -> Unit
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
+    }
+
     DisposableEffect(activity, isLandscape) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -3112,57 +3245,83 @@ fun OmniBeatMovieCinemaPlayer(
             val extractorJs = buildOffscreenExtractorJs(srcHost)
             val bgWebView = runCatching {
                 WebView(context).apply {
-                    runCatching {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                    }
+                    OmniBeatSecurityGuard.hardenWebView(
+                        webView = this,
+                        allowFirstPartyCookies = true,
+                        allowThirdPartyCookies = false,
+                        strictHttpsOnly = false
+                    )
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         mediaPlaybackRequiresUserGesture = true
                         userAgentString = DooPlayMoviesRepository.MOBILE_UA
-                        setSupportMultipleWindows(false)
+                        setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
+                    }
+                    setDownloadListener { _, _, _, _, _ ->
+                        OmniBeatSecurityGuard.recordBlocked()
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            return false
+                        }
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            runCatching { request?.deny() }
+                        }
+                        override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            callback?.invoke(origin, false, false)
+                        }
+                        override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean {
+                            OmniBeatSecurityGuard.recordBlocked()
+                            return false
+                        }
+                        override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean { result?.cancel(); return true }
+                        override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean { result?.cancel(); return true }
+                        override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean { result?.cancel(); return true }
                     }
                     addJavascriptInterface(object {
                         @JavascriptInterface
                         fun onStatus(msg: String) {
+                            val safeMsg = msg.take(120).trim()
                             post {
-                                if (stage == CinemaPlayerStage.EXTRACTING && msg.isNotBlank()) {
-                                    extractorStatusText = msg
+                                if (stage == CinemaPlayerStage.EXTRACTING && safeMsg.isNotBlank()) {
+                                    extractorStatusText = safeMsg
                                 }
                             }
                         }
 
                         @JavascriptInterface
                         fun onDirectStreamFound(streamUrl: String) {
+                            val clean = streamUrl.trim()
+                            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                             post {
-                                if (isSniffableVideoUrl(streamUrl)) {
-                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, streamUrl, targetUrl)
+                                if (isSniffableVideoUrl(clean)) {
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, clean, targetUrl)
                                 }
-                                val clean = streamUrl.trim()
-                                if (clean.startsWith("http", true)) {
-                                    offscreenExtractPageUrl = ""
-                                    scope.launch {
-                                        val plan = OmniBeatAdaptiveStreamRouter.resolveOptimalPlan(
-                                            rawUrl = clean,
-                                            referer = targetUrl,
-                                            sourceBaseUrl = source.baseUrl,
-                                            overrideMode = streamEngineOverride
-                                        )
-                                        applyAdaptivePlan(plan, targetUrl)
-                                    }
+                                offscreenExtractPageUrl = ""
+                                scope.launch {
+                                    val plan = OmniBeatAdaptiveStreamRouter.resolveOptimalPlan(
+                                        rawUrl = clean,
+                                        referer = targetUrl,
+                                        sourceBaseUrl = source.baseUrl,
+                                        overrideMode = streamEngineOverride
+                                    )
+                                    applyAdaptivePlan(plan, targetUrl)
                                 }
                             }
                         }
 
                         @JavascriptInterface
                         fun onExternalEmbedFound(embedUrl: String) {
+                            val clean = embedUrl.trim()
+                            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                             post {
-                                val clean = embedUrl.trim()
                                 if (DooPlayMoviesRepository.isValidExternalPlayerUrl(clean, source.baseUrl) ||
-                                    clean.contains("t.me/", true) || clean.contains("telegram.me/", true)
+                                    OmniBeatSecurityGuard.isSafeTelegramExternalUrl(clean)
                                 ) {
                                     offscreenExtractPageUrl = ""
                                     extractorStatusText = if (isEn) "Loading movie..." else "טוען סרט..."
@@ -3194,6 +3353,20 @@ fun OmniBeatMovieCinemaPlayer(
                     }, "OmniOffscreenBridge")
 
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val u = request?.url?.toString().orEmpty()
+                            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u) || isBlockedAdUrl(u)) return true
+                            if (request?.isForMainFrame == true && !DooPlayMoviesRepository.isSourceWebsiteUrl(u, source.baseUrl)) {
+                                return true
+                            }
+                            return false
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            view?.evaluateJavascript(OMNI_WEBVIEW_SECURITY_SHIELD_JS, null)
+                        }
+
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             val u = request?.url?.toString().orEmpty()
                             if (u.isBlank()) return null
@@ -3226,6 +3399,11 @@ fun OmniBeatMovieCinemaPlayer(
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(extractorJs, null)
                         }
+
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            view?.post { offscreenExtractPageUrl = "" }
+                            return true
+                        }
                     }
                     loadUrl(targetUrl, mapOf("Referer" to "${source.baseUrl.trimEnd('/')}/"))
                 }
@@ -3236,6 +3414,7 @@ fun OmniBeatMovieCinemaPlayer(
                     bgWebView?.apply {
                         loadUrl("about:blank")
                         stopLoading()
+                        OmniBeatSecurityGuard.purgeEphemeralWebViewTraces(this, wipeAllCookies = false)
                         destroy()
                     }
                 }
@@ -3276,6 +3455,7 @@ fun OmniBeatMovieCinemaPlayer(
         lastAutoAdvancedServer = -1
         val nextSession = webSessionRef.incrementAndGet()
         embedSessionToken = nextSession
+        bridgeSecret = OmniBeatSecurityGuard.generateSecureToken("br")
         webViewRef?.let { wv ->
             wv.stopLoading()
             wv.loadUrl("about:blank")
@@ -3725,7 +3905,7 @@ fun OmniBeatMovieCinemaPlayer(
         if (hasLoadedParsedTrack) parsedSubText else safeDomCue
     } else ""
 
-    val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken) }
+    val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken, bridgeSecret) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken, bridgeSecret) }
 
     BackHandler {
         when {
@@ -3747,6 +3927,7 @@ fun OmniBeatMovieCinemaPlayer(
     val latestSafeEmbedUrl by rememberUpdatedState(safeExternalEmbedUrl)
     val latestBridgeJs by rememberUpdatedState(cleanEmbedBridgeJs)
     val latestSessionToken by rememberUpdatedState(embedSessionToken)
+    val latestBridgeSecret by rememberUpdatedState(bridgeSecret)
     val latestMoviePageUrl by rememberUpdatedState(activeMovie.pageUrl)
 
     // SPA hydration guard: re-inject bridge JS cleanly after 1.5s & 3.5s in case an embed SPA hydrates after onPageFinished
@@ -3791,28 +3972,28 @@ fun OmniBeatMovieCinemaPlayer(
                         setBackgroundColor(android.graphics.Color.BLACK)
                         // Use LAYER_TYPE_NONE (default hardware-accelerated window) so <video> surfaces never render black on Android/HyperOS!
                         setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-                        runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-                        }
+                        OmniBeatSecurityGuard.hardenWebView(
+                            webView = this,
+                            allowFirstPartyCookies = true,
+                            allowThirdPartyCookies = false,
+                            strictHttpsOnly = false
+                        )
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
-                            databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             useWideViewPort = true
                             loadWithOverviewMode = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             userAgentString = DooPlayMoviesRepository.MOBILE_UA
-                            // CRITICAL ANTI-AD TRICK: Enable multiple windows + reject onCreateWindow()
-                            // so target="_blank" & window.open() ads are SILENTLY DROPPED instead of hijacking the movie!
+                            // Enable multiple windows + reject onCreateWindow() so target="_blank" & window.open() ads are dropped silently
                             setSupportMultipleWindows(true)
                             javaScriptCanOpenWindowsAutomatically = false
                         }
                         addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun onVideoState(session: Int, playing: Boolean, posSec: Long, durSec: Long, cueText: String, hasPlayableMedia: Boolean, isBuffering: Boolean) {
+                            fun onVideoState(secret: String, session: Int, playing: Boolean, posSec: Long, durSec: Long, cueText: String, hasPlayableMedia: Boolean, isBuffering: Boolean) {
+                                if (secret != latestBridgeSecret) return
+                                val safeCue = cueText.take(400)
                                 post {
                                     if (session != latestSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
                                     isEmbedBuffering = isBuffering
@@ -3821,9 +4002,9 @@ fun OmniBeatMovieCinemaPlayer(
                                         showStallSwitchHint = false
                                     }
                                     isPlaying = playing
-                                    currentPosSec = posSec
+                                    currentPosSec = posSec.coerceAtLeast(0L)
                                     if (durSec > 0L) durationSec = durSec
-                                    val cleanCue = cueText.replace(Regex("<[^>]+>"), "").trim()
+                                    val cleanCue = safeCue.replace(Regex("<[^>]+>"), "").trim()
                                     liveDomSubCue = if (MovieSubtitleParser.isThumbnailSpriteCueText(cleanCue)) "" else cleanCue
                                     val curEmbed = latestSafeEmbedUrl
                                     if (stage == CinemaPlayerStage.EXTRACTING && curEmbed.isNotBlank()) {
@@ -3834,18 +4015,23 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
-                            fun onSubtitleUrl(url: String) {
-                                post { ingestSniffedSubtitleUrl(url) }
+                            fun onSubtitleUrl(secret: String, url: String) {
+                                if (secret != latestBridgeSecret) return
+                                val clean = url.trim()
+                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
+                                post { ingestSniffedSubtitleUrl(clean) }
                             }
 
                             @JavascriptInterface
-                            fun onVideoStreamUrl(session: Int, url: String) {
+                            fun onVideoStreamUrl(secret: String, session: Int, url: String) {
+                                if (secret != latestBridgeSecret) return
+                                val clean = url.trim()
+                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                                 post {
                                     if (session != latestSessionToken) return@post
                                     val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
-                                    // Record for Turbo Download only — keep active embed streams inside Chromium's hardware HTML5/MSE engine!
-                                    if (isSniffableVideoUrl(url)) {
-                                        OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, url, ref)
+                                    if (isSniffableVideoUrl(clean)) {
+                                        OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, clean, ref)
                                         hasSniffedAnyMedia = true
                                         showStallSwitchHint = false
                                     }
@@ -3853,11 +4039,12 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
-                            fun onCleanEmbedVerified(session: Int, verifiedUrl: String, hasCrossOriginFrame: Boolean) {
+                            fun onCleanEmbedVerified(secret: String, session: Int, verifiedUrl: String, hasCrossOriginFrame: Boolean) {
+                                if (secret != latestBridgeSecret) return
                                 post {
                                     if (session != webSessionRef.get() || mainFrameErrorHit || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
                                     if (hasCrossOriginFrame) hasCrossOriginIframe = true
-                                    val clean = verifiedUrl.trim().ifBlank { latestSafeEmbedUrl }
+                                    val clean = verifiedUrl.trim().take(2048).ifBlank { latestSafeEmbedUrl }
                                     if (clean.isNotBlank() && clean != "about:blank" && !isSourceWebPageUrl(clean, source.baseUrl)) {
                                         if (stage == CinemaPlayerStage.EXTRACTING) {
                                             lastVerifiedEmbedUrl = clean
@@ -3868,9 +4055,10 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
-                            fun onSubframeUrl(session: Int, iframeUrl: String) {
+                            fun onSubframeUrl(secret: String, session: Int, iframeUrl: String) {
+                                if (secret != latestBridgeSecret) return
                                 val cleanFrame = iframeUrl.trim()
-                                if (!cleanFrame.startsWith("http", true)) return
+                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(cleanFrame) || isBlockedAdUrl(cleanFrame)) return
                                 val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
                                 scope.launch {
                                     val deadReason = OmniBeatAdaptiveStreamRouter.isSubframeDeadMedia(cleanFrame, ref)
@@ -3890,14 +4078,16 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
-                            fun onServerError(session: Int, reason: String) {
+                            fun onServerError(secret: String, session: Int, reason: String) {
+                                if (secret != latestBridgeSecret) return
+                                val safeReason = reason.take(80).trim()
                                 post {
                                     if (session != webSessionRef.get() || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
                                     mainFrameErrorHit = true
                                     loadUrl("about:blank")
                                     tryAutoAdvanceServer(
-                                        reasonHe = "השרת אינו זמין כרגע ($reason). עובר אוטומטית לשרת הבא...",
-                                        reasonEn = "Server unavailable ($reason). Switching automatically..."
+                                        reasonHe = "השרת אינו זמין כרגע ($safeReason). עובר אוטומטית לשרת הבא...",
+                                        reasonEn = "Server unavailable ($safeReason). Switching automatically..."
                                     )
                                 }
                             }
@@ -3910,7 +4100,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 isUserGesture: Boolean,
                                 resultMsg: Message?
                             ): Boolean {
-                                // SILENTLY DROP 100% OF POPUP / NEW-TAB ADS!
+                                OmniBeatSecurityGuard.recordBlocked()
                                 return false
                             }
 
@@ -3919,8 +4109,49 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (res.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
                                     runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) }
                                 } else {
+                                    OmniBeatSecurityGuard.recordBlocked()
                                     runCatching { request.deny() }
                                 }
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: GeolocationPermissions.Callback?
+                            ) {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                callback?.invoke(origin, false, false)
+                            }
+
+                            override fun onShowFileChooser(
+                                webView: WebView?,
+                                filePathCallback: ValueCallback<Array<Uri>>?,
+                                fileChooserParams: FileChooserParams?
+                            ): Boolean {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                return false
+                            }
+
+                            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                result?.cancel()
+                                return true
+                            }
+
+                            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                result?.cancel()
+                                return true
+                            }
+
+                            override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                result?.cancel()
+                                return true
+                            }
+
+                            override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                result?.confirm()
+                                return true
                             }
 
                             override fun getDefaultVideoPoster(): Bitmap {
@@ -3929,10 +4160,20 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    view?.evaluateJavascript(OMNI_WEBVIEW_SECURITY_SHIELD_JS, null)
+                                }
+                            }
+
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.isBlank()) return false
-                                if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return true
+                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u)) {
+                                    OmniBeatSecurityGuard.recordBlocked()
+                                    return true
+                                }
                                 if (isBlockedAdUrl(u)) return true
                                 if (request?.isForMainFrame == true) {
                                     if (request.hasGesture()) {
@@ -3958,6 +4199,12 @@ fun OmniBeatMovieCinemaPlayer(
                             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.isBlank()) return null
+                                if (u.startsWith("file://", true) || u.startsWith("content://", true) ||
+                                    ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u))
+                                ) {
+                                    OmniBeatSecurityGuard.recordBlocked()
+                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                }
                                 if (isBlockedAdUrl(u)) {
                                     if (u.contains("disable-devtool", true) || u.contains("devtool-detect", true)) {
                                         val noopJs = "window.DisableDevtool=function(){};".toByteArray(Charsets.UTF_8)
@@ -4114,17 +4361,33 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (pageFinishedAtMs == 0L) pageFinishedAtMs = System.currentTimeMillis()
                                 view?.evaluateJavascript(latestBridgeJs, null)
                             }
-                        }
-                        setDownloadListener { dlUrl, _, _, _, _ ->
-                            val cleanDl = dlUrl.orEmpty().trim()
-                            if (cleanDl.startsWith("http://", true) || cleanDl.startsWith("https://", true)) {
-                                val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
-                                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, cleanDl, ref)
-                                post {
-                                    explicitDownloadUrl = cleanDl
-                                    explicitDownloadReferer = ref
-                                    showDownloadChoiceDialog = true
+
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                view?.post {
+                                    if (stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                                        reloadNonce++
+                                    }
                                 }
+                                return true
+                            }
+                        }
+                        setDownloadListener { dlUrl, _, _, mimeType, _ ->
+                            val cleanDl = dlUrl.orEmpty().trim()
+                            val safeMime = mimeType.orEmpty().lowercase()
+                            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(cleanDl) ||
+                                OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(cleanDl) ||
+                                OmniBeatSecurityGuard.isDangerousMimeType(safeMime) ||
+                                (!isSniffableVideoUrl(cleanDl) && !safeMime.startsWith("video/"))
+                            ) {
+                                OmniBeatSecurityGuard.recordBlocked()
+                                return@setDownloadListener
+                            }
+                            val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
+                            OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, cleanDl, ref)
+                            post {
+                                explicitDownloadUrl = cleanDl
+                                explicitDownloadReferer = ref
+                                showDownloadChoiceDialog = true
                             }
                         }
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
@@ -4158,6 +4421,7 @@ fun OmniBeatMovieCinemaPlayer(
                 webViewRef?.apply {
                     loadUrl("about:blank")
                     stopLoading()
+                    OmniBeatSecurityGuard.purgeEphemeralWebViewTraces(this, wipeAllCookies = false)
                     destroy()
                 }
                 webViewRef = null
@@ -4476,8 +4740,10 @@ fun OmniBeatMovieCinemaPlayer(
                         if (externalOpenUrl.isNotBlank()) {
                             Button(
                                 onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(externalOpenUrl)))
+                                    if (OmniBeatSecurityGuard.isSafeTelegramExternalUrl(externalOpenUrl)) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(externalOpenUrl)))
+                                        }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AABEE), contentColor = Color.White),
@@ -5259,6 +5525,12 @@ fun OmniBeatMovieCinemaPlayer(
             showReload = true,
             activePlan = activeStreamPlan,
             engineOverride = streamEngineOverride,
+            blockedThreatsCount = blockedThreatsCount,
+            onPurgeWebData = {
+                OmniBeatSecurityGuard.purgeEphemeralWebViewTraces(webViewRef, wipeAllCookies = false)
+                cinemaBannerText = if (isEn) "Browser cache & tracker storage cleared" else "נתוני מעקב ומטמון הדפדפן נוקו לחלוטין"
+                showToolsSheet = false
+            },
             onSelectEngineOverride = { nextMode ->
                 streamEngineOverride = nextMode
                 triedServers = emptySet()
@@ -5396,6 +5668,32 @@ fun OmniBeatOfflineMoviePlayer(
                     }
                 }
             }
+        }
+    }
+
+    DisposableEffect(activity) {
+        val owner = activity as? LifecycleOwner
+        if (owner == null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        if (currentPosSec > 5L) {
+                            OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
+                        }
+                        runCatching {
+                            if (videoViewRef?.isPlaying == true) {
+                                videoViewRef?.pause()
+                                isPlaying = false
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
         }
     }
 
@@ -6213,6 +6511,8 @@ private fun MovieProToolsSheet(
     showReload: Boolean,
     activePlan: AdaptiveStreamPlan? = null,
     engineOverride: StreamEngineOverride = StreamEngineOverride.AUTO,
+    blockedThreatsCount: Int = -1,
+    onPurgeWebData: (() -> Unit)? = null,
     onSelectEngineOverride: ((StreamEngineOverride) -> Unit)? = null,
     isEn: Boolean,
     onToggleNight: (Boolean) -> Unit,
@@ -6303,6 +6603,47 @@ private fun MovieProToolsSheet(
                         onClick = { onSelectSleep(mins) },
                         label = { Text(if (mins == 0) (if (isEn) "Off" else "כבוי") else "${mins}m", fontSize = 12.sp) }
                     )
+                }
+            }
+
+            if (blockedThreatsCount >= 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF13221A))
+                        .border(1.dp, Color(0xFF2ED573).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFF2ED573), modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isEn) "Anti-Malware & Tracker Shield Active" else "חומת אבטחה ומניעת מעקב פעילה",
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            if (isEn) "Blocked $blockedThreatsCount trackers / ads / threats • Sandbox isolated"
+                            else "נחסמו $blockedThreatsCount מעקבים / פרסומות / איומים • ארגז חול מבודד",
+                            color = Color(0xFF8BE9B2),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            if (onPurgeWebData != null) {
+                OutlinedButton(
+                    onClick = onPurgeWebData,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFF2ED573), modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isEn) "Clear Browser Cache & Trackers" else "נקה מטמון ונתוני מעקב עכשיו", color = SpotifyWhite, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -6438,23 +6779,60 @@ private fun MovieSourceLoginDialog(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-                        }
+                        OmniBeatSecurityGuard.hardenWebView(
+                            webView = this,
+                            allowFirstPartyCookies = true,
+                            allowThirdPartyCookies = false,
+                            strictHttpsOnly = true
+                        )
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             userAgentString = DooPlayMoviesRepository.MOBILE_UA
+                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = false
                         }
+                        setDownloadListener { _, _, _, _, _ ->
+                            OmniBeatSecurityGuard.recordBlocked()
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
+                            override fun onPermissionRequest(request: PermissionRequest?) { runCatching { request?.deny() } }
+                            override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                                callback?.invoke(origin, false, false)
+                            }
+                            override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean = false
+                        }
+                        val srcRootHost = rootDomainOf(source.baseUrl)
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val u = request?.url?.toString().orEmpty()
+                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u) || isBlockedAdUrl(u)) return true
+                                val h = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+                                val allowed = (srcRootHost.isNotBlank() && (h == srcRootHost || h.endsWith(".$srcRootHost"))) ||
+                                    h.endsWith("cloudflare.com") || h.endsWith("hcaptcha.com") || h == "accounts.google.com"
+                                return !allowed
+                            }
+
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                val u = request?.url?.toString().orEmpty()
+                                if (u.isNotBlank() && (isBlockedAdUrl(u) || ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)))) {
+                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 isLoading = false
                                 runCatching { CookieManager.getInstance().flush() }
+                            }
+
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                view?.post { isLoading = false }
+                                return true
                             }
                         }
                         loadUrl(loginUrl)
