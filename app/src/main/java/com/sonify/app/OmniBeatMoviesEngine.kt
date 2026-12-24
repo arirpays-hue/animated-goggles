@@ -85,7 +85,8 @@ data class MovieServerOption(
     val nume: String = "1",
     val mediaType: String = "movie",
     val embedUrl: String = "",
-    val directStreamUrl: String = ""
+    val directStreamUrl: String = "",
+    val isHeadlessPageExtractor: Boolean = false
 )
 
 data class MovieDetailData(
@@ -1430,21 +1431,41 @@ object DooPlayMoviesRepository {
 
     suspend fun fetchMovieDetails(movie: MovieItem, source: MovieSourceSite): MovieDetailData = withContext(Dispatchers.IO) {
         val base = source.baseUrl.trimEnd('/')
-        val html = httpGet(movie.pageUrl, referer = "$base/") ?: return@withContext MovieDetailData(
-            movie = movie,
-            synopsis = movie.synopsis,
-            genres = movie.genres,
-            servers = listOf(
-                MovieServerOption(
-                    id = "page_direct",
-                    label = "דף המקור (טעינה ישירה)",
+        val html = httpGet(movie.pageUrl, referer = "$base/")
+        if (html == null) {
+            val fallbackImdb = resolveImdbIdQuick(movie.originalTitle.ifBlank { movie.title }, movie.year)
+                .ifBlank { resolveImdbIdViaWikidata(movie.title) }
+            val fallbackEmbeds = buildDirectEmbedServers(fallbackImdb, "", movie.isSeries)
+            val finalFallback = if (fallbackEmbeds.isNotEmpty()) {
+                fallbackEmbeds + MovieServerOption(
+                    id = "headless_source_extractor",
+                    label = "חילוץ אוטומטי מהמקור (עברית)",
                     quality = movie.quality.ifBlank { "HD" },
-                    langLabel = "מקור",
-                    embedUrl = movie.pageUrl
+                    langLabel = "חילוץ חכם",
+                    embedUrl = movie.pageUrl,
+                    isHeadlessPageExtractor = true
                 )
-            ),
-            isFallbackWebPageOnly = true
-        )
+            } else {
+                listOf(
+                    MovieServerOption(
+                        id = "headless_source_extractor",
+                        label = "חילוץ אוטומטי מהמקור (עברית)",
+                        quality = movie.quality.ifBlank { "HD" },
+                        langLabel = "חילוץ חכם",
+                        embedUrl = movie.pageUrl,
+                        isHeadlessPageExtractor = true
+                    )
+                )
+            }
+            return@withContext MovieDetailData(
+                movie = movie,
+                synopsis = movie.synopsis,
+                genres = movie.genres,
+                servers = finalFallback,
+                imdbId = fallbackImdb,
+                isFallbackWebPageOnly = fallbackEmbeds.isEmpty()
+            )
+        }
 
         val synopsis = extractSynopsis(html).ifBlank { movie.synopsis }
         val duration = extractDuration(html).ifBlank { movie.durationLabel }
@@ -1460,13 +1481,28 @@ object DooPlayMoviesRepository {
             .take(10)
 
         val requiresLogin = detectLoginWall(html)
+        val hasDriveFinder = html.contains("GOOGLE DRIVE", ignoreCase = true) ||
+            html.contains("מחפש קישורים") ||
+            html.contains("drive.google.com", ignoreCase = true)
+
         var imdbId = extractImdbId(html)
         val tmdbId = extractTmdbId(html)
 
-        // Extract DooPlay server options (when logged in or site doesn't require login)
-        val rawServers = extractDooPlayServerOptions(html, base).toMutableList()
+        // 1. Direct streams / Google Drive preview links embedded directly in HTML
         val resolvedServers = mutableListOf<MovieServerOption>()
+        val directFound = extractDirectDriveAndStreamLinks(html, base)
+        directFound.forEach { srv ->
+            if (resolvedServers.none {
+                    it.directStreamUrl.equals(srv.directStreamUrl, true) &&
+                        it.embedUrl.equals(srv.embedUrl, true)
+                }
+            ) {
+                resolvedServers.add(srv)
+            }
+        }
 
+        // 2. Standard DooPlay server options (if available)
+        val rawServers = extractDooPlayServerOptions(html, base)
         for ((idx, srv) in rawServers.withIndex()) {
             if (srv.embedUrl.isNotBlank() || srv.directStreamUrl.isNotBlank()) {
                 resolvedServers.add(srv)
@@ -1480,6 +1516,7 @@ object DooPlayMoviesRepository {
             }
         }
 
+        // 3. Inline player iframes
         val inlineIframes = extractInlineIframes(html, base)
         inlineIframes.forEachIndexed { idx, iframeUrl ->
             if (resolvedServers.none { it.embedUrl.equals(iframeUrl, true) }) {
@@ -1495,32 +1532,51 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // If IMDb ID isn't directly in HTML, resolve it quickly via IMDb public suggestion endpoint
-        // using the movie's Original Title + Year so direct fullscreen players work immediately without DooPlay login!
-        if (imdbId.isBlank() && (resolvedServers.isEmpty() || requiresLogin)) {
-            val lookupTitle = originalTitle.ifBlank { movie.title }
-            imdbId = resolveImdbIdQuick(lookupTitle, year)
-        }
+        val hasDirectHebrewSource = resolvedServers.isNotEmpty()
 
-        // Add direct fullscreen embed servers (zero login wall, direct video player!)
-        val directEmbeds = buildDirectEmbedServers(imdbId = imdbId, tmdbId = tmdbId, isSeries = movie.isSeries)
-        directEmbeds.forEach { srv ->
-            if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, ignoreCase = true) }) {
-                resolvedServers.add(srv)
+        // 4. Resolve IMDb ID reliably (English original title -> IMDb API -> Hebrew Wikidata fallback)
+        if (imdbId.isBlank()) {
+            val englishCandidate = originalTitle.takeIf { it.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } }.orEmpty()
+            if (englishCandidate.isNotBlank()) {
+                imdbId = resolveImdbIdQuick(englishCandidate, year)
+            }
+            if (imdbId.isBlank()) {
+                imdbId = resolveImdbIdViaWikidata(movie.title)
+            }
+            if (imdbId.isBlank() && englishCandidate.isBlank()) {
+                imdbId = resolveImdbIdQuick(movie.title, year)
             }
         }
 
-        val fallbackOnly = resolvedServers.isEmpty()
-        if (fallbackOnly) {
-            resolvedServers.add(
-                MovieServerOption(
-                    id = "page_fallback",
-                    label = if (requiresLogin) "דף DooPlay (נדרשת התחברות)" else "נגן האתר המלא",
-                    quality = movie.quality.ifBlank { "HD" },
-                    langLabel = "עברית",
-                    embedUrl = movie.pageUrl
-                )
-            )
+        // 5. Build clean fullscreen Direct HD Embed servers (zero website chrome, pure dark player)
+        val directEmbeds = buildDirectEmbedServers(imdbId = imdbId, tmdbId = tmdbId, isSeries = movie.isSeries)
+
+        // 6. Headless background extractor for DooPlay's JS Google Drive countdown (NEVER shows website!)
+        val headlessSourceExtractor = MovieServerOption(
+            id = "headless_dooplay_extractor",
+            label = if (hasDriveFinder) "שרת מקור (Google Drive עברית)" else "חילוץ ישיר מהמקור (עברית)",
+            quality = movie.quality.ifBlank { "HD" },
+            langLabel = "עברית",
+            embedUrl = movie.pageUrl,
+            isHeadlessPageExtractor = true
+        )
+
+        if (!hasDirectHebrewSource) {
+            if (hasDriveFinder || isLoggedIntoSource(source) || directEmbeds.isEmpty()) {
+                resolvedServers.add(headlessSourceExtractor)
+                directEmbeds.forEach { srv ->
+                    if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, true) }) resolvedServers.add(srv)
+                }
+            } else {
+                directEmbeds.forEach { srv ->
+                    if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, true) }) resolvedServers.add(srv)
+                }
+                resolvedServers.add(headlessSourceExtractor)
+            }
+        } else {
+            directEmbeds.forEach { srv ->
+                if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, true) }) resolvedServers.add(srv)
+            }
         }
 
         val inlineSubs = extractSubtitleUrlsFromHtml(html, base)
@@ -1545,11 +1601,11 @@ object DooPlayMoviesRepository {
             servers = resolvedServers,
             relatedMovies = related,
             detectedSubtitles = inlineSubs,
-            requiresSourceLogin = requiresLogin && rawServers.isEmpty() && inlineIframes.isEmpty(),
+            requiresSourceLogin = requiresLogin && !hasDirectHebrewSource && !isLoggedIntoSource(source),
             imdbId = imdbId,
             tmdbId = tmdbId,
             originalTitle = originalTitle,
-            isFallbackWebPageOnly = fallbackOnly
+            isFallbackWebPageOnly = directEmbeds.isEmpty() && !hasDirectHebrewSource
         )
     }
 
@@ -1796,15 +1852,20 @@ object DooPlayMoviesRepository {
 
     private fun extractOriginalTitle(html: String): String {
         val patterns = listOf(
-            Regex("""שם מקורי\s*</[^>]+>\s*<[^>]+>([^<]{1,100})<""", RegexOption.IGNORE_CASE),
+            Regex("""שם מקורי[\s\S]{0,160}?(?:class=["'][^"']*valor[^"']*["'][^>]*>|<td[^>]*>|<span[^>]*>|<p[^>]*>)\s*([^<]{1,100})<""", RegexOption.IGNORE_CASE),
+            Regex("""צפו בסרט\s+([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80}?)\s+(?:בחינם|לצפייה|מתורגם|עם|באיכות)"""),
+            Regex("""Original\s+title[\s\S]{0,160}?(?:class=["'][^"']*valor[^"']*["'][^>]*>|<td[^>]*>|<span[^>]*>)\s*([^<]{1,100})<""", RegexOption.IGNORE_CASE),
             Regex("""שם מקורי\s*[:\-–]?\s*([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80})"""),
-            Regex("""Original\s+title\s*</[^>]+>\s*<[^>]+>([^<]{1,100})<""", RegexOption.IGNORE_CASE),
-            Regex("""<span[^>]*class=["']valor["'][^>]*>([A-Za-z0-9][A-Za-z0-9\s:'\-!&.,]{1,80})</span>""")
+            Regex("""<span[^>]*class=["']valor["'][^>]*>\s*([A-Za-z][A-Za-z0-9\s:'\-!&.,]{1,80})\s*</span>""")
         )
         for (p in patterns) {
-            val m = p.find(html) ?: continue
-            val clean = decodeHtml(stripTags(m.groupValues[1])).trim()
-            if (clean.length in 2..90 && !clean.contains("לצפייה")) return clean
+            for (m in p.findAll(html)) {
+                val clean = decodeHtml(stripTags(m.groupValues[1])).replace(Regex("\\s+"), " ").trim()
+                if (clean.length !in 2..90) continue
+                if (clean.contains("לצפייה") || clean.contains("הצבעות") || clean.contains("TMDb", true)) continue
+                if (clean.matches(Regex("""^[\d.\s/\-:]+$"""))) continue
+                if (clean.any { it in 'A'..'Z' || it in 'a'..'z' }) return clean
+            }
         }
         return ""
     }
@@ -1821,6 +1882,48 @@ object DooPlayMoviesRepository {
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
+    private fun extractDirectDriveAndStreamLinks(html: String, base: String): List<MovieServerOption> {
+        val out = mutableListOf<MovieServerOption>()
+        val normalized = html.replace("\\/", "/")
+
+        val driveRegex = Regex("""https?://drive\.google\.com/file/d/([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE)
+        for ((idx, m) in driveRegex.findAll(normalized).withIndex()) {
+            val fileId = m.groupValues[1]
+            val previewUrl = "https://drive.google.com/file/d/$fileId/preview"
+            if (out.none { it.embedUrl.equals(previewUrl, true) }) {
+                out.add(
+                    MovieServerOption(
+                        id = "gdrive_$fileId",
+                        label = "Google Drive ${idx + 1} (עברית)",
+                        quality = "HD",
+                        langLabel = "עברית",
+                        embedUrl = previewUrl
+                    )
+                )
+            }
+        }
+
+        val streamRegex = Regex("""https?://[^\s"'<>\\]+\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+        for ((idx, m) in streamRegex.findAll(normalized).withIndex()) {
+            val u = m.value
+            val low = u.lowercase()
+            if (low.contains("trailer") || low.contains("preview") || low.contains("ads") || low.contains("doubleclick")) continue
+            if (out.none { it.directStreamUrl.equals(u, true) }) {
+                out.add(
+                    MovieServerOption(
+                        id = "direct_stream_$idx",
+                        label = "זרם וידאו ישיר ${idx + 1} (HD)",
+                        quality = "HD",
+                        langLabel = "נגן טבעי",
+                        directStreamUrl = u
+                    )
+                )
+            }
+            if (out.size >= 4) break
+        }
+        return out
+    }
+
     private fun resolveImdbIdQuick(queryTitle: String, year: String): String {
         val clean = queryTitle.trim()
         if (clean.length < 2) return ""
@@ -1830,7 +1933,7 @@ object DooPlayMoviesRepository {
         return runCatching {
             val arr = JSONObject(raw).optJSONArray("d") ?: return@runCatching ""
             var fallbackId = ""
-            for (i in 0 until arr.length().coerceAtMost(8)) {
+            for (i in 0 until arr.length().coerceAtMost(10)) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id").trim()
                 if (!id.startsWith("tt")) continue
@@ -1847,13 +1950,55 @@ object DooPlayMoviesRepository {
         }.getOrDefault("")
     }
 
+    private fun resolveImdbIdViaWikidata(hebrewTitle: String): String {
+        val clean = hebrewTitle.trim()
+        if (clean.length < 2) return ""
+        val enc = URLEncoder.encode(clean, "UTF-8")
+        val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$enc&language=he&format=json&limit=4")
+            ?: return ""
+        return runCatching {
+            val arr = JSONObject(searchRaw).optJSONArray("search") ?: return@runCatching ""
+            val qIds = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val desc = o.optString("description").lowercase()
+                val qid = o.optString("id").trim()
+                if (qid.startsWith("Q")) {
+                    if (desc.contains("סרט") || desc.contains("film") || desc.contains("movie") || desc.contains("סדרה")) {
+                        qIds.add(0, qid)
+                    } else {
+                        qIds.add(qid)
+                    }
+                }
+            }
+            if (qIds.isEmpty()) return@runCatching ""
+            val joined = qIds.take(4).joinToString("|")
+            val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$joined&props=claims&format=json")
+                ?: return@runCatching ""
+            val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching ""
+            for (qid in qIds.take(4)) {
+                val p345 = entities.optJSONObject(qid)
+                    ?.optJSONObject("claims")
+                    ?.optJSONArray("P345")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("mainsnak")
+                    ?.optJSONObject("datavalue")
+                    ?.optString("value")
+                    ?.trim()
+                    .orEmpty()
+                if (p345.startsWith("tt")) return@runCatching p345
+            }
+            ""
+        }.getOrDefault("")
+    }
+
     private fun buildDirectEmbedServers(imdbId: String, tmdbId: String, isSeries: Boolean): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
         val media = if (isSeries) "tv" else "movie"
         if (imdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
-                    id = "direct_vidsrc_to_$imdbId",
+                    id = "direct_vidsrc_xyz_$imdbId",
                     label = "שרת ישיר 1 (HD מהיר)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
@@ -1862,7 +2007,7 @@ object DooPlayMoviesRepository {
             )
             out.add(
                 MovieServerOption(
-                    id = "direct_vidsrc_me_$imdbId",
+                    id = "direct_vidsrc_cc_$imdbId",
                     label = "שרת ישיר 2 (VidSrc)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
@@ -1876,6 +2021,15 @@ object DooPlayMoviesRepository {
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://multiembed.mov/?video_id=$imdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_autoembed_$imdbId",
+                    label = "שרת ישיר 4 (AutoEmbed)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://player.autoembed.cc/embed/$media/$imdbId"
                 )
             )
         } else if (tmdbId.isNotBlank()) {
@@ -1904,6 +2058,15 @@ object DooPlayMoviesRepository {
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_autoembed_tmdb_$tmdbId",
+                    label = "שרת ישיר 4 (AutoEmbed)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://player.autoembed.cc/embed/$media/$tmdbId"
                 )
             )
         }
