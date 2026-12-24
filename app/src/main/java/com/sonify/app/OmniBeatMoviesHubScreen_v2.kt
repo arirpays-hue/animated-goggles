@@ -104,7 +104,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun formatCinemaTime(sec: Long): String {
+internal fun formatCinemaTime(sec: Long): String {
     val s = sec.coerceAtLeast(0L)
     val h = s / 3600L
     val m = (s % 3600L) / 60L
@@ -121,7 +121,7 @@ private enum class MoviesHubSection(val labelHe: String, val labelEn: String) {
 }
 
 @Composable
-private fun MoviePosterImage(
+internal fun MoviePosterImage(
     url: String,
     referer: String,
     contentDescription: String,
@@ -1249,7 +1249,7 @@ fun OmniBeatMoviesHubScreen(
 }
 
 @Composable
-private fun MovieDownloadOptionsDialog(
+internal fun MovieDownloadOptionsDialog(
     movieTitle: String,
     isEn: Boolean,
     onDismiss: () -> Unit,
@@ -1325,7 +1325,7 @@ private fun MovieDownloadOptionsDialog(
 }
 
 @Composable
-private fun DirectLinkStreamDialog(
+internal fun DirectLinkStreamDialog(
     isEn: Boolean,
     onDismiss: () -> Unit,
     onLaunchLink: (String, String) -> Unit
@@ -1449,7 +1449,7 @@ private fun DirectLinkStreamDialog(
 }
 
 @Composable
-private fun ActiveMovieDownloadCard(
+internal fun ActiveMovieDownloadCard(
     progress: MovieDownloadProgress,
     isEn: Boolean,
     onCancel: () -> Unit
@@ -1497,7 +1497,7 @@ private fun ActiveMovieDownloadCard(
 }
 
 @Composable
-private fun DownloadedMovieRowCard(
+internal fun DownloadedMovieRowCard(
     record: DownloadedMovieRecord,
     referer: String,
     isLiked: Boolean,
@@ -3816,7 +3816,9 @@ fun OmniBeatMovieCinemaPlayer(
             tmdbId = tmdb,
             originalTitle = resolvedDetail.originalTitle.ifBlank { resolvedDetail.movie.originalTitle },
             hebrewTitle = resolvedDetail.movie.title,
-            isSeries = resolvedDetail.movie.isSeries
+            isSeries = resolvedDetail.movie.isSeries,
+            seasonNumber = resolvedDetail.seasonNumber.coerceAtLeast(1),
+            episodeNumber = resolvedDetail.episodeNumber.coerceAtLeast(1)
         ).filter { it.url !in failedSubUrls && !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
         if (found.isNotEmpty()) {
             val merged = (subtitleTracks + found)
@@ -7006,7 +7008,7 @@ private fun isGoogleInteractiveAuthUrl(url: String): Boolean {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun MovieSourceLoginDialog(
+internal fun MovieSourceLoginDialog(
     source: MovieSourceSite,
     isEn: Boolean,
     onLoginFinished: () -> Unit,
@@ -7302,7 +7304,7 @@ private fun MovieSourceLoginDialog(
 // 5. AI MOVIE MOOD CONCIERGE (Quick Mood Entry Card + Full Chat Overlay)
 // =====================================================================
 
-private fun iconForMovieMood(key: String): ImageVector = when (key) {
+internal fun iconForMovieMood(key: String): ImageVector = when (key) {
     "adrenaline" -> Icons.Rounded.LocalFireDepartment
     "laugh" -> Icons.Rounded.SentimentVerySatisfied
     "twist" -> Icons.Rounded.Psychology
