@@ -1994,6 +1994,15 @@ private fun isSniffableVideoUrl(url: String): Boolean {
     return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
 }
 
+private fun isDirectNativeMp4Url(url: String): Boolean {
+    val low = url.lowercase()
+    if (isBlockedAdUrl(low)) return false
+    // Keep HLS (.m3u8) inside Chromium WebView's hardware HLS.js/MSE engine so tokenized/CORS playlists never stall!
+    if (low.contains(".m3u8")) return false
+    if (low.contains("googlevideo.com/videoplayback")) return true
+    return low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
+}
+
 private fun isSourceWebPageUrl(url: String, sourceBaseUrl: String): Boolean {
     return DooPlayMoviesRepository.isSourceWebsiteUrl(url, sourceBaseUrl)
 }
@@ -2007,23 +2016,72 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
         var reportedSrc = '';
         var reportedError = false;
         var reportedHealthy = false;
+        var autoPlayTried = false;
         try {
             var st = document.createElement('style');
             st.innerHTML = 'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}';
             (document.head || document.documentElement).appendChild(st);
         } catch(e) {}
 
+        function collectDocs() {
+            var docs = [document];
+            try {
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                    try {
+                        if (frames[i].contentDocument) docs.push(frames[i].contentDocument);
+                    } catch(e) {}
+                }
+            } catch(e) {}
+            return docs;
+        }
+
         function findVideo() {
-            var vids = document.querySelectorAll('video');
+            var docs = collectDocs();
             var best = null;
-            for (var i = 0; i < vids.length; i++) {
-                if (!best || (vids[i].videoWidth || 0) >= (best.videoWidth || 0)) best = vids[i];
+            for (var d = 0; d < docs.length; d++) {
+                var vids = docs[d].querySelectorAll('video');
+                for (var i = 0; i < vids.length; i++) {
+                    var cand = vids[i];
+                    var score = ((cand.videoWidth || 0) > 0 ? 1000 : 0) + (cand.readyState || 0) * 100 + (isFinite(cand.duration) && cand.duration > 5 ? 500 : 0);
+                    var bestScore = best ? (((best.videoWidth || 0) > 0 ? 1000 : 0) + (best.readyState || 0) * 100 + (isFinite(best.duration) && best.duration > 5 ? 500 : 0)) : -1;
+                    if (score >= bestScore) best = cand;
+                }
             }
             return best;
         }
 
+        function triggerEmbedPlay() {
+            var v = findVideo();
+            if (v && (v.readyState >= 1 || v.currentSrc || v.src)) {
+                try {
+                    var pr = v.play();
+                    if (pr && pr.catch) pr.catch(function(){});
+                } catch(e) {}
+            }
+            var docs = collectDocs();
+            var selectors = [
+                '.vds-play-button', '.jw-display-icon-display', '.jw-icon-playback',
+                '.plyr__control--overlaid', '.art-state', '.vjs-big-play-button',
+                'button[aria-label*="Play" i]', 'button[title*="Play" i]',
+                '[data-testid*="play" i]', '[class*="play-button" i]', '[class*="playButton" i]'
+            ];
+            for (var d = 0; d < docs.length; d++) {
+                for (var s = 0; s < selectors.length; s++) {
+                    try {
+                        var btn = docs[d].querySelector(selectors[s]);
+                        if (btn && btn.offsetParent !== null) {
+                            btn.click();
+                            return;
+                        }
+                    } catch(e) {}
+                }
+            }
+        }
+
         function detectDeadServerError() {
-            if (findVideo()) return '';
+            var v = findVideo();
+            if (v && ((v.readyState || 0) >= 2 || (isFinite(v.duration) && v.duration > 5))) return '';
             var frames = document.querySelectorAll('iframe');
             var hasPlayerFrame = false;
             for (var f = 0; f < frames.length; f++) {
@@ -2047,7 +2105,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
             for (var i = 0; i < hardErrors.length; i++) {
                 if (combined.indexOf(hardErrors[i]) !== -1) return hardErrors[i];
             }
-            if (!hasPlayerFrame) {
+            if (!hasPlayerFrame && !v) {
                 var mediaErrors = [
                     '404 not found', 'page not found', 'movie not found', 'video not found',
                     'media not found', 'media unavailable', 'file was deleted', 'content not available',
@@ -2063,8 +2121,11 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
         window.__omniVideoCtrl = {
             toggle: function() {
                 var v = findVideo();
-                if (!v) return;
-                if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
+                if (!v || v.paused || (v.readyState || 0) < 2) {
+                    triggerEmbedPlay();
+                } else {
+                    v.pause();
+                }
             },
             pause: function() { var v = findVideo(); if (v) v.pause(); },
             seekBy: function(d) {
@@ -2103,6 +2164,15 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
 
         setTimeout(checkHealthOnce, 250);
 
+        setTimeout(function() {
+            if (reportedError || autoPlayTried) return;
+            autoPlayTried = true;
+            var v = findVideo();
+            if (!v || v.paused) {
+                triggerEmbedPlay();
+            }
+        }, 1400);
+
         setInterval(function() {
             if (!reportedError && window.OmniCinemaBridge) {
                 var err = detectDeadServerError();
@@ -2112,11 +2182,14 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
                     return;
                 }
             }
-            var tracks = document.querySelectorAll('track[src]');
-            for (var t = 0; t < tracks.length; t++) {
-                var tSrc = tracks[t].src || tracks[t].getAttribute('src');
-                if (tSrc && window.OmniCinemaBridge) {
-                    window.OmniCinemaBridge.onSubtitleUrl(tSrc);
+            var docs = collectDocs();
+            for (var d = 0; d < docs.length; d++) {
+                var tracks = docs[d].querySelectorAll('track[src]');
+                for (var t = 0; t < tracks.length; t++) {
+                    var tSrc = tracks[t].src || tracks[t].getAttribute('src');
+                    if (tSrc && window.OmniCinemaBridge) {
+                        window.OmniCinemaBridge.onSubtitleUrl(tSrc);
+                    }
                 }
             }
             var v = findVideo();
@@ -2126,7 +2199,10 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
                 reportedSrc = curSrc;
                 window.OmniCinemaBridge.onVideoStreamUrl(curSrc);
             }
-            if (!resumed && $initialResumeSec > 10 && v.duration > 30 && v.currentTime < 5) {
+            var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+            var hasPlayableMedia = (dur > 5) || ((v.readyState || 0) >= 2 && (v.videoWidth || 0) > 0) || ((v.currentTime || 0) > 0.5);
+
+            if (!resumed && hasPlayableMedia && $initialResumeSec > 10 && dur > 30 && v.currentTime < 5) {
                 resumed = true;
                 v.currentTime = $initialResumeSec;
             }
@@ -2150,8 +2226,9 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
             window.OmniCinemaBridge.onVideoState(
                 !v.paused,
                 Math.floor(v.currentTime || 0),
-                Math.floor(isFinite(v.duration) ? v.duration : 0),
-                cueTxt
+                Math.floor(dur),
+                cueTxt,
+                hasPlayableMedia
             );
         }, 400);
     })();
@@ -2315,6 +2392,7 @@ fun OmniBeatMovieCinemaPlayer(
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
     var hasActiveEmbedVideo by remember { mutableStateOf(false) }
+    var showStallSwitchHint by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
     var isLandscape by remember { mutableStateOf(true) }
@@ -2577,6 +2655,7 @@ fun OmniBeatMovieCinemaPlayer(
         loginRequiredError = false
         errorMessage = ""
         hasActiveEmbedVideo = false
+        showStallSwitchHint = false
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
         mainFrameErrorHit = false
@@ -2652,6 +2731,17 @@ fun OmniBeatMovieCinemaPlayer(
                     lastVerifiedEmbedUrl = activeEmbedUrl
                     stage = CinemaPlayerStage.CLEAN_EMBED
                 }
+            }
+        }
+    }
+
+    // Stall detector: if CLEAN_EMBED is visible for 8s without producing playable video frames, offer 1-tap Next Server pill!
+    LaunchedEffect(stage, hasActiveEmbedVideo, serverIdx, reloadNonce) {
+        showStallSwitchHint = false
+        if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo) {
+            delay(8_000L)
+            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo) {
+                showStallSwitchHint = true
             }
         }
     }
@@ -2880,10 +2970,14 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                         addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun onVideoState(playing: Boolean, posSec: Long, durSec: Long, cueText: String) {
+                            fun onVideoState(playing: Boolean, posSec: Long, durSec: Long, cueText: String, hasPlayableMedia: Boolean) {
                                 post {
                                     if (stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
-                                    hasActiveEmbedVideo = true
+                                    // ONLY activate OmniBeat's full gesture HUD once the video actually has real playable frames/duration!
+                                    if (hasPlayableMedia) {
+                                        hasActiveEmbedVideo = true
+                                        showStallSwitchHint = false
+                                    }
                                     isPlaying = playing
                                     currentPosSec = posSec
                                     if (durSec > 0L) durationSec = durSec
@@ -2903,8 +2997,12 @@ fun OmniBeatMovieCinemaPlayer(
                             @JavascriptInterface
                             fun onVideoStreamUrl(url: String) {
                                 post {
+                                    val ref = safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl }
                                     if (isSniffableVideoUrl(url)) {
-                                        promoteToNativeVideo(url, safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl })
+                                        OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, ref)
+                                    }
+                                    if (isDirectNativeMp4Url(url)) {
+                                        promoteToNativeVideo(url, ref)
                                     }
                                 }
                             }
@@ -2937,7 +3035,11 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                         }, "OmniCinemaBridge")
 
-                        webChromeClient = object : WebChromeClient() {}
+                        webChromeClient = object : WebChromeClient() {
+                            override fun getDefaultVideoPoster(): Bitmap {
+                                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                            }
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
@@ -2963,7 +3065,12 @@ fun OmniBeatMovieCinemaPlayer(
                                 } else if (isSniffableVideoUrl(u)) {
                                     val ref = request?.requestHeaders?.get("Referer").orEmpty()
                                         .ifBlank { safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl } }
-                                    view?.post { promoteToNativeVideo(u, ref) }
+                                    // Always cache stream URL (both .m3u8 and .mp4) so Download works!
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                    // ONLY promote direct .mp4/googlevideo to VideoView; keep .m3u8 in Chromium's HLS.js engine!
+                                    if (isDirectNativeMp4Url(u)) {
+                                        view?.post { promoteToNativeVideo(u, ref) }
+                                    }
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -3543,6 +3650,48 @@ fun OmniBeatMovieCinemaPlayer(
                     ) {
                         Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(17.dp))
                     }
+                }
+            }
+        }
+
+        // Non-blocking Stall Recovery Pill (appears if embed hasn't started playing after 8s)
+        if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && showStallSwitchHint && resolvedDetail.servers.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xE6141822))
+                    .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (isEn) "Stuck loading?" else "נטען לאט מדי?",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent)
+                        .clickable {
+                            showStallSwitchHint = false
+                            val nextIdx = (serverIdx + 1) % resolvedDetail.servers.size
+                            serverIdx = nextIdx
+                            reloadNonce++
+                        }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (isEn) "Next Server" else "עבור לשרת הבא",
+                        color = onAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
             }
         }
