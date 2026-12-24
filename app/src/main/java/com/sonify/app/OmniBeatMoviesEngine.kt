@@ -560,6 +560,58 @@ data class MovieSubtitleStylePrefs(
     val syncOffsetMs: Long = 0L
 )
 
+enum class CinemaLightingPreset(
+    val labelHe: String,
+    val labelEn: String,
+    val warmth: Float,
+    val extraDim: Float,
+    val contrast: Float,
+    val saturation: Float,
+    val targetBrightness: Float
+) {
+    STANDARD("רגיל", "Standard", 0f, 0f, 1.0f, 1.0f, -1f),
+    NIGHT_WARM("לילה חמים", "Night Warm", 0.44f, 0.20f, 0.96f, 0.92f, 0.24f),
+    AMOLED_DARK("חדר חשוך", "Dark Room", 0.24f, 0.45f, 1.06f, 0.96f, 0.14f),
+    CINEMA_VIVID("קולנוע חד", "Cinema Vivid", 0.06f, 0.04f, 1.18f, 1.22f, -1f),
+    DAYLIGHT_BOOST("אור יום", "Daylight", 0f, 0f, 1.15f, 1.12f, 0.95f);
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+data class CinemaDisplayPrefs(
+    val preset: CinemaLightingPreset = CinemaLightingPreset.STANDARD,
+    val autoNightSchedule: Boolean = false,
+    val warmthIntensity: Float = 0f,
+    val extraDimAlpha: Float = 0f,
+    val contrast: Float = 1.0f,
+    val saturation: Float = 1.0f,
+    val playerBrightness: Float = -1f,
+    val audioBoostPercent: Int = 100,
+    val seekStepSec: Long = 10L
+) {
+    fun isNightHoursNow(): Boolean {
+        val hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return hr >= 21 || hr < 6
+    }
+
+    fun effectiveWarmth(): Float =
+        if (autoNightSchedule && isNightHoursNow() && warmthIntensity < 0.34f && preset == CinemaLightingPreset.STANDARD) 0.38f
+        else warmthIntensity.coerceIn(0f, 0.85f)
+
+    fun effectiveExtraDim(): Float =
+        if (autoNightSchedule && isNightHoursNow() && extraDimAlpha < 0.14f && preset == CinemaLightingPreset.STANDARD) 0.18f
+        else extraDimAlpha.coerceIn(0f, 0.72f)
+
+    fun hasActiveDisplayAdjustments(): Boolean =
+        effectiveWarmth() > 0.01f ||
+            effectiveExtraDim() > 0.01f ||
+            kotlin.math.abs(contrast - 1.0f) > 0.02f ||
+            kotlin.math.abs(saturation - 1.0f) > 0.02f ||
+            playerBrightness >= 0f ||
+            audioBoostPercent > 100 ||
+            autoNightSchedule
+}
+
 data class MovieGenreOption(
     val key: String,
     val labelHe: String,
@@ -1027,7 +1079,14 @@ object MovieSubtitleParser {
             // Allow genuine subtitle API endpoints unless their filename explicitly says sprite/thumb
             val isKnownSubApi = clean.contains("wizdom.xyz") ||
                 clean.contains("opensubtitles") ||
-                clean.contains("baby-beamup.club")
+                clean.contains("baby-beamup.club") ||
+                clean.contains("yifysubtitles") ||
+                clean.contains("yts-subs") ||
+                clean.contains("podnapisi.net") ||
+                clean.contains("subsource.net") ||
+                clean.contains("gestdown.info") ||
+                clean.contains("subhero.onrender.com") ||
+                clean.contains("stremio.homes")
             if (!isKnownSubApi || pathPart.contains("sprite") || pathPart.contains("thumb") || pathPart.contains("storyboard")) {
                 return true
             }
@@ -1233,6 +1292,9 @@ object OmniBeatMoviesStore {
     private val _subtitleStyle = MutableStateFlow(MovieSubtitleStylePrefs())
     val subtitleStyle: StateFlow<MovieSubtitleStylePrefs> = _subtitleStyle.asStateFlow()
 
+    private val _displayPrefs = MutableStateFlow(CinemaDisplayPrefs())
+    val displayPrefs: StateFlow<CinemaDisplayPrefs> = _displayPrefs.asStateFlow()
+
     @Volatile private var loaded = false
 
     fun activeSource(): MovieSourceSite {
@@ -1296,6 +1358,20 @@ object OmniBeatMoviesStore {
                     bgAlpha = p.getFloat("sub_bg_alpha", 0.58f).coerceIn(0f, 0.92f),
                     bottomPaddingDp = p.getFloat("sub_bottom_dp", 32f).coerceIn(8f, 96f),
                     syncOffsetMs = p.getLong("sub_offset_ms", 0L).coerceIn(-15_000L, 15_000L)
+                )
+                val savedPresetName = p.getString("disp_preset", CinemaLightingPreset.STANDARD.name).orEmpty()
+                val parsedPreset = runCatching { CinemaLightingPreset.valueOf(savedPresetName) }
+                    .getOrDefault(CinemaLightingPreset.STANDARD)
+                _displayPrefs.value = CinemaDisplayPrefs(
+                    preset = parsedPreset,
+                    autoNightSchedule = p.getBoolean("disp_auto_night", false),
+                    warmthIntensity = p.getFloat("disp_warmth", 0f).coerceIn(0f, 0.85f),
+                    extraDimAlpha = p.getFloat("disp_extra_dim", 0f).coerceIn(0f, 0.72f),
+                    contrast = p.getFloat("disp_contrast", 1.0f).coerceIn(0.70f, 1.45f),
+                    saturation = p.getFloat("disp_saturation", 1.0f).coerceIn(0.50f, 1.55f),
+                    playerBrightness = p.getFloat("disp_brightness", -1f),
+                    audioBoostPercent = p.getInt("disp_audio_boost", 100).coerceIn(100, 200),
+                    seekStepSec = p.getLong("disp_seek_step", 10L).coerceIn(5L, 30L)
                 )
             }
             loaded = true
@@ -1489,6 +1565,45 @@ object OmniBeatMoviesStore {
             .apply()
     }
 
+    fun updateDisplayPrefs(context: Context, transform: (CinemaDisplayPrefs) -> CinemaDisplayPrefs) {
+        ensureLoaded(context)
+        val raw = transform(_displayPrefs.value)
+        val next = raw.copy(
+            warmthIntensity = raw.warmthIntensity.coerceIn(0f, 0.85f),
+            extraDimAlpha = raw.extraDimAlpha.coerceIn(0f, 0.72f),
+            contrast = raw.contrast.coerceIn(0.70f, 1.45f),
+            saturation = raw.saturation.coerceIn(0.50f, 1.55f),
+            playerBrightness = if (raw.playerBrightness < 0f) -1f else raw.playerBrightness.coerceIn(0.05f, 1.0f),
+            audioBoostPercent = raw.audioBoostPercent.coerceIn(100, 200),
+            seekStepSec = raw.seekStepSec.coerceIn(5L, 30L)
+        )
+        _displayPrefs.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString("disp_preset", next.preset.name)
+            .putBoolean("disp_auto_night", next.autoNightSchedule)
+            .putFloat("disp_warmth", next.warmthIntensity)
+            .putFloat("disp_extra_dim", next.extraDimAlpha)
+            .putFloat("disp_contrast", next.contrast)
+            .putFloat("disp_saturation", next.saturation)
+            .putFloat("disp_brightness", next.playerBrightness)
+            .putInt("disp_audio_boost", next.audioBoostPercent)
+            .putLong("disp_seek_step", next.seekStepSec)
+            .apply()
+    }
+
+    fun applyLightingPreset(context: Context, preset: CinemaLightingPreset) {
+        updateDisplayPrefs(context) { cur ->
+            cur.copy(
+                preset = preset,
+                warmthIntensity = preset.warmth,
+                extraDimAlpha = preset.extraDim,
+                contrast = preset.contrast,
+                saturation = preset.saturation,
+                playerBrightness = preset.targetBrightness
+            )
+        }
+    }
+
     private fun persistCustomSources(context: Context, custom: List<MovieSourceSite>, activeId: String) {
         val arr = JSONArray()
         custom.forEach { s ->
@@ -1649,18 +1764,26 @@ object OmniBeatMoviesStore {
 }
 
 // =====================================================================
-// MULTI-SOURCE PUBLIC SUBTITLE STREAMING ENGINE (Wizdom + Wyzie + OpenSubtitles REST & v3)
+// MULTI-SOURCE PUBLIC SUBTITLE STREAMING ENGINE (10 Keyless Sources + Manual Search + Hebrew Auto-Translate)
+// Sources: Wizdom API, Wizdom Stremio v2, OpenSubtitles v3, OpenSubtitles REST,
+//          YIFY Subtitles (yifysubtitles.ch / yts-subs.com), Podnapisi, SubSource API,
+//          Gestdown (Addic7ed TV API), SubHero Stremio, OpenSubtitles Stremio Mirror.
 // =====================================================================
 object OmniBeatSubtitleSourcesEngine {
 
     private val subHttp: OkHttpClient by lazy {
+        val disp = Dispatcher().apply {
+            maxRequests = 40
+            maxRequestsPerHost = 8
+        }
         OkHttpClient.Builder()
-            .connectTimeout(9, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
+            .dispatcher(disp)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(11, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectionPool(ConnectionPool(12, 90, TimeUnit.SECONDS))
+            .connectionPool(ConnectionPool(16, 90, TimeUnit.SECONDS))
             .build()
     }
 
@@ -1688,31 +1811,66 @@ object OmniBeatSubtitleSourcesEngine {
     ): List<MovieSubtitleTrack> = withContext(Dispatchers.IO) {
         val cleanImdb = imdbId.trim().takeIf { it.startsWith("tt") }.orEmpty()
         val cleanTmdb = tmdbId.trim().takeIf { it.all { ch -> ch.isDigit() } && it.length >= 2 }.orEmpty()
-        if (cleanImdb.isBlank() && cleanTmdb.isBlank()) return@withContext emptyList()
+        val bestTitle = originalTitle.trim().ifBlank { hebrewTitle.trim() }
+        if (cleanImdb.isBlank() && cleanTmdb.isBlank() && bestTitle.length < 2) return@withContext emptyList()
 
-        // Only query verified keyless subtitle sources (removed sub.wyzie.ru which now requires an API key in 2026)
         val collected = coroutineScope {
             val jobs = listOf(
-                async { if (cleanImdb.isNotBlank()) fetchFromWizdom(cleanImdb) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromWizdom(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
                 async { if (cleanImdb.isNotBlank()) fetchFromWizdomStremioAddon(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
                 async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesV3(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
-                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "heb") else emptyList() },
-                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "eng") else emptyList() }
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "heb", isSeries, seasonNumber, episodeNumber) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesRest(cleanImdb, "eng", isSeries, seasonNumber, episodeNumber) else emptyList() },
+                async { if (cleanImdb.isNotBlank() && !isSeries) fetchFromYifySubtitles(cleanImdb) else emptyList() },
+                async { if (bestTitle.length >= 2) fetchFromPodnapisi(bestTitle, isSeries, seasonNumber, episodeNumber) else emptyList() },
+                async { if (bestTitle.length >= 2 || cleanImdb.isNotBlank()) fetchFromSubSource(bestTitle, cleanImdb, isSeries, seasonNumber) else emptyList() },
+                async { if (isSeries && bestTitle.length >= 2) fetchFromGestdown(bestTitle, seasonNumber, episodeNumber) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromSubHeroStremio(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() },
+                async { if (cleanImdb.isNotBlank()) fetchFromOpenSubtitlesMirrorStremio(cleanImdb, isSeries, seasonNumber, episodeNumber) else emptyList() }
             )
             jobs.awaitAll().flatten()
         }
 
+        finalizeSubtitleResults(collected)
+    }
+
+    /**
+     * Manual subtitle search by free-text title (for rare movies/series or alternate spellings).
+     */
+    suspend fun searchSubtitlesByQuery(
+        query: String,
+        isSeries: Boolean = false,
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 1
+    ): List<MovieSubtitleTrack> = withContext(Dispatchers.IO) {
+        val cleanQ = query.trim()
+        if (cleanQ.length < 2) return@withContext emptyList()
+
+        val collected = coroutineScope {
+            val jobs = listOf(
+                async { fetchFromPodnapisi(cleanQ, isSeries, seasonNumber, episodeNumber) },
+                async { fetchFromSubSource(cleanQ, "", isSeries, seasonNumber) },
+                async { fetchFromOpenSubtitlesRestByQuery(cleanQ, "heb", isSeries, seasonNumber, episodeNumber) },
+                async { fetchFromOpenSubtitlesRestByQuery(cleanQ, "eng", isSeries, seasonNumber, episodeNumber) },
+                async { if (isSeries) fetchFromGestdown(cleanQ, seasonNumber, episodeNumber) else emptyList() }
+            )
+            jobs.awaitAll().flatten()
+        }
+        finalizeSubtitleResults(collected)
+    }
+
+    private fun finalizeSubtitleResults(collected: List<MovieSubtitleTrack>): List<MovieSubtitleTrack> {
         val unique = collected
             .filter {
-                it.url.startsWith("http", ignoreCase = true) &&
-                    !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) &&
+                (it.url.startsWith("http", ignoreCase = true) || it.url.startsWith("subsource://", ignoreCase = true)) &&
+                    (it.url.startsWith("subsource://", true) || !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url)) &&
                     !isRecentlyFailed(it.url)
             }
             .distinctBy { it.url.trim().lowercase() }
 
-        val hebrewTracks = unique.filter { isHebrewLang(it.language) }.take(12)
-        val englishTracks = unique.filter { isEnglishLang(it.language) }.take(6)
-        (hebrewTracks + englishTracks).take(16)
+        val hebrewTracks = unique.filter { isHebrewLang(it.language) }.take(20)
+        val englishTracks = unique.filter { isEnglishLang(it.language) }.take(8)
+        return (hebrewTracks + englishTracks).take(26)
     }
 
     suspend fun downloadAndParseSubtitle(
@@ -1723,10 +1881,6 @@ object OmniBeatSubtitleSourcesEngine {
     ): MovieSubtitleTrack? = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return@withContext null
-        if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(cleanUrl)) {
-            failedUrlTimestamps[cleanUrl] = System.currentTimeMillis()
-            return@withContext null
-        }
 
         parsedCache[cleanUrl]?.takeIf { it.isNotEmpty() }?.let { cachedCues ->
             return@withContext MovieSubtitleTrack(
@@ -1741,20 +1895,42 @@ object OmniBeatSubtitleSourcesEngine {
 
         if (isRecentlyFailed(cleanUrl)) return@withContext null
 
-        val candidateUrls = buildList {
-            add(cleanUrl)
-            if (cleanUrl.contains("wizdom.xyz/api/files/sub/", ignoreCase = true)) {
-                add(cleanUrl.replace("/api/files/sub/", "/files/sub/", ignoreCase = true))
-            } else if (cleanUrl.contains("wizdom.xyz/files/sub/", ignoreCase = true)) {
-                add(cleanUrl.replace("/files/sub/", "/api/files/sub/", ignoreCase = true))
+        // Resolve lazy SubSource download token on demand
+        val resolvedTargetUrl = if (cleanUrl.startsWith("subsource://", ignoreCase = true)) {
+            resolveSubSourceDownloadUrl(cleanUrl) ?: run {
+                failedUrlTimestamps[cleanUrl] = System.currentTimeMillis()
+                return@withContext null
             }
-            if (cleanUrl.contains("opensubtitles.org", ignoreCase = true) && cleanUrl.endsWith(".gz", ignoreCase = true)) {
-                add(cleanUrl.removeSuffix(".gz"))
+        } else {
+            if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(cleanUrl)) {
+                failedUrlTimestamps[cleanUrl] = System.currentTimeMillis()
+                return@withContext null
+            }
+            cleanUrl
+        }
+
+        val candidateUrls = buildList {
+            add(resolvedTargetUrl)
+            if (resolvedTargetUrl.contains("wizdom.xyz/api/files/sub/", ignoreCase = true)) {
+                add(resolvedTargetUrl.replace("/api/files/sub/", "/files/sub/", ignoreCase = true))
+            } else if (resolvedTargetUrl.contains("wizdom.xyz/files/sub/", ignoreCase = true)) {
+                add(resolvedTargetUrl.replace("/files/sub/", "/api/files/sub/", ignoreCase = true))
+            }
+            if (resolvedTargetUrl.contains("opensubtitles.org", ignoreCase = true) && resolvedTargetUrl.endsWith(".gz", ignoreCase = true)) {
+                add(resolvedTargetUrl.removeSuffix(".gz"))
             }
         }.distinct()
 
         for (u in candidateUrls) {
-            val bytes = httpGetBytes(u, referer = referer) ?: continue
+            val effRef = when {
+                u.contains("yifysubtitles", true) -> "https://yifysubtitles.ch/"
+                u.contains("yts-subs", true) -> "https://yts-subs.com/"
+                u.contains("podnapisi.net", true) -> "https://www.podnapisi.net/"
+                u.contains("subsource.net", true) -> "https://subsource.net/"
+                u.contains("gestdown.info", true) -> "https://api.gestdown.info/"
+                else -> referer
+            }
+            val bytes = httpGetBytes(u, referer = effRef) ?: continue
             val text = decodeSubtitlePayload(bytes)
             if (text.isBlank() || MovieSubtitleParser.isHtmlOrJsonPayload(text)) continue
             val cues = MovieSubtitleParser.parse(text)
@@ -1776,11 +1952,109 @@ object OmniBeatSubtitleSourcesEngine {
         null
     }
 
-    private fun fetchFromWizdom(imdbId: String): List<MovieSubtitleTrack> {
-        val endpoints = listOf(
-            "https://wizdom.xyz/api/releases/$imdbId",
-            "https://wizdom.xyz/api/search?action=by_id&imdb=$imdbId"
+    /**
+     * Translates any loaded subtitle track (e.g. English) into natural Hebrew on the fly,
+     * preserving exact timestamps for every single cue!
+     */
+    suspend fun translateTrackToHebrew(
+        track: MovieSubtitleTrack,
+        onProgressPct: (Int) -> Unit = {}
+    ): MovieSubtitleTrack? = withContext(Dispatchers.IO) {
+        val srcCues = track.cues
+        if (srcCues.isEmpty()) return@withContext null
+
+        val batchSize = 24
+        val batches = srcCues.chunked(batchSize)
+        val totalBatches = batches.size
+        val doneBatches = AtomicInteger(0)
+        val sep = "\n@@@\n"
+
+        val translatedCues = coroutineScope {
+            batches.chunked(4).flatMap { wave ->
+                wave.map { batch ->
+                    async(Dispatchers.IO) {
+                        val joined = batch.joinToString(sep) { it.text.replace("\n", " | ") }
+                        val translated = translateBatchToHebrew(joined)
+                        val parts = translated?.split(Regex("""\s*@@@\s*"""))
+                        val pct = ((doneBatches.incrementAndGet() * 100) / totalBatches).coerceIn(1, 99)
+                        onProgressPct(pct)
+                        if (parts != null && parts.size == batch.size) {
+                            batch.mapIndexed { i, cue ->
+                                cue.copy(text = parts[i].replace(" | ", "\n").trim().ifBlank { cue.text })
+                            }
+                        } else {
+                            // Fallback per-line when separator count differs slightly
+                            val lines = translated?.lines()?.map { it.trim() }?.filter { it.isNotBlank() && it != "@@@" }.orEmpty()
+                            if (lines.size == batch.size) {
+                                batch.mapIndexed { i, cue -> cue.copy(text = lines[i].replace(" | ", "\n")) }
+                            } else {
+                                batch
+                            }
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+        }
+
+        onProgressPct(100)
+        val hebrewCount = translatedCues.count { c -> c.text.any { it in '\u0590'..'\u05FF' } }
+        if (hebrewCount == 0) return@withContext null
+
+        MovieSubtitleTrack(
+            id = "tr_he_${track.id}_${System.currentTimeMillis()}",
+            label = "עברית (מתורגם אוטומטית) • ${track.label.substringAfter("• ").take(24)}",
+            language = "he",
+            url = "",
+            cues = translatedCues,
+            isFromSource = false
         )
+    }
+
+    private fun translateBatchToHebrew(text: String): String? {
+        if (text.isBlank()) return null
+        return runCatching {
+            val enc = URLEncoder.encode(text, "UTF-8")
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=$enc"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "application/json")
+                .build()
+            subHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string().orEmpty()
+                val root = JSONArray(raw)
+                val segs = root.optJSONArray(0) ?: return@use null
+                val sb = StringBuilder()
+                for (i in 0 until segs.length()) {
+                    val seg = segs.optJSONArray(i) ?: continue
+                    val piece = seg.optString(0)
+                    if (piece.isNotEmpty() && piece != "null") sb.append(piece)
+                }
+                sb.toString().takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchFromWizdom(
+        imdbId: String,
+        isSeries: Boolean = false,
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 1
+    ): List<MovieSubtitleTrack> {
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
+        val endpoints = if (isSeries) {
+            listOf(
+                "https://wizdom.xyz/api/search?action=by_id&imdb=$imdbId&season=$sNum&episode=$eNum",
+                "https://wizdom.xyz/api/releases/$imdbId"
+            )
+        } else {
+            listOf(
+                "https://wizdom.xyz/api/releases/$imdbId",
+                "https://wizdom.xyz/api/search?action=by_id&imdb=$imdbId"
+            )
+        }
         for (ep in endpoints) {
             val raw = httpGetString(ep, referer = "https://wizdom.xyz/") ?: continue
             val trimmed = raw.trim()
@@ -1852,9 +2126,39 @@ object OmniBeatSubtitleSourcesEngine {
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchFromOpenSubtitlesRest(imdbId: String, subLang3: String): List<MovieSubtitleTrack> {
+    private fun fetchFromOpenSubtitlesRest(
+        imdbId: String,
+        subLang3: String,
+        isSeries: Boolean = false,
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 1
+    ): List<MovieSubtitleTrack> {
         val numId = imdbId.removePrefix("tt").trimStart('0').ifBlank { return emptyList() }
-        val ep = "https://rest.opensubtitles.org/search/imdbid-$numId/sublanguageid-$subLang3"
+        val ep = if (isSeries) {
+            "https://rest.opensubtitles.org/search/episode-${episodeNumber.coerceAtLeast(1)}/imdbid-$numId/season-${seasonNumber.coerceAtLeast(1)}/sublanguageid-$subLang3"
+        } else {
+            "https://rest.opensubtitles.org/search/imdbid-$numId/sublanguageid-$subLang3"
+        }
+        return parseOpenSubtitlesRestEndpoint(ep, subLang3)
+    }
+
+    private fun fetchFromOpenSubtitlesRestByQuery(
+        query: String,
+        subLang3: String,
+        isSeries: Boolean,
+        seasonNumber: Int,
+        episodeNumber: Int
+    ): List<MovieSubtitleTrack> {
+        val enc = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+        val ep = if (isSeries) {
+            "https://rest.opensubtitles.org/search/episode-${episodeNumber.coerceAtLeast(1)}/query-$enc/season-${seasonNumber.coerceAtLeast(1)}/sublanguageid-$subLang3"
+        } else {
+            "https://rest.opensubtitles.org/search/query-$enc/sublanguageid-$subLang3"
+        }
+        return parseOpenSubtitlesRestEndpoint(ep, subLang3)
+    }
+
+    private fun parseOpenSubtitlesRestEndpoint(ep: String, subLang3: String): List<MovieSubtitleTrack> {
         val raw = httpGetString(
             ep,
             extraHeaders = mapOf(
@@ -1900,7 +2204,33 @@ object OmniBeatSubtitleSourcesEngine {
         } else {
             "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
         }
-        val raw = httpGetString(ep) ?: return emptyList()
+        return parseStremioSubtitlesJson(ep, "OpenSubtitles v3", "osv3")
+    }
+
+    private fun fetchFromSubHeroStremio(imdbId: String, isSeries: Boolean, seasonNumber: Int = 1, episodeNumber: Int = 1): List<MovieSubtitleTrack> {
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
+        val ep = if (isSeries) {
+            "https://subhero.onrender.com/subtitles/series/$imdbId:$sNum:$eNum.json"
+        } else {
+            "https://subhero.onrender.com/subtitles/movie/$imdbId.json"
+        }
+        return parseStremioSubtitlesJson(ep, "SubHero", "subhero")
+    }
+
+    private fun fetchFromOpenSubtitlesMirrorStremio(imdbId: String, isSeries: Boolean, seasonNumber: Int = 1, episodeNumber: Int = 1): List<MovieSubtitleTrack> {
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
+        val ep = if (isSeries) {
+            "https://opensubtitles.stremio.homes/subtitles/series/$imdbId:$sNum:$eNum.json"
+        } else {
+            "https://opensubtitles.stremio.homes/subtitles/movie/$imdbId.json"
+        }
+        return parseStremioSubtitlesJson(ep, "OpenSubtitles Pro", "ospro")
+    }
+
+    private fun parseStremioSubtitlesJson(endpointUrl: String, sourceTag: String, idPrefix: String): List<MovieSubtitleTrack> {
+        val raw = httpGetString(endpointUrl) ?: return emptyList()
         return runCatching {
             val arr = JSONObject(raw).optJSONArray("subtitles") ?: return@runCatching emptyList()
             val heOut = mutableListOf<MovieSubtitleTrack>()
@@ -1914,19 +2244,19 @@ object OmniBeatSubtitleSourcesEngine {
                     isHebrewLang(rawLang) && heOut.size < 5 -> {
                         heOut.add(
                             MovieSubtitleTrack(
-                                id = "osv3_he_${o.optString("id").ifBlank { i.toString() }}",
-                                label = "עברית • OpenSubtitles v3 #${heOut.size + 1}",
+                                id = "${idPrefix}_he_${o.optString("id").ifBlank { i.toString() }}",
+                                label = "עברית • $sourceTag #${heOut.size + 1}",
                                 language = "he",
                                 url = u,
                                 isFromSource = true
                             )
                         )
                     }
-                    isEnglishLang(rawLang) && enOut.size < 4 -> {
+                    isEnglishLang(rawLang) && enOut.size < 3 -> {
                         enOut.add(
                             MovieSubtitleTrack(
-                                id = "osv3_en_${o.optString("id").ifBlank { i.toString() }}",
-                                label = "English • OpenSubtitles v3 #${enOut.size + 1}",
+                                id = "${idPrefix}_en_${o.optString("id").ifBlank { i.toString() }}",
+                                label = "English • $sourceTag #${enOut.size + 1}",
                                 language = "en",
                                 url = u,
                                 isFromSource = true
@@ -1937,6 +2267,241 @@ object OmniBeatSubtitleSourcesEngine {
             }
             heOut + enOut
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * YIFY Subtitles (yifysubtitles.ch / yts-subs.com) — massive keyless Hebrew & English movie archive.
+     */
+    private fun fetchFromYifySubtitles(imdbId: String): List<MovieSubtitleTrack> {
+        val hosts = listOf("https://yifysubtitles.ch", "https://yts-subs.com")
+        for (base in hosts) {
+            val html = httpGetString("$base/movie-imdb/$imdbId", referer = "$base/") ?: continue
+            if (!html.contains("sub-lang", true) && !html.contains("/subtitles/", true)) continue
+            val heOut = mutableListOf<Pair<Int, MovieSubtitleTrack>>()
+            val enOut = mutableListOf<Pair<Int, MovieSubtitleTrack>>()
+            val rowRegex = Regex("""<tr[^>]*>([\s\S]*?)</tr>""", RegexOption.IGNORE_CASE)
+            for (m in rowRegex.findAll(html)) {
+                val row = m.groupValues[1]
+                val langM = Regex("""class=["'][^"']*sub-lang[^"']*["'][^>]*>([^<]+)<""", RegexOption.IGNORE_CASE).find(row) ?: continue
+                val langRaw = langM.groupValues[1].trim().lowercase()
+                val isHe = isHebrewLang(langRaw)
+                val isEn = isEnglishLang(langRaw)
+                if (!isHe && !isEn) continue
+
+                val hrefM = Regex("""href=["'](/subtitles/([^"']+))["']""", RegexOption.IGNORE_CASE).find(row) ?: continue
+                val slug = hrefM.groupValues[2].trim().trim('/')
+                if (slug.isBlank()) continue
+                val zipUrl = "$base/subtitle/$slug.zip"
+                val rating = Regex("""class=["'][^"']*label[^"']*["'][^>]*>\s*(-?\d+)\s*<""", RegexOption.IGNORE_CASE)
+                    .find(row)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val release = Regex("""<span[^>]*class=["'][^"']*text-muted[^"']*["'][^>]*>[\s\S]*?</span>\s*([^<]{3,48})""", RegexOption.IGNORE_CASE)
+                    .find(row)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val langTitle = if (isHe) "עברית" else "English"
+                val lbl = if (release.isNotBlank()) "$langTitle • YIFY ($release)" else "$langTitle • YIFY"
+                val trk = MovieSubtitleTrack(
+                    id = "yify_${slug.hashCode()}",
+                    label = lbl,
+                    language = if (isHe) "he" else "en",
+                    url = zipUrl,
+                    isFromSource = true
+                )
+                if (isHe) heOut.add(rating to trk) else enOut.add(rating to trk)
+            }
+            val merged = heOut.sortedByDescending { it.first }.map { it.second }.take(5) +
+                enOut.sortedByDescending { it.first }.map { it.second }.take(3)
+            if (merged.isNotEmpty()) return merged
+        }
+        return emptyList()
+    }
+
+    /**
+     * Podnapisi.net — huge keyless Hebrew & English archive for both movies and TV series.
+     */
+    private fun fetchFromPodnapisi(
+        titleQuery: String,
+        isSeries: Boolean,
+        seasonNumber: Int,
+        episodeNumber: Int
+    ): List<MovieSubtitleTrack> {
+        val clean = titleQuery.trim()
+        if (clean.length < 2) return emptyList()
+        val enc = URLEncoder.encode(clean, "UTF-8")
+        val out = mutableListOf<MovieSubtitleTrack>()
+        val langs = listOf("he" to "עברית", "en" to "English")
+        for ((langCode, langLabel) in langs) {
+            val ep = buildString {
+                append("https://www.podnapisi.net/subtitles/search/?keywords=").append(enc)
+                append("&language=").append(langCode)
+                if (isSeries) {
+                    append("&seasons=").append(seasonNumber.coerceAtLeast(1))
+                    append("&episodes=").append(episodeNumber.coerceAtLeast(1))
+                }
+            }
+            val html = httpGetString(ep, referer = "https://www.podnapisi.net/") ?: continue
+            val dlRegex = Regex("""href=["'](/subtitles/[^"']+/download)["']""", RegexOption.IGNORE_CASE)
+            var count = 0
+            for (m in dlRegex.findAll(html)) {
+                val relPath = m.groupValues[1].trim()
+                val dlUrl = "https://www.podnapisi.net$relPath"
+                if (out.any { it.url.equals(dlUrl, true) }) continue
+                count++
+                out.add(
+                    MovieSubtitleTrack(
+                        id = "podnapisi_${langCode}_${relPath.hashCode()}",
+                        label = "$langLabel • Podnapisi #$count",
+                        language = langCode,
+                        url = dlUrl,
+                        isFromSource = true
+                    )
+                )
+                if ((langCode == "he" && count >= 5) || (langCode == "en" && count >= 2)) break
+            }
+        }
+        return out
+    }
+
+    /**
+     * SubSource.net public API — rich modern Hebrew & English library (lazy-resolves download token).
+     */
+    private fun fetchFromSubSource(
+        titleQuery: String,
+        imdbId: String,
+        isSeries: Boolean,
+        seasonNumber: Int
+    ): List<MovieSubtitleTrack> {
+        val searchKey = imdbId.ifBlank { titleQuery.trim() }
+        if (searchKey.length < 2) return emptyList()
+        val searchRaw = httpPostJson("https://api.subsource.net/api/searchMovie", JSONObject().apply {
+            put("query", searchKey)
+        }.toString()) ?: return emptyList()
+
+        val linkName = runCatching {
+            val found = JSONObject(searchRaw).optJSONArray("found") ?: return@runCatching ""
+            val wantedType = if (isSeries) "tvseries" else "movie"
+            var fallback = ""
+            for (i in 0 until found.length().coerceAtMost(8)) {
+                val o = found.optJSONObject(i) ?: continue
+                val ln = o.optString("linkName").trim()
+                if (ln.isBlank()) continue
+                if (fallback.isBlank()) fallback = ln
+                if (o.optString("type").equals(wantedType, ignoreCase = true)) return@runCatching ln
+            }
+            fallback
+        }.getOrDefault("")
+        if (linkName.isBlank()) return emptyList()
+
+        val movieBody = JSONObject().apply {
+            put("movieName", linkName)
+            put("langs", JSONArray(listOf("hebrew", "english")))
+            if (isSeries && seasonNumber > 0) put("season", "season-$seasonNumber")
+        }.toString()
+        val subsRaw = httpPostJson("https://api.subsource.net/api/getMovie", movieBody) ?: return emptyList()
+
+        return runCatching {
+            val subs = JSONObject(subsRaw).optJSONArray("subs") ?: return@runCatching emptyList()
+            val heOut = mutableListOf<MovieSubtitleTrack>()
+            val enOut = mutableListOf<MovieSubtitleTrack>()
+            for (i in 0 until subs.length().coerceAtMost(40)) {
+                val o = subs.optJSONObject(i) ?: continue
+                val subId = o.optString("subId").ifBlank { o.optInt("subId", 0).takeIf { it > 0 }?.toString().orEmpty() }.trim()
+                if (subId.isBlank()) continue
+                val langRaw = o.optString("lang").lowercase().trim()
+                val rel = o.optString("releaseName").trim().take(32)
+                when {
+                    isHebrewLang(langRaw) && heOut.size < 5 -> {
+                        val lbl = if (rel.isNotBlank()) "עברית • SubSource ($rel)" else "עברית • SubSource #${heOut.size + 1}"
+                        heOut.add(
+                            MovieSubtitleTrack(
+                                id = "subsrc_he_$subId",
+                                label = lbl,
+                                language = "he",
+                                url = "subsource://$linkName/hebrew/$subId",
+                                isFromSource = true
+                            )
+                        )
+                    }
+                    isEnglishLang(langRaw) && enOut.size < 3 -> {
+                        val lbl = if (rel.isNotBlank()) "English • SubSource ($rel)" else "English • SubSource #${enOut.size + 1}"
+                        enOut.add(
+                            MovieSubtitleTrack(
+                                id = "subsrc_en_$subId",
+                                label = lbl,
+                                language = "en",
+                                url = "subsource://$linkName/english/$subId",
+                                isFromSource = true
+                            )
+                        )
+                    }
+                }
+            }
+            heOut + enOut
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolveSubSourceDownloadUrl(schemeUrl: String): String? {
+        val parts = schemeUrl.removePrefix("subsource://").split("/")
+        if (parts.size < 3) return null
+        val movieName = parts[0]
+        val lang = parts[1]
+        val subId = parts[2]
+        val raw = httpPostJson("https://api.subsource.net/api/getSub", JSONObject().apply {
+            put("movie", movieName)
+            put("lang", lang)
+            put("id", subId)
+        }.toString()) ?: return null
+        return runCatching {
+            val token = JSONObject(raw).optJSONObject("sub")?.optString("downloadToken")?.trim().orEmpty()
+            if (token.isNotBlank()) "https://api.subsource.net/api/downloadSub/$token" else null
+        }.getOrNull()
+    }
+
+    /**
+     * Gestdown (Addic7ed official keyless REST API) — specialized for TV series episodes!
+     */
+    private fun fetchFromGestdown(
+        seriesTitle: String,
+        seasonNumber: Int,
+        episodeNumber: Int
+    ): List<MovieSubtitleTrack> {
+        val clean = seriesTitle.trim()
+        if (clean.length < 2) return emptyList()
+        val enc = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val searchRaw = httpGetString("https://api.gestdown.info/shows/search/$enc") ?: return emptyList()
+        val showId = runCatching {
+            JSONObject(searchRaw).optJSONArray("shows")?.optJSONObject(0)?.optString("id")?.trim().orEmpty()
+        }.getOrDefault("")
+        if (showId.isBlank()) return emptyList()
+
+        val sNum = seasonNumber.coerceAtLeast(1)
+        val eNum = episodeNumber.coerceAtLeast(1)
+        val out = mutableListOf<MovieSubtitleTrack>()
+        for ((apiLang, pair) in listOf("heb" to ("he" to "עברית"), "eng" to ("en" to "English"))) {
+            val raw = httpGetString("https://api.gestdown.info/subtitles/get/$showId/$sNum/$eNum/$apiLang") ?: continue
+            runCatching {
+                val arr = JSONObject(raw).optJSONArray("matchingSubtitles") ?: return@runCatching
+                var added = 0
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val dlPath = o.optString("downloadUri").trim()
+                    if (dlPath.isBlank()) continue
+                    val fullUrl = if (dlPath.startsWith("http", true)) dlPath else "https://api.gestdown.info$dlPath"
+                    val ver = o.optString("version").trim().take(28)
+                    val lbl = if (ver.isNotBlank()) "${pair.second} • Addic7ed ($ver)" else "${pair.second} • Addic7ed #${added + 1}"
+                    out.add(
+                        MovieSubtitleTrack(
+                            id = "gest_${apiLang}_${o.optString("subtitleId").ifBlank { i.toString() }}",
+                            label = lbl,
+                            language = pair.first,
+                            url = fullUrl,
+                            isFromSource = true
+                        )
+                    )
+                    added++
+                    if ((pair.first == "he" && added >= 4) || (pair.first == "en" && added >= 2)) break
+                }
+            }
+        }
+        return out
     }
 
     fun decodeSubtitlePayload(rawBytes: ByteArray): String {
@@ -2005,12 +2570,29 @@ object OmniBeatSubtitleSourcesEngine {
         return utf8
     }
 
+    private fun httpPostJson(url: String, jsonBody: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Origin", "https://subsource.net")
+                .header("Referer", "https://subsource.net/")
+                .build()
+            subHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
     private fun httpGetString(url: String, referer: String = "", extraHeaders: Map<String, String> = emptyMap()): String? {
         return runCatching {
             val rb = Request.Builder()
                 .url(url)
                 .header("User-Agent", extraHeaders["User-Agent"] ?: DooPlayMoviesRepository.MOBILE_UA)
-                .header("Accept", "application/json, text/plain, */*")
+                .header("Accept", "application/json, text/html, text/plain, */*")
             if (referer.isNotBlank()) rb.header("Referer", referer)
             extraHeaders.forEach { (k, v) -> if (!k.equals("User-Agent", true)) rb.header(k, v) }
             subHttp.newCall(rb.build()).execute().use { resp ->
@@ -2039,7 +2621,7 @@ object OmniBeatSubtitleSourcesEngine {
 
     private fun isHebrewLang(lang: String): Boolean {
         val l = lang.lowercase().trim()
-        return l == "he" || l == "heb" || l == "iw" || l.startsWith("he-") || l.contains("hebrew")
+        return l == "he" || l == "heb" || l == "iw" || l.startsWith("he-") || l.contains("hebrew") || l.contains("עברית")
     }
 
     private fun isEnglishLang(lang: String): Boolean {
