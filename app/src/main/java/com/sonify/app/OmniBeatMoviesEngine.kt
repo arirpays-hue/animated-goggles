@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
 import android.util.LruCache
 import android.webkit.CookieManager
 import kotlinx.coroutines.CancellationException
@@ -39,10 +40,17 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -2722,11 +2730,46 @@ object DooPlayMoviesRepository {
                         id = "gdrive_$fileId",
                         label = "Google Drive ${idx + 1} (עברית)",
                         quality = "HD",
-                        langLabel = "עברית",
+                        langLabel = "Google Drive",
                         embedUrl = previewUrl
                     )
                 )
             }
+        }
+
+        // Also detect Telegram video/post links (t.me/channel/123, telesco.pe, cdn-telegram.org)
+        val tgPostRegex = Regex("""https?://(?:t\.me|telegram\.me|telegram\.dog)/([A-Za-z0-9_]{3,64})/(\d{1,12})""", RegexOption.IGNORE_CASE)
+        for ((idx, m) in tgPostRegex.findAll(normalized).withIndex()) {
+            val tgUrl = m.value
+            if (out.none { it.embedUrl.equals(tgUrl, true) }) {
+                out.add(
+                    MovieServerOption(
+                        id = "tg_post_${idx}_${m.groupValues[2]}",
+                        label = "Telegram ${idx + 1} (עברית)",
+                        quality = "HD",
+                        langLabel = "טלגרם",
+                        embedUrl = tgUrl
+                    )
+                )
+            }
+            if (idx >= 3) break
+        }
+        val tgCdnRegex = Regex("""https?://[^\s"'<>\\]*(?:telesco\.pe|cdn-telegram\.org)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+        for ((idx, m) in tgCdnRegex.findAll(normalized).withIndex()) {
+            val u = m.value
+            if (u.contains(".jpg", true) || u.contains(".png", true) || u.contains(".webp", true)) continue
+            if (out.none { it.directStreamUrl.equals(u, true) }) {
+                out.add(
+                    MovieServerOption(
+                        id = "tg_cdn_$idx",
+                        label = "Telegram CDN ${idx + 1} (HD)",
+                        quality = "HD",
+                        langLabel = "טלגרם ישיר",
+                        directStreamUrl = u
+                    )
+                )
+            }
+            if (idx >= 2) break
         }
 
         val streamRegex = Regex("""https?://[^\s"'<>\\]+\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
@@ -2980,40 +3023,16 @@ object DooPlayMoviesRepository {
         val bestImdbFirst = imdbId.ifBlank { tmdbId }
         if (bestAnyId.isBlank()) return out
 
-        // 1. Verified working 2026 fast HD players (VidFast moved to fallback because it frequently stalls on spinner)
-        if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidlink_$tmdbId",
-                    label = "שרת ישיר 1 (VidLink HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = if (isSeries) "https://vidlink.pro/tv/$tmdbId/1/1?autoplay=true"
-                        else "https://vidlink.pro/movie/$tmdbId?autoplay=true"
-                )
-            )
-        }
+        // 1. Active verified 2026 streaming embed servers
         out.add(
             MovieServerOption(
                 id = "direct_vidsrcme_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (VidSrc ME)",
+                label = "שרת ישיר 1 (VidSrc ME)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
                 embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst"
             )
         )
-        if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrccc_$tmdbId",
-                    label = "שרת ישיר ${out.size + 1} (VidSrc CC)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = if (isSeries) "https://vidsrc.cc/v2/embed/tv/$tmdbId/1/1"
-                        else "https://vidsrc.cc/v2/embed/movie/$tmdbId"
-                )
-            )
-        }
         out.add(
             MovieServerOption(
                 id = "direct_vidsrc_embed_$bestImdbFirst",
@@ -3025,15 +3044,6 @@ object DooPlayMoviesRepository {
         )
         out.add(
             MovieServerOption(
-                id = "direct_vidsrc_icu_$bestAnyId",
-                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
-            )
-        )
-        out.add(
-            MovieServerOption(
                 id = "direct_vidsrc_to_$bestAnyId",
                 label = "שרת ישיר ${out.size + 1} (VidSrc TO)",
                 quality = "HD",
@@ -3041,6 +3051,18 @@ object DooPlayMoviesRepository {
                 embedUrl = "https://vidsrc.to/embed/$media/$bestAnyId"
             )
         )
+        if (tmdbId.isNotBlank()) {
+            out.add(
+                MovieServerOption(
+                    id = "direct_pstream_$tmdbId",
+                    label = "שרת ישיר ${out.size + 1} (PStream HD)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = if (isSeries) "https://iframe.pstream.org/embed/tmdb-tv-$tmdbId/1/1"
+                        else "https://iframe.pstream.org/embed/tmdb-movie-$tmdbId"
+                )
+            )
+        }
         out.add(
             MovieServerOption(
                 id = "direct_autoembed_$bestAnyId",
@@ -3050,7 +3072,26 @@ object DooPlayMoviesRepository {
                 embedUrl = "https://player.autoembed.cc/embed/$media/$bestAnyId"
             )
         )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_icu_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
+            )
+        )
         if (tmdbId.isNotBlank()) {
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrccc_$tmdbId",
+                    label = "שרת ישיר ${out.size + 1} (VidSrc CC)",
+                    quality = "HD",
+                    langLabel = "גיבוי",
+                    embedUrl = if (isSeries) "https://vidsrc.cc/v2/embed/tv/$tmdbId/1/1"
+                        else "https://vidsrc.cc/v2/embed/movie/$tmdbId"
+                )
+            )
             out.add(
                 MovieServerOption(
                     id = "direct_vidfast_$tmdbId",
@@ -3268,5 +3309,1067 @@ object DooPlayMoviesRepository {
             .replace("&nbsp;", " ")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
+    }
+}
+
+
+// =====================================================================
+// ADAPTIVE STREAM SOURCE INTELLIGENCE & LOCAL TURBO STREAMING PROXY
+// Detects source origin (Google Drive, Telegram, Direct MP4/MKV, HLS, Embed, Website)
+// and tailors the fastest, most reliable streaming transport automatically!
+// =====================================================================
+
+enum class MovieStreamOrigin(val labelHe: String, val labelEn: String, val shortTag: String) {
+    GOOGLE_DRIVE("Google Drive", "Google Drive", "Drive"),
+    TELEGRAM("טלגרם", "Telegram", "Telegram"),
+    DIRECT_VIDEO("וידאו ישיר", "Direct Video", "MP4/MKV"),
+    HLS_ADAPTIVE("הזרמת HLS", "HLS Stream", "HLS"),
+    EMBED_PLAYER("נגן Embed", "Embed Player", "Embed"),
+    WEBSITE_PAGE("אתר אינטרנט", "Website", "אתר"),
+    LOCAL_OFFLINE("קובץ מקומי", "Local File", "אופליין");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+enum class MovieStreamTransport(val labelHe: String, val labelEn: String) {
+    TURBO_PROXY_NATIVE("פרוקסי טורבו + נגן טבעי HD", "Turbo Proxy + Native HD"),
+    HLS_PROXY_NATIVE("פרוקסי HLS מקבילי + נגן טבעי", "Parallel HLS Proxy + Native"),
+    HARDENED_WEBVIEW("Chromium נקי ללא פרסומות", "Hardened Zero-Ad Chromium"),
+    HEADLESS_EXTRACTOR("חילוץ רקע חכם (ללא אתר)", "Headless Smart Extractor"),
+    TELEGRAM_EXTERNAL_APP("טלגרם (פתיחה באפליקציה)", "Telegram App Handoff");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+enum class StreamEngineOverride(val labelHe: String, val labelEn: String) {
+    AUTO("אוטומטי (חכם)", "Auto (Smart)"),
+    FORCE_TURBO_NATIVE("טורבו טבעי", "Turbo Native"),
+    FORCE_WEBVIEW("דפדפן נקי", "Clean WebView");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+data class AdaptiveStreamPlan(
+    val origin: MovieStreamOrigin,
+    val transport: MovieStreamTransport,
+    val originalUrl: String,
+    val playableUrl: String,
+    val fallbackEmbedUrl: String = "",
+    val referer: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val strategyLabelHe: String = "",
+    val strategyLabelEn: String = "",
+    val probeLatencyMs: Long = 0L,
+    val detectedSubtitles: List<String> = emptyList(),
+    val canOpenExternally: Boolean = false
+) {
+    fun summaryBadge(isEn: Boolean): String {
+        val strat = if (isEn) strategyLabelEn.ifBlank { transport.labelEn } else strategyLabelHe.ifBlank { transport.labelHe }
+        val lat = if (probeLatencyMs in 1L..9_999L) " • ${probeLatencyMs}ms" else ""
+        return "${origin.label(isEn)} • $strat$lat"
+    }
+}
+
+object OmniBeatLocalStreamProxy {
+    private data class ProxyEntry(
+        val targetUrl: String,
+        val headers: Map<String, String>,
+        val isHls: Boolean,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
+    private val streamMap = ConcurrentHashMap<String, ProxyEntry>()
+    private val headCache = LruCache<String, ByteArray>(8)
+    private val hlsSegmentCache = LruCache<String, ByteArray>(18)
+    private val hlsInflight = ConcurrentHashMap<String, Boolean>()
+    private val executor = Executors.newCachedThreadPool { r ->
+        Thread(r, "OmniStreamProxy").apply { isDaemon = true }
+    }
+    private val prefetchExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "OmniHlsPrefetch").apply { isDaemon = true }
+    }
+
+    private val proxyHttp: OkHttpClient by lazy {
+        val disp = Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 16
+        }
+        OkHttpClient.Builder()
+            .dispatcher(disp)
+            .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var boundPort: Int = -1
+    private val tokenSeq = AtomicInteger(100)
+
+    private fun ensureStarted(): Int {
+        if (boundPort > 0 && serverSocket?.isClosed == false) return boundPort
+        synchronized(this) {
+            if (boundPort > 0 && serverSocket?.isClosed == false) return boundPort
+            val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            serverSocket = ss
+            boundPort = ss.localPort
+            val acceptThread = Thread({
+                while (!ss.isClosed) {
+                    val client = runCatching { ss.accept() }.getOrNull() ?: break
+                    executor.execute { handleClient(client) }
+                }
+            }, "OmniProxyAccept")
+            acceptThread.isDaemon = true
+            acceptThread.start()
+            return boundPort
+        }
+    }
+
+    fun registerDirectStream(url: String, headers: Map<String, String>): String {
+        val port = ensureStarted()
+        pruneOldStreams()
+        val token = "d${tokenSeq.incrementAndGet()}_${Integer.toHexString(url.hashCode())}"
+        streamMap[token] = ProxyEntry(targetUrl = url, headers = headers, isHls = false)
+        prefetchExecutor.execute { warmHeadChunk(token, url, headers) }
+        return "http://127.0.0.1:$port/stream/$token"
+    }
+
+    fun registerHlsStream(m3u8Url: String, headers: Map<String, String>): String {
+        val port = ensureStarted()
+        pruneOldStreams()
+        val token = "h${tokenSeq.incrementAndGet()}_${Integer.toHexString(m3u8Url.hashCode())}"
+        streamMap[token] = ProxyEntry(targetUrl = m3u8Url, headers = headers, isHls = true)
+        return "http://127.0.0.1:$port/hls/$token/index.m3u8"
+    }
+
+    private fun pruneOldStreams() {
+        if (streamMap.size <= 24) return
+        val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+        val it = streamMap.iterator()
+        while (it.hasNext()) {
+            val item = it.next()
+            if (item.value.createdAtMs < cutoff) it.remove()
+        }
+    }
+
+    private fun warmHeadChunk(token: String, url: String, headers: Map<String, String>) {
+        if (headCache.get(token) != null) return
+        runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("Range", "bytes=0-1310719")
+            applyHeaders(rb, headers, url)
+            proxyHttp.newCall(rb.build()).execute().use { resp ->
+                if (resp.code == 206) {
+                    val bytes = resp.body?.bytes() ?: return
+                    if (bytes.isNotEmpty() && bytes.size <= 1_400_000) {
+                        headCache.put(token, bytes)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            runCatching {
+                sock.soTimeout = 25_000
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.ISO_8859_1))
+                val reqLine = reader.readLine() ?: return
+                val parts = reqLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawPath = parts[1]
+                var rangeHeader = ""
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Range:", ignoreCase = true)) {
+                        rangeHeader = line.substringAfter(":").trim()
+                    }
+                }
+                val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+                when {
+                    rawPath.startsWith("/stream/") -> {
+                        val token = rawPath.removePrefix("/stream/").substringBefore("?").substringBefore("/")
+                        val entry = streamMap[token] ?: run {
+                            sendSimpleError(out, 404, "Not Found")
+                            return
+                        }
+                        serveDirectStream(out, method, token, entry, rangeHeader)
+                    }
+                    rawPath.startsWith("/hls/") -> {
+                        val after = rawPath.removePrefix("/hls/")
+                        val token = after.substringBefore("/")
+                        val entry = streamMap[token] ?: run {
+                            sendSimpleError(out, 404, "Not Found")
+                            return
+                        }
+                        val encodedTarget = extractQueryParam(rawPath, "u")
+                        val playlistUrl = if (encodedTarget.isNotBlank()) decodeB64Url(encodedTarget) else entry.targetUrl
+                        serveHlsPlaylist(out, token, entry, playlistUrl)
+                    }
+                    rawPath.startsWith("/hlsseg/") -> {
+                        val token = rawPath.removePrefix("/hlsseg/").substringBefore("?")
+                        val entry = streamMap[token] ?: run {
+                            sendSimpleError(out, 404, "Not Found")
+                            return
+                        }
+                        val segUrl = decodeB64Url(extractQueryParam(rawPath, "u"))
+                        val nextEncoded = extractQueryParam(rawPath, "n")
+                        if (segUrl.isBlank()) {
+                            sendSimpleError(out, 400, "Bad Request")
+                            return
+                        }
+                        serveHlsSegment(out, entry, segUrl, nextEncoded)
+                    }
+                    else -> sendSimpleError(out, 404, "Not Found")
+                }
+                out.flush()
+            }
+        }
+    }
+
+    private fun serveDirectStream(
+        out: OutputStream,
+        method: String,
+        token: String,
+        entry: ProxyEntry,
+        rangeHeader: String
+    ) {
+        val cachedHead = headCache.get(token)
+        if (method == "GET" && cachedHead != null && rangeHeader.startsWith("bytes=")) {
+            val rng = rangeHeader.removePrefix("bytes=").trim()
+            val startStr = rng.substringBefore("-", "").trim()
+            val endStr = rng.substringAfter("-", "").trim()
+            val startB = startStr.toLongOrNull()
+            val endB = endStr.toLongOrNull()
+            if (startB != null && endB != null && startB >= 0L && endB < cachedHead.size.toLong() && endB >= startB) {
+                val len = (endB - startB + 1L).toInt()
+                val header = buildString {
+                    append("HTTP/1.1 206 Partial Content\r\n")
+                    append("Content-Type: video/mp4\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    append("Content-Length: ").append(len).append("\r\n")
+                    append("Content-Range: bytes ").append(startB).append("-").append(endB).append("/*\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                out.write(header.toByteArray(Charsets.ISO_8859_1))
+                out.write(cachedHead, startB.toInt(), len)
+                return
+            }
+        }
+
+        val rb = Request.Builder().url(entry.targetUrl)
+        if (method == "HEAD") rb.head() else rb.get()
+        if (rangeHeader.isNotBlank()) rb.header("Range", rangeHeader)
+        applyHeaders(rb, entry.headers, entry.targetUrl)
+
+        proxyHttp.newCall(rb.build()).execute().use { resp ->
+            val statusCode = resp.code
+            val statusText = resp.message.ifBlank { if (statusCode == 206) "Partial Content" else "OK" }
+            val ct = resp.header("Content-Type").orEmpty().ifBlank { "video/mp4" }
+            val cl = resp.header("Content-Length")
+            val cr = resp.header("Content-Range")
+            val ar = resp.header("Accept-Ranges").orEmpty().ifBlank { "bytes" }
+
+            val hdr = buildString {
+                append("HTTP/1.1 ").append(statusCode).append(" ").append(statusText).append("\r\n")
+                append("Content-Type: ").append(ct).append("\r\n")
+                append("Accept-Ranges: ").append(ar).append("\r\n")
+                if (!cl.isNullOrBlank()) append("Content-Length: ").append(cl).append("\r\n")
+                if (!cr.isNullOrBlank()) append("Content-Range: ").append(cr).append("\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+            if (method == "HEAD") return
+
+            val body = resp.body ?: return
+            val buf = ByteArray(128 * 1024)
+            body.byteStream().use { inp ->
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r == -1) break
+                    out.write(buf, 0, r)
+                }
+            }
+        }
+    }
+
+    private fun serveHlsPlaylist(
+        out: OutputStream,
+        token: String,
+        entry: ProxyEntry,
+        playlistUrl: String
+    ) {
+        val rb = Request.Builder().url(playlistUrl)
+        applyHeaders(rb, entry.headers, playlistUrl)
+        val rawText = proxyHttp.newCall(rb.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                sendSimpleError(out, resp.code, "Upstream Error")
+                return
+            }
+            resp.body?.string().orEmpty()
+        }
+        val port = boundPort
+        val lines = rawText.lines()
+        val isMaster = rawText.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+
+        val segList = mutableListOf<String>()
+        if (!isMaster) {
+            for (ln in lines) {
+                val t = ln.trim()
+                if (t.isNotBlank() && !t.startsWith("#")) {
+                    segList.add(resolveAbsoluteUrl(t, playlistUrl))
+                }
+            }
+        }
+
+        val rewritten = StringBuilder(rawText.length + 512)
+        var segIdx = 0
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            when {
+                trimmed.startsWith("#EXT-X-KEY:", true) || trimmed.startsWith("#EXT-X-MAP:", true) || trimmed.startsWith("#EXT-X-MEDIA:", true) -> {
+                    val uriRegex = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    val replaced = uriRegex.replace(rawLine) { m ->
+                        val abs = resolveAbsoluteUrl(m.groupValues[1], playlistUrl)
+                        val isPl = abs.contains(".m3u8", true)
+                        val endpoint = if (isPl) "hls/$token/sub.m3u8?u=${encodeB64Url(abs)}" else "hlsseg/$token?u=${encodeB64Url(abs)}"
+                        "URI=\"http://127.0.0.1:$port/$endpoint\""
+                    }
+                    rewritten.append(replaced).append('\n')
+                }
+                trimmed.isNotBlank() && !trimmed.startsWith("#") -> {
+                    val abs = resolveAbsoluteUrl(trimmed, playlistUrl)
+                    if (isMaster || abs.contains(".m3u8", true)) {
+                        rewritten.append("http://127.0.0.1:$port/hls/$token/variant.m3u8?u=${encodeB64Url(abs)}").append('\n')
+                    } else {
+                        val nextUrls = buildList {
+                            segList.getOrNull(segIdx + 1)?.let { add(encodeB64Url(it)) }
+                            segList.getOrNull(segIdx + 2)?.let { add(encodeB64Url(it)) }
+                            segList.getOrNull(segIdx + 3)?.let { add(encodeB64Url(it)) }
+                        }.joinToString(",")
+                        segIdx++
+                        val nParam = if (nextUrls.isNotBlank()) "&n=$nextUrls" else ""
+                        rewritten.append("http://127.0.0.1:$port/hlsseg/$token?u=${encodeB64Url(abs)}$nParam").append('\n')
+                    }
+                }
+                else -> rewritten.append(rawLine).append('\n')
+            }
+        }
+
+        if (!isMaster && segList.isNotEmpty()) {
+            segList.take(3).forEach { sUrl -> scheduleHlsPrefetch(sUrl, entry.headers) }
+        }
+
+        val payload = rewritten.toString().toByteArray(Charsets.UTF_8)
+        val hdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/vnd.apple.mpegurl\r\n")
+            append("Content-Length: ").append(payload.size).append("\r\n")
+            append("Cache-Control: no-cache\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+        out.write(payload)
+    }
+
+    private fun serveHlsSegment(
+        out: OutputStream,
+        entry: ProxyEntry,
+        segUrl: String,
+        nextEncodedCsv: String
+    ) {
+        if (nextEncodedCsv.isNotBlank()) {
+            nextEncodedCsv.split(",").forEach { b64 ->
+                val nu = decodeB64Url(b64)
+                if (nu.isNotBlank()) scheduleHlsPrefetch(nu, entry.headers)
+            }
+        }
+
+        val cached = hlsSegmentCache.get(segUrl)
+        if (cached != null) {
+            writeBinaryResponse(out, cached, guessSegmentMime(segUrl))
+            return
+        }
+
+        val bytes = fetchSegmentWithRetry(segUrl, entry.headers)
+        if (bytes == null) {
+            sendSimpleError(out, 502, "Segment Fetch Failed")
+            return
+        }
+        if (bytes.size <= 3_500_000) {
+            hlsSegmentCache.put(segUrl, bytes)
+        }
+        writeBinaryResponse(out, bytes, guessSegmentMime(segUrl))
+    }
+
+    private fun scheduleHlsPrefetch(segUrl: String, headers: Map<String, String>) {
+        if (hlsSegmentCache.get(segUrl) != null) return
+        if (hlsInflight.putIfAbsent(segUrl, true) != null) return
+        prefetchExecutor.execute {
+            try {
+                val bytes = fetchSegmentWithRetry(segUrl, headers, retries = 2)
+                if (bytes != null && bytes.size <= 3_500_000) {
+                    hlsSegmentCache.put(segUrl, bytes)
+                }
+            } finally {
+                hlsInflight.remove(segUrl)
+            }
+        }
+    }
+
+    private fun fetchSegmentWithRetry(url: String, headers: Map<String, String>, retries: Int = 3): ByteArray? {
+        for (attempt in 1..retries) {
+            val res = runCatching {
+                val rb = Request.Builder().url(url)
+                applyHeaders(rb, headers, url)
+                proxyHttp.newCall(rb.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    resp.body?.bytes()
+                }
+            }.getOrNull()
+            if (res != null && res.isNotEmpty()) return res
+        }
+        return null
+    }
+
+    private fun writeBinaryResponse(out: OutputStream, bytes: ByteArray, mime: String) {
+        val hdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: ").append(mime).append("\r\n")
+            append("Content-Length: ").append(bytes.size).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+        out.write(bytes)
+    }
+
+    private fun sendSimpleError(out: OutputStream, code: Int, msg: String) {
+        val hdr = "HTTP/1.1 $code $msg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun applyHeaders(rb: Request.Builder, headers: Map<String, String>, url: String) {
+        var hasUa = false
+        var hasCookie = false
+        headers.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                rb.header(k, v)
+                if (k.equals("User-Agent", true)) hasUa = true
+                if (k.equals("Cookie", true)) hasCookie = true
+            }
+        }
+        if (!hasUa) rb.header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+        if (!hasCookie) {
+            runCatching { CookieManager.getInstance().getCookie(url) }
+                .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
+        }
+    }
+
+    private fun guessSegmentMime(url: String): String {
+        val low = url.lowercase().substringBefore("?")
+        return when {
+            low.endsWith(".m4s") || low.endsWith(".mp4") -> "video/mp4"
+            low.endsWith(".key") -> "application/octet-stream"
+            low.endsWith(".vtt") -> "text/vtt"
+            else -> "video/mp2t"
+        }
+    }
+
+    private fun extractQueryParam(rawPath: String, key: String): String {
+        val q = rawPath.substringAfter("?", "")
+        if (q.isBlank()) return ""
+        return q.split("&")
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter("=")
+            .orEmpty()
+    }
+
+    private fun encodeB64Url(s: String): String =
+        Base64.encodeToString(s.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun decodeB64Url(s: String): String = runCatching {
+        if (s.isBlank()) "" else String(Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
+    }.getOrDefault("")
+
+    private fun resolveAbsoluteUrl(candidate: String, baseUrl: String): String {
+        val c = candidate.trim()
+        if (c.startsWith("http://", true) || c.startsWith("https://", true)) return c
+        if (c.startsWith("//")) return "https:$c"
+        val parsed = runCatching { Uri.parse(baseUrl) }.getOrNull() ?: return c
+        val origin = "${parsed.scheme ?: "https"}://${parsed.authority.orEmpty()}"
+        if (c.startsWith("/")) return "$origin$c"
+        val pathDir = baseUrl.substringBefore("?").substringBeforeLast("/", origin)
+        return "$pathDir/$c"
+    }
+}
+
+object OmniBeatAdaptiveStreamRouter {
+
+    private val routerHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectionPool(ConnectionPool(16, 90, TimeUnit.SECONDS))
+            .build()
+    }
+
+    private val KNOWN_EMBED_HOST_TOKENS = listOf(
+        "vidsrc", "vsrc.su", "vsembed", "pstream.org", "autoembed", "vidfast", "vidlink",
+        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc",
+        "filemoon", "streamwish", "dood", "voe.sx", "mixdrop", "streamtape", "upstream",
+        "ok.ru", "vimeo.com", "dailymotion.com", "youtube.com", "youtu.be", "vidrock", "cineby"
+    )
+
+    private val JS_ONLY_EMBED_HOSTS = listOf(
+        "vidsrc", "vsrc.su", "vsembed", "pstream.org", "autoembed", "vidfast", "vidlink",
+        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc"
+    )
+
+    fun classifyOrigin(
+        url: String,
+        sourceBaseUrl: String = "",
+        isHeadlessHint: Boolean = false
+    ): MovieStreamOrigin {
+        val clean = url.trim()
+        if (clean.isBlank()) return MovieStreamOrigin.WEBSITE_PAGE
+        val low = clean.lowercase()
+        val pathOnly = low.substringBefore("?").substringBefore("#")
+
+        if (low.startsWith("file://") || low.startsWith("content://") || low.startsWith("/storage/") || low.startsWith("/data/")) {
+            return MovieStreamOrigin.LOCAL_OFFLINE
+        }
+        if (low.contains("drive.google.com") || low.contains("drive.usercontent.google.com") ||
+            low.contains("docs.google.com/file") || low.contains("googlevideo.com/videoplayback")
+        ) {
+            return MovieStreamOrigin.GOOGLE_DRIVE
+        }
+        if (low.startsWith("tg://") || low.contains("://t.me/") || low.contains("://telegram.me/") ||
+            low.contains("://telegram.dog/") || low.contains("telesco.pe") || low.contains("cdn-telegram.org") ||
+            low.contains("telegram.org")
+        ) {
+            return MovieStreamOrigin.TELEGRAM
+        }
+        if (pathOnly.endsWith(".m3u8") || pathOnly.endsWith(".mpd") || low.contains(".m3u8?") || low.contains("playlist.m3u")) {
+            return MovieStreamOrigin.HLS_ADAPTIVE
+        }
+        if (pathOnly.endsWith(".mp4") || pathOnly.endsWith(".mkv") || pathOnly.endsWith(".webm") ||
+            pathOnly.endsWith(".mov") || pathOnly.endsWith(".m4v") || low.contains("mime=video")
+        ) {
+            return MovieStreamOrigin.DIRECT_VIDEO
+        }
+        if (isHeadlessHint || (sourceBaseUrl.isNotBlank() && DooPlayMoviesRepository.isSourceWebsiteUrl(clean, sourceBaseUrl))) {
+            return MovieStreamOrigin.WEBSITE_PAGE
+        }
+        if (KNOWN_EMBED_HOST_TOKENS.any { low.contains(it) } ||
+            pathOnly.contains("/embed/") || pathOnly.contains("/player/") || pathOnly.contains("/e/")
+        ) {
+            return MovieStreamOrigin.EMBED_PLAYER
+        }
+        return MovieStreamOrigin.WEBSITE_PAGE
+    }
+
+    fun previewStrategyLabel(origin: MovieStreamOrigin, isEn: Boolean): String = when (origin) {
+        MovieStreamOrigin.GOOGLE_DRIVE -> if (isEn) "Direct Drive Bypass + Turbo Proxy" else "עקיפת Drive ישירה + פרוקסי טורבו"
+        MovieStreamOrigin.TELEGRAM -> if (isEn) "Telegram CDN Extract + Turbo Proxy" else "חילוץ טלגרם ישיר + פרוקסי טורבו"
+        MovieStreamOrigin.DIRECT_VIDEO -> if (isEn) "Turbo Range Proxy + Native HD" else "פרוקסי טורבו + נגן טבעי HD"
+        MovieStreamOrigin.HLS_ADAPTIVE -> if (isEn) "Parallel HLS Prefetch Engine" else "מנוע HLS עם Prefetch מקבילי"
+        MovieStreamOrigin.EMBED_PLAYER -> if (isEn) "Hardened Zero-Ad Chromium" else "מנוע Chromium נקי ללא פרסומות"
+        MovieStreamOrigin.WEBSITE_PAGE -> if (isEn) "Headless Background Extractor" else "חילוץ רקע אוטומטי (ללא מסך אתר)"
+        MovieStreamOrigin.LOCAL_OFFLINE -> if (isEn) "Native Offline Player" else "נגן מקומי ישיר"
+    }
+
+    fun extractGoogleDriveFileId(url: String): String {
+        val patterns = listOf(
+            Regex("""/file/d/([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE),
+            Regex("""[?&]id=([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE),
+            Regex("""/d/([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(url)
+            if (m != null) return m.groupValues[1]
+        }
+        return ""
+    }
+
+    suspend fun resolveOptimalPlan(
+        rawUrl: String,
+        referer: String = "",
+        sourceBaseUrl: String = "",
+        overrideMode: StreamEngineOverride = StreamEngineOverride.AUTO,
+        isHeadlessHint: Boolean = false,
+        depth: Int = 0
+    ): AdaptiveStreamPlan = withContext(Dispatchers.IO) {
+        val cleanUrl = rawUrl.trim()
+        val origin = classifyOrigin(cleanUrl, sourceBaseUrl, isHeadlessHint)
+        val t0 = System.currentTimeMillis()
+
+        when (origin) {
+            MovieStreamOrigin.LOCAL_OFFLINE -> {
+                AdaptiveStreamPlan(
+                    origin = origin,
+                    transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                    originalUrl = cleanUrl,
+                    playableUrl = cleanUrl,
+                    strategyLabelHe = "נגן טבעי מקומי",
+                    strategyLabelEn = "Native Local Player",
+                    probeLatencyMs = 0L
+                )
+            }
+
+            MovieStreamOrigin.GOOGLE_DRIVE -> resolveGoogleDrivePlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.TELEGRAM -> resolveTelegramPlan(cleanUrl, referer, t0)
+
+            MovieStreamOrigin.DIRECT_VIDEO -> resolveDirectVideoPlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.HLS_ADAPTIVE -> resolveHlsPlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.EMBED_PLAYER -> resolveEmbedPlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.WEBSITE_PAGE -> resolveWebsitePlan(cleanUrl, referer, sourceBaseUrl, overrideMode, isHeadlessHint, depth, t0)
+        }
+    }
+
+    private fun resolveGoogleDrivePlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val fileId = extractGoogleDriveFileId(url)
+        val previewFallback = if (fileId.isNotBlank()) "https://drive.google.com/file/d/$fileId/preview" else url
+
+        if (url.contains("googlevideo.com/videoplayback", true) && overrideMode != StreamEngineOverride.FORCE_WEBVIEW) {
+            val hdrs = buildHeaders(referer.ifBlank { "https://drive.google.com/" }, url)
+            val proxied = OmniBeatLocalStreamProxy.registerDirectStream(url, hdrs)
+            return AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.GOOGLE_DRIVE,
+                transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                originalUrl = url,
+                playableUrl = proxied,
+                fallbackEmbedUrl = previewFallback,
+                referer = "https://drive.google.com/",
+                headers = hdrs,
+                strategyLabelHe = "Google Drive טורבו HD",
+                strategyLabelEn = "Google Drive Turbo HD",
+                probeLatencyMs = System.currentTimeMillis() - t0
+            )
+        }
+
+        if (fileId.isNotBlank() && overrideMode != StreamEngineOverride.FORCE_WEBVIEW) {
+            val directResolved = resolveGoogleDriveDirectDownloadUrl(fileId)
+            if (directResolved != null) {
+                val (directUrl, hdrs) = directResolved
+                val proxied = OmniBeatLocalStreamProxy.registerDirectStream(directUrl, hdrs)
+                return AdaptiveStreamPlan(
+                    origin = MovieStreamOrigin.GOOGLE_DRIVE,
+                    transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                    originalUrl = url,
+                    playableUrl = proxied,
+                    fallbackEmbedUrl = previewFallback,
+                    referer = "https://drive.google.com/",
+                    headers = hdrs,
+                    strategyLabelHe = "Drive ישיר + פרוקסי טורבו",
+                    strategyLabelEn = "Direct Drive + Turbo Proxy",
+                    probeLatencyMs = System.currentTimeMillis() - t0
+                )
+            }
+        }
+
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.GOOGLE_DRIVE,
+            transport = MovieStreamTransport.HARDENED_WEBVIEW,
+            originalUrl = url,
+            playableUrl = previewFallback,
+            fallbackEmbedUrl = previewFallback,
+            referer = "https://drive.google.com/",
+            strategyLabelHe = "נגן Google Drive נקי",
+            strategyLabelEn = "Clean Google Drive Player",
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
+    private fun resolveGoogleDriveDirectDownloadUrl(fileId: String): Pair<String, Map<String, String>>? {
+        val candidates = listOf(
+            "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t",
+            "https://drive.google.com/uc?export=download&confirm=t&id=$fileId"
+        )
+        for (cand in candidates) {
+            val res = runCatching {
+                val hdrs = buildHeaders("https://drive.google.com/", cand)
+                val rb = Request.Builder().url(cand).header("Range", "bytes=0-1023")
+                hdrs.forEach { (k, v) -> rb.header(k, v) }
+                routerHttp.newCall(rb.build()).execute().use { resp ->
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    val finalUrl = resp.request.url.toString()
+                    if (resp.isSuccessful && (ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska"))) {
+                        return@use (finalUrl to hdrs)
+                    }
+                    if (resp.isSuccessful && ct.contains("text/html")) {
+                        val html = resp.body?.string().orEmpty().take(48_000)
+                        val uuid = Regex("""name=["']uuid["'][^>]+value=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1).orEmpty()
+                        val confirm = Regex("""name=["']confirm["'][^>]+value=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1).orEmpty().ifBlank { "t" }
+                        val atTok = Regex("""name=["']at["'][^>]+value=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1).orEmpty()
+                        if (uuid.isNotBlank()) {
+                            val confirmedUrl = buildString {
+                                append("https://drive.usercontent.google.com/download?id=").append(fileId)
+                                append("&export=download&confirm=").append(URLEncoder.encode(confirm, "UTF-8"))
+                                append("&uuid=").append(URLEncoder.encode(uuid, "UTF-8"))
+                                if (atTok.isNotBlank()) append("&at=").append(URLEncoder.encode(atTok, "UTF-8"))
+                            }
+                            val vReq = Request.Builder().url(confirmedUrl).header("Range", "bytes=0-511").apply {
+                                hdrs.forEach { (k, v) -> header(k, v) }
+                            }.build()
+                            routerHttp.newCall(vReq).execute().use { vResp ->
+                                val vCt = vResp.header("Content-Type").orEmpty().lowercase()
+                                if (vResp.isSuccessful && (vCt.startsWith("video/") || vCt.contains("octet-stream") || vCt.contains("matroska"))) {
+                                    return@use (vResp.request.url.toString() to hdrs)
+                                }
+                            }
+                        }
+                    }
+                    null
+                }
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return null
+    }
+
+    private fun resolveTelegramPlan(
+        url: String,
+        referer: String,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val low = url.lowercase()
+
+        if (low.contains("telesco.pe") || low.contains("cdn-telegram.org")) {
+            val hdrs = buildHeaders("https://t.me/", url)
+            val proxied = OmniBeatLocalStreamProxy.registerDirectStream(url, hdrs)
+            return AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.TELEGRAM,
+                transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                originalUrl = url,
+                playableUrl = proxied,
+                referer = "https://t.me/",
+                headers = hdrs,
+                strategyLabelHe = "Telegram CDN + פרוקסי טורבו",
+                strategyLabelEn = "Telegram CDN + Turbo Proxy",
+                probeLatencyMs = System.currentTimeMillis() - t0,
+                canOpenExternally = true
+            )
+        }
+
+        val postM = Regex("""https?://(?:t\.me|telegram\.me|telegram\.dog)/([A-Za-z0-9_]{3,64})/(\d{1,12})""", RegexOption.IGNORE_CASE).find(url)
+        if (postM != null) {
+            val channel = postM.groupValues[1]
+            val postId = postM.groupValues[2]
+            val embedPageUrl = "https://t.me/$channel/$postId?embed=1&mode=tme"
+            val extractedVideoUrl = runCatching {
+                val req = Request.Builder()
+                    .url(embedPageUrl)
+                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                    .header("Referer", "https://t.me/")
+                    .build()
+                routerHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    val html = resp.body?.string().orEmpty()
+                    val vMatch = Regex("""<video[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                        ?: Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                        ?: Regex("""https?://[^\s"'<>]+(?:telesco\.pe|cdn-telegram\.org)[^\s"'<>]+\.mp4(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE).find(html)
+                    vMatch?.groupValues?.getOrNull(1)?.ifBlank { vMatch.value } ?: vMatch?.value.orEmpty()
+                }
+            }.getOrDefault("").replace("&amp;", "&").trim()
+
+            if (extractedVideoUrl.startsWith("http", true)) {
+                val hdrs = buildHeaders("https://t.me/", extractedVideoUrl)
+                val proxied = OmniBeatLocalStreamProxy.registerDirectStream(extractedVideoUrl, hdrs)
+                return AdaptiveStreamPlan(
+                    origin = MovieStreamOrigin.TELEGRAM,
+                    transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                    originalUrl = url,
+                    playableUrl = proxied,
+                    fallbackEmbedUrl = embedPageUrl,
+                    referer = "https://t.me/",
+                    headers = hdrs,
+                    strategyLabelHe = "חילוץ טלגרם ישיר + טורבו HD",
+                    strategyLabelEn = "Telegram Direct Extract + Turbo HD",
+                    probeLatencyMs = System.currentTimeMillis() - t0,
+                    canOpenExternally = true
+                )
+            }
+        }
+
+        if (url.startsWith("http", true)) {
+            val probeCt = probeContentType(url, referer)
+            if (probeCt.startsWith("video/") || probeCt.contains("octet-stream") || probeCt.contains("matroska")) {
+                val hdrs = buildHeaders(referer, url)
+                val proxied = OmniBeatLocalStreamProxy.registerDirectStream(url, hdrs)
+                return AdaptiveStreamPlan(
+                    origin = MovieStreamOrigin.TELEGRAM,
+                    transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                    originalUrl = url,
+                    playableUrl = proxied,
+                    referer = referer,
+                    headers = hdrs,
+                    strategyLabelHe = "בוט טלגרם + פרוקסי טורבו",
+                    strategyLabelEn = "Telegram Bot + Turbo Proxy",
+                    probeLatencyMs = System.currentTimeMillis() - t0,
+                    canOpenExternally = true
+                )
+            }
+        }
+
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.TELEGRAM,
+            transport = MovieStreamTransport.TELEGRAM_EXTERNAL_APP,
+            originalUrl = url,
+            playableUrl = url,
+            referer = "https://t.me/",
+            strategyLabelHe = "קובץ טלגרם פרטי/כבד — פתיחה בטלגרם",
+            strategyLabelEn = "Private/Large Telegram File — Open App",
+            probeLatencyMs = System.currentTimeMillis() - t0,
+            canOpenExternally = true
+        )
+    }
+
+    private fun resolveDirectVideoPlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val hdrs = buildHeaders(referer, url)
+        if (overrideMode == StreamEngineOverride.FORCE_WEBVIEW) {
+            return AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.DIRECT_VIDEO,
+                transport = MovieStreamTransport.HARDENED_WEBVIEW,
+                originalUrl = url,
+                playableUrl = url,
+                referer = referer,
+                headers = hdrs,
+                strategyLabelHe = "Chromium (בחירה ידנית)",
+                strategyLabelEn = "Chromium (Manual)",
+                probeLatencyMs = System.currentTimeMillis() - t0
+            )
+        }
+        val proxied = OmniBeatLocalStreamProxy.registerDirectStream(url, hdrs)
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.DIRECT_VIDEO,
+            transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+            originalUrl = url,
+            playableUrl = proxied,
+            fallbackEmbedUrl = "",
+            referer = referer,
+            headers = hdrs,
+            strategyLabelHe = "פרוקסי טורבו Range + נגן טבעי",
+            strategyLabelEn = "Turbo Range Proxy + Native HD",
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
+    private fun resolveHlsPlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val hdrs = buildHeaders(referer, url)
+        if (overrideMode == StreamEngineOverride.FORCE_WEBVIEW) {
+            return AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.HLS_ADAPTIVE,
+                transport = MovieStreamTransport.HARDENED_WEBVIEW,
+                originalUrl = url,
+                playableUrl = url,
+                referer = referer,
+                headers = hdrs,
+                strategyLabelHe = "HLS במנוע Chromium",
+                strategyLabelEn = "HLS in Chromium",
+                probeLatencyMs = System.currentTimeMillis() - t0
+            )
+        }
+
+        val manifestProbe = runCatching {
+            val rb = Request.Builder().url(url)
+            hdrs.forEach { (k, v) -> rb.header(k, v) }
+            routerHttp.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty().take(12_000)
+            }
+        }.getOrDefault("")
+
+        val canProxyNative = manifestProbe.contains("#EXTM3U", true) &&
+            !manifestProbe.contains("METHOD=SAMPLE-AES", true)
+
+        return if (canProxyNative || overrideMode == StreamEngineOverride.FORCE_TURBO_NATIVE) {
+            val proxiedHls = OmniBeatLocalStreamProxy.registerHlsStream(url, hdrs)
+            AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.HLS_ADAPTIVE,
+                transport = MovieStreamTransport.HLS_PROXY_NATIVE,
+                originalUrl = url,
+                playableUrl = proxiedHls,
+                fallbackEmbedUrl = url,
+                referer = referer,
+                headers = hdrs,
+                strategyLabelHe = "HLS טורבו (Prefetch 3x) + טבעי",
+                strategyLabelEn = "HLS Turbo (3x Prefetch) + Native",
+                probeLatencyMs = System.currentTimeMillis() - t0
+            )
+        } else {
+            AdaptiveStreamPlan(
+                origin = MovieStreamOrigin.HLS_ADAPTIVE,
+                transport = MovieStreamTransport.HARDENED_WEBVIEW,
+                originalUrl = url,
+                playableUrl = url,
+                fallbackEmbedUrl = url,
+                referer = referer,
+                headers = hdrs,
+                strategyLabelHe = "HLS במנוע Chromium MSE",
+                strategyLabelEn = "HLS Chromium MSE",
+                probeLatencyMs = System.currentTimeMillis() - t0
+            )
+        }
+    }
+
+    private suspend fun resolveEmbedPlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val low = url.lowercase()
+        val isComplexJsSpa = JS_ONLY_EMBED_HOSTS.any { low.contains(it) }
+
+        if ((!isComplexJsSpa && overrideMode != StreamEngineOverride.FORCE_WEBVIEW) ||
+            overrideMode == StreamEngineOverride.FORCE_TURBO_NATIVE
+        ) {
+            val extracted = DooPlayMoviesRepository.extractDirectMediaFromEmbed(url, referer.ifBlank { url })
+            if (extracted != null && extracted.streamUrl.isNotBlank()) {
+                val streamUrl = extracted.streamUrl
+                val hdrs = buildHeaders(extracted.referer.ifBlank { url }, streamUrl)
+                if (streamUrl.contains(".m3u8", true)) {
+                    val proxied = OmniBeatLocalStreamProxy.registerHlsStream(streamUrl, hdrs)
+                    return AdaptiveStreamPlan(
+                        origin = MovieStreamOrigin.HLS_ADAPTIVE,
+                        transport = MovieStreamTransport.HLS_PROXY_NATIVE,
+                        originalUrl = url,
+                        playableUrl = proxied,
+                        fallbackEmbedUrl = url,
+                        referer = extracted.referer.ifBlank { url },
+                        headers = hdrs,
+                        strategyLabelHe = "חולץ HLS ישיר + Prefetch 3x",
+                        strategyLabelEn = "Extracted HLS + 3x Prefetch",
+                        probeLatencyMs = System.currentTimeMillis() - t0,
+                        detectedSubtitles = extracted.subtitleUrls
+                    )
+                } else {
+                    val proxied = OmniBeatLocalStreamProxy.registerDirectStream(streamUrl, hdrs)
+                    return AdaptiveStreamPlan(
+                        origin = MovieStreamOrigin.DIRECT_VIDEO,
+                        transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                        originalUrl = url,
+                        playableUrl = proxied,
+                        fallbackEmbedUrl = url,
+                        referer = extracted.referer.ifBlank { url },
+                        headers = hdrs,
+                        strategyLabelHe = "חולץ MP4 ישיר + פרוקסי טורבו",
+                        strategyLabelEn = "Extracted MP4 + Turbo Proxy",
+                        probeLatencyMs = System.currentTimeMillis() - t0,
+                        detectedSubtitles = extracted.subtitleUrls
+                    )
+                }
+            }
+        }
+
+        val hostTag = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("Embed")
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.EMBED_PLAYER,
+            transport = MovieStreamTransport.HARDENED_WEBVIEW,
+            originalUrl = url,
+            playableUrl = url,
+            fallbackEmbedUrl = url,
+            referer = referer,
+            strategyLabelHe = "מנוע Chromium מואץ ($hostTag)",
+            strategyLabelEn = "Hardened Chromium ($hostTag)",
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
+    private suspend fun resolveWebsitePlan(
+        url: String,
+        referer: String,
+        sourceBaseUrl: String,
+        overrideMode: StreamEngineOverride,
+        isHeadlessHint: Boolean,
+        depth: Int,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        if (depth == 0 && !isHeadlessHint && url.startsWith("http", true)) {
+            val probeCt = probeContentType(url, referer)
+            if (probeCt.startsWith("video/") || probeCt.contains("octet-stream") || probeCt.contains("matroska")) {
+                return resolveDirectVideoPlan(url, referer, overrideMode, t0)
+            }
+            if (probeCt.contains("mpegurl") || probeCt.contains("m3u8")) {
+                return resolveHlsPlan(url, referer, overrideMode, t0)
+            }
+            val extracted = DooPlayMoviesRepository.extractDirectMediaFromEmbed(url, referer.ifBlank { url })
+            if (extracted != null && extracted.streamUrl.isNotBlank()) {
+                return resolveOptimalPlan(
+                    rawUrl = extracted.streamUrl,
+                    referer = url,
+                    sourceBaseUrl = sourceBaseUrl,
+                    overrideMode = overrideMode,
+                    isHeadlessHint = false,
+                    depth = depth + 1
+                ).copy(detectedSubtitles = extracted.subtitleUrls)
+            }
+        }
+
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.WEBSITE_PAGE,
+            transport = MovieStreamTransport.HEADLESS_EXTRACTOR,
+            originalUrl = url,
+            playableUrl = url,
+            referer = referer.ifBlank { sourceBaseUrl },
+            strategyLabelHe = "חילוץ רקע חכם מאתר (ללא ממשק אתר)",
+            strategyLabelEn = "Smart Headless Site Extractor",
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
+    private fun probeContentType(url: String, referer: String): String {
+        return runCatching {
+            val rb = Request.Builder().url(url).header("Range", "bytes=0-1")
+            buildHeaders(referer, url).forEach { (k, v) -> rb.header(k, v) }
+            routerHttp.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful) "" else resp.header("Content-Type").orEmpty().lowercase()
+            }
+        }.getOrDefault("")
+    }
+
+    private fun buildHeaders(referer: String, url: String): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        map["User-Agent"] = DooPlayMoviesRepository.MOBILE_UA
+        if (referer.isNotBlank()) {
+            map["Referer"] = referer
+            runCatching {
+                val u = Uri.parse(referer)
+                if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) {
+                    map["Origin"] = "${u.scheme}://${u.authority}"
+                }
+            }
+        }
+        runCatching { CookieManager.getInstance().getCookie(url) }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { map["Cookie"] = it }
+        return map
     }
 }
