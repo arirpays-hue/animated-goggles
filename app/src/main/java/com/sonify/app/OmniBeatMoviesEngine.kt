@@ -1254,8 +1254,18 @@ object OmniBeatMoviesStore {
                 if (_sources.value.any { it.id == savedSrcId }) {
                     _activeSourceId.value = savedSrcId
                 }
-                _likedMovies.value = decodeMovies(p.getString("liked_movies_json", "[]").orEmpty())
-                _watchlist.value = decodeMovies(p.getString("watchlist_json", "[]").orEmpty())
+                val rawLiked = decodeMovies(p.getString("liked_movies_json", "[]").orEmpty())
+                val cleanLiked = rawLiked.filterNot { isSeriesOrEpisodeItem(it) }
+                _likedMovies.value = cleanLiked
+                if (cleanLiked.size != rawLiked.size) {
+                    p.edit().putString("liked_movies_json", encodeMovies(cleanLiked)).apply()
+                }
+                val rawWatchlist = decodeMovies(p.getString("watchlist_json", "[]").orEmpty())
+                val cleanWatchlist = rawWatchlist.filterNot { isSeriesOrEpisodeItem(it) }
+                _watchlist.value = cleanWatchlist
+                if (cleanWatchlist.size != rawWatchlist.size) {
+                    p.edit().putString("watchlist_json", encodeMovies(cleanWatchlist)).apply()
+                }
                 val decodedDownloads = decodeDownloads(p.getString("downloaded_movies_json", "[]").orEmpty())
                     .filter { rec ->
                         rec.videoFilePath.isNotBlank() && File(rec.videoFilePath).let { it.exists() && it.length() > 1024L }
@@ -1274,7 +1284,12 @@ object OmniBeatMoviesStore {
                         }
                     }
                 }
-                _continueWatching.value = decodeContinue(p.getString("continue_json", "[]").orEmpty())
+                val rawContinue = decodeContinue(p.getString("continue_json", "[]").orEmpty())
+                val cleanContinue = rawContinue.filterNot { isSeriesOrEpisodeItem(it.movie) }
+                _continueWatching.value = cleanContinue
+                if (cleanContinue.size != rawContinue.size) {
+                    p.edit().putString("continue_json", encodeContinue(cleanContinue)).apply()
+                }
                 _subtitleStyle.value = MovieSubtitleStylePrefs(
                     enabled = p.getBoolean("sub_enabled", true),
                     fontSizeSp = p.getFloat("sub_size", 18f).coerceIn(13f, 32f),
@@ -1418,17 +1433,35 @@ object OmniBeatMoviesStore {
         return true
     }
 
+    fun isSeriesOrEpisodeItem(movie: MovieItem): Boolean {
+        if (movie.isSeries) return true
+        val src = movie.sourceId.lowercase()
+        if (src.contains("series") || src.contains("_tv")) return true
+        val idLow = movie.id.lowercase()
+        if (Regex("""_s\d+e\d+$""").containsMatchIn(idLow)) return true
+        val u = movie.pageUrl.lowercase()
+        if (u.contains("/sdarot") || u.contains("/tvshows/") || u.contains("/series/") ||
+            u.contains("/episodes/") || u.contains("/seasons/")
+        ) return true
+        if (movie.title.contains("עונה ") && movie.title.contains("פרק ")) return true
+        return false
+    }
+
     fun saveWatchProgress(context: Context, movie: MovieItem, positionSec: Long, durationSec: Long, serverIndex: Int = 0) {
+        if (isSeriesOrEpisodeItem(movie)) {
+            OmniBeatSeriesStore.updateActiveEpisodeProgress(context, movie, positionSec, durationSec)
+            return
+        }
         ensureLoaded(context)
         val entry = MovieContinueEntry(
-            movie = movie,
+            movie = movie.copy(isSeries = false),
             positionSec = positionSec.coerceAtLeast(0L),
             durationSec = durationSec.coerceAtLeast(0L),
             serverIndex = serverIndex,
             updatedAtMs = System.currentTimeMillis()
         )
         val next = (listOf(entry) + _continueWatching.value.filterNot {
-            it.movie.id == movie.id || it.movie.pageUrl == movie.pageUrl
+            it.movie.id == movie.id || it.movie.pageUrl == movie.pageUrl || isSeriesOrEpisodeItem(it.movie)
         }).take(25)
         _continueWatching.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -3720,6 +3753,236 @@ object OmniBeatMovieDownloadManager {
 }
 
 // =====================================================================
+// SMART PARALLEL STREAMING SERVER HEALTH & RANKING ENGINE
+// Probes all candidate servers concurrently (~3s total budget), filters out
+// dead/unavailable servers (404, 5xx, MEDIA NOT FOUND, dead inner iframes),
+// caches verified status for 10 min, and learns host reliability live.
+// =====================================================================
+object OmniBeatServerHealthEngine {
+    private data class CachedHealth(
+        val alive: Boolean,
+        val latencyMs: Long,
+        val checkedAtMs: Long,
+        val hardDead: Boolean = false
+    )
+
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val HOST_PENALTY_TTL_MS = 3 * 60 * 1000L
+
+    private val urlCache = ConcurrentHashMap<String, CachedHealth>()
+    private val hostFails = ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val hostWins = ConcurrentHashMap<String, Int>()
+
+    private val fastHttp: OkHttpClient by lazy {
+        val disp = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 6
+        }
+        OkHttpClient.Builder()
+            .dispatcher(disp)
+            .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+            .connectTimeout(2_600, TimeUnit.MILLISECONDS)
+            .readTimeout(3_000, TimeUnit.MILLISECONDS)
+            .callTimeout(3_600, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private val DEAD_SIGNATURES = listOf(
+        "media not found", "movie not found", "video not found", "not found!",
+        "this media is unavailable", "this content is unavailable", "this movie is not available",
+        "this video is unavailable", "this video does not exist", "we couldn't find this content",
+        "couldn't find this content", "could not find this content", "no sources found",
+        "no streams found", "no servers found", "source not found", "file was deleted",
+        "content not available", "404 not found", "error 404", "page not found",
+        "file not found", "error code 522", "error code 521", "error code 520",
+        "502 bad gateway", "origin is unreachable", "web server is down",
+        "connection timed out", "account suspended", "domain is parked"
+    )
+
+    private fun hostOf(url: String): String =
+        runCatching { Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+
+    fun reportPlaybackFailure(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        urlCache[clean] = CachedHealth(alive = false, latencyMs = 9_999L, checkedAtMs = System.currentTimeMillis(), hardDead = true)
+        val h = hostOf(clean)
+        if (h.isNotBlank()) {
+            val prev = hostFails[h]?.first ?: 0
+            hostFails[h] = (prev + 1).coerceAtMost(10) to System.currentTimeMillis()
+        }
+    }
+
+    fun reportPlaybackSuccess(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        val prev = urlCache[clean]
+        urlCache[clean] = CachedHealth(alive = true, latencyMs = prev?.latencyMs ?: 350L, checkedAtMs = System.currentTimeMillis())
+        val h = hostOf(clean)
+        if (h.isNotBlank()) {
+            hostFails.remove(h)
+            hostWins[h] = ((hostWins[h] ?: 0) + 1).coerceAtMost(20)
+        }
+    }
+
+    private fun hostPenaltyScore(host: String): Int {
+        val entry = hostFails[host] ?: return 0
+        if (System.currentTimeMillis() - entry.second > HOST_PENALTY_TTL_MS) {
+            hostFails.remove(host)
+            return 0
+        }
+        return entry.first * 140
+    }
+
+    suspend fun filterAndRankServers(
+        servers: List<MovieServerOption>,
+        referer: String,
+        sourceBaseUrl: String
+    ): List<MovieServerOption> = withContext(Dispatchers.IO) {
+        if (servers.size <= 1) return@withContext servers
+
+        val headless = servers.filter { it.isHeadlessPageExtractor }
+        val candidates = servers.filterNot { it.isHeadlessPageExtractor }
+        if (candidates.isEmpty()) return@withContext servers
+
+        val probed = coroutineScope {
+            candidates.mapIndexed { origIdx, srv ->
+                async(Dispatchers.IO) {
+                    val target = srv.directStreamUrl.ifBlank { srv.embedUrl }
+                    if (target.isBlank() || !OmniBeatSecurityGuard.isSafePublicHttpUrl(target)) {
+                        return@async Triple(srv, CachedHealth(false, 9_999L, System.currentTimeMillis(), true), origIdx)
+                    }
+                    val health = probeServerUrl(
+                        url = target,
+                        isDirectStream = srv.directStreamUrl.isNotBlank(),
+                        referer = referer
+                    )
+                    Triple(srv, health, origIdx)
+                }
+            }.awaitAll()
+        }
+
+        val aliveRanked = probed
+            .filter { (_, h, _) -> h.alive }
+            .sortedByDescending { (srv, h, origIdx) ->
+                val target = srv.directStreamUrl.ifBlank { srv.embedUrl }
+                val host = hostOf(target)
+                val isDirect = srv.directStreamUrl.isNotBlank()
+                val isHebrewSource = srv.langLabel.contains("עברית") || srv.id.startsWith("gdrive_") || srv.id.startsWith("dp_") || srv.id.startsWith("iframe_")
+                val baseScore = when {
+                    isDirect -> 1_200
+                    isHebrewSource -> 1_050
+                    else -> 800 - (origIdx * 12)
+                }
+                val latencyPenalty = (h.latencyMs / 18L).toInt().coerceAtMost(300)
+                val failPenalty = hostPenaltyScore(host)
+                val winBonus = (hostWins[host] ?: 0) * 35
+                baseScore - latencyPenalty - failPenalty + winBonus
+            }
+            .map { it.first }
+
+        // Safety fallback if every host timed out temporarily (keep non-hardDead servers only)
+        val finalDirect = if (aliveRanked.isNotEmpty()) {
+            aliveRanked
+        } else {
+            probed.filterNot { it.second.hardDead }.map { it.first }.take(3).ifEmpty { candidates.take(2) }
+        }
+
+        val keepHeadlessFirst = headless.isNotEmpty() && servers.firstOrNull()?.isHeadlessPageExtractor == true
+        if (keepHeadlessFirst) headless + finalDirect else finalDirect + headless
+    }
+
+    private fun probeServerUrl(
+        url: String,
+        isDirectStream: Boolean,
+        referer: String,
+        hopsLeft: Int = 1
+    ): CachedHealth {
+        val now = System.currentTimeMillis()
+        urlCache[url]?.let { cached ->
+            if (now - cached.checkedAtMs < CACHE_TTL_MS) return cached
+        }
+        val t0 = System.currentTimeMillis()
+        val res = runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .header("Accept", if (isDirectStream) "*/*" else "text/html,application/xhtml+xml,*/*;q=0.8")
+            if (isDirectStream) rb.header("Range", "bytes=0-1023")
+            if (referer.isNotBlank()) rb.header("Referer", referer)
+            runCatching { CookieManager.getInstance().getCookie(url) }
+                .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
+
+            fastHttp.newCall(rb.build()).execute().use { resp ->
+                val lat = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                val code = resp.code
+                if (code == 404 || code == 410 || code == 451 || code in 500..599) {
+                    return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = true)
+                }
+                if (code == 403 && !url.contains("drive.google.com", true)) {
+                    val srvHdr = resp.header("Server").orEmpty().lowercase()
+                    val isCfChallenge = srvHdr.contains("cloudflare") && resp.header("cf-mitigated").orEmpty().contains("challenge", true)
+                    return@use CachedHealth(alive = isCfChallenge, latencyMs = lat + 900L, checkedAtMs = now, hardDead = !isCfChallenge)
+                }
+                if (!resp.isSuccessful && code != 206) {
+                    return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = false)
+                }
+
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (isDirectStream) {
+                    val isErrorHtml = ct.contains("text/html") && !url.contains("drive.google.com", true)
+                    return@use CachedHealth(alive = !isErrorHtml, latencyMs = lat, checkedAtMs = now, hardDead = isErrorHtml)
+                }
+
+                if (!ct.contains("html") && !ct.contains("text/plain") && !ct.contains("json")) {
+                    return@use CachedHealth(alive = true, latencyMs = lat, checkedAtMs = now)
+                }
+
+                val body = resp.body?.string().orEmpty().take(42_000)
+                if (body.length < 40) {
+                    return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = true)
+                }
+
+                val visibleText = body
+                    .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""<[^>]+>"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .lowercase()
+
+                if (DEAD_SIGNATURES.any { visibleText.contains(it) }) {
+                    return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = true)
+                }
+
+                // Follow 1 inner player iframe hop (e.g. vidsrcme.ru -> cloudnestra.com/rcp/...)
+                if (hopsLeft > 0) {
+                    val iframeM = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(body)
+                    val rawInner = iframeM?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    if (rawInner.isNotBlank() && !rawInner.startsWith("about:", true) && !rawInner.startsWith("javascript:", true)) {
+                        val absInner = DooPlayMoviesRepository.resolveUrl(rawInner, resp.request.url.toString())
+                        if (absInner.startsWith("http", true) && !absInner.contains("cloudflare", true) && !absInner.contains("challenge", true)) {
+                            val innerRes = probeServerUrl(absInner, false, resp.request.url.toString(), hopsLeft - 1)
+                            if (!innerRes.alive && innerRes.hardDead) {
+                                return@use CachedHealth(alive = false, latencyMs = lat + innerRes.latencyMs, checkedAtMs = now, hardDead = true)
+                            }
+                        }
+                    }
+                }
+                CachedHealth(alive = true, latencyMs = lat, checkedAtMs = now)
+            }
+        }.getOrElse {
+            CachedHealth(alive = false, latencyMs = 9_999L, checkedAtMs = now, hardDead = false)
+        }
+
+        urlCache[url] = res
+        return res
+    }
+}
+
+// =====================================================================
 // DOOPLAY / WORDPRESS STREAMING SCRAPER, API RESOLVER & POSTER CACHE
 // =====================================================================
 object DooPlayMoviesRepository {
@@ -4126,11 +4389,16 @@ object DooPlayMoviesRepository {
                 embedUrl = movie.pageUrl,
                 isHeadlessPageExtractor = true
             )
+            val rankedFallback = OmniBeatServerHealthEngine.filterAndRankServers(
+                servers = finalFallback,
+                referer = movie.pageUrl,
+                sourceBaseUrl = base
+            )
             return@withContext MovieDetailData(
                 movie = movie,
                 synopsis = movie.synopsis,
                 genres = movie.genres,
-                servers = finalFallback,
+                servers = rankedFallback,
                 imdbId = fallbackImdb,
                 tmdbId = fallbackTmdb,
                 isFallbackWebPageOnly = fallbackEmbeds.isEmpty()
@@ -4254,13 +4522,19 @@ object DooPlayMoviesRepository {
             genres = genres
         )
 
+        val filteredServers = OmniBeatServerHealthEngine.filterAndRankServers(
+            servers = resolvedServers,
+            referer = movie.pageUrl,
+            sourceBaseUrl = base
+        )
+
         MovieDetailData(
             movie = enrichedMovie,
             synopsis = synopsis,
             durationLabel = duration,
             cast = cast,
             genres = genres,
-            servers = resolvedServers,
+            servers = filteredServers,
             relatedMovies = related,
             detectedSubtitles = inlineSubs,
             requiresSourceLogin = requiresLogin && !hasDirectHebrewSource && !loggedIn,
