@@ -1462,8 +1462,15 @@ object DooPlayMoviesRepository {
         val base = source.baseUrl.trimEnd('/')
         val html = httpGet(movie.pageUrl, referer = "$base/")
         if (html == null) {
-            val fallbackImdb = resolveImdbIdBest(movie.originalTitle, movie.title, movie.year)
-            val fallbackEmbeds = buildDirectEmbedServers(fallbackImdb, "", movie.isSeries)
+            val (fallbackImdb, fallbackTmdb) = resolveMediaIdsBest(
+                originalTitle = movie.originalTitle,
+                hebrewTitle = movie.title,
+                year = movie.year,
+                isSeries = movie.isSeries,
+                existingImdb = "",
+                existingTmdb = ""
+            )
+            val fallbackEmbeds = buildDirectEmbedServers(fallbackImdb, fallbackTmdb, movie.isSeries)
             val finalFallback = fallbackEmbeds + MovieServerOption(
                 id = "headless_dooplay_extractor",
                 label = "חילוץ רקע מהמקור (עברית)",
@@ -1478,6 +1485,7 @@ object DooPlayMoviesRepository {
                 genres = movie.genres,
                 servers = finalFallback,
                 imdbId = fallbackImdb,
+                tmdbId = fallbackTmdb,
                 isFallbackWebPageOnly = fallbackEmbeds.isEmpty()
             )
         }
@@ -1497,7 +1505,7 @@ object DooPlayMoviesRepository {
 
         val requiresLogin = detectLoginWall(html)
         var imdbId = extractImdbId(html)
-        val tmdbId = extractTmdbId(html)
+        var tmdbId = extractTmdbId(html)
 
         // 1. Direct .mp4/.m3u8 streams & Google Drive file links embedded directly in HTML
         val resolvedServers = mutableListOf<MovieServerOption>()
@@ -1545,9 +1553,18 @@ object DooPlayMoviesRepository {
 
         val hasDirectHebrewSource = resolvedServers.isNotEmpty()
 
-        // 4. Resolve IMDb ID reliably (English original title -> IMDb suggestion -> Wikidata EN/HE)
-        if (imdbId.isBlank()) {
-            imdbId = resolveImdbIdBest(originalTitle, movie.title, year)
+        // 4. Resolve BOTH IMDb ID & TMDb ID reliably (so TMDb-only servers like VidLink/Videasy always get real TMDb IDs!)
+        if (imdbId.isBlank() || tmdbId.isBlank()) {
+            val (resolvedImdb, resolvedTmdb) = resolveMediaIdsBest(
+                originalTitle = originalTitle,
+                hebrewTitle = movie.title,
+                year = year,
+                isSeries = movie.isSeries,
+                existingImdb = imdbId,
+                existingTmdb = tmdbId
+            )
+            if (imdbId.isBlank()) imdbId = resolvedImdb
+            if (tmdbId.isBlank()) tmdbId = resolvedTmdb
         }
 
         // 5. Add clean fullscreen Direct HD Embed Servers (ZERO DooPlay website, pure black fullscreen video player!)
@@ -1891,9 +1908,16 @@ object DooPlayMoviesRepository {
     }
 
     private fun extractTmdbId(html: String): String {
-        val m = Regex("""themoviedb\.org/(?:movie|tv)/(\d{2,9})""", RegexOption.IGNORE_CASE).find(html)
-            ?: Regex("""data-tmdb=["'](\d{2,9})["']""", RegexOption.IGNORE_CASE).find(html)
-        return m?.groupValues?.getOrNull(1).orEmpty()
+        val patterns = listOf(
+            Regex("""themoviedb\.org/(?:movie|tv)/(\d{2,9})""", RegexOption.IGNORE_CASE),
+            Regex("""data-tmdb=["'](\d{2,9})["']""", RegexOption.IGNORE_CASE),
+            Regex("""["']tmdb_?id["']\s*[:=]\s*["']?(\d{2,9})["']?""", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(html)
+            if (m != null) return m.groupValues[1]
+        }
+        return ""
     }
 
     private fun extractDirectDriveAndStreamLinks(html: String, base: String): List<MovieServerOption> {
@@ -1938,17 +1962,74 @@ object DooPlayMoviesRepository {
         return out
     }
 
-    private fun resolveImdbIdBest(originalTitle: String, hebrewTitle: String, year: String): String {
+    private fun resolveMediaIdsBest(
+        originalTitle: String,
+        hebrewTitle: String,
+        year: String,
+        isSeries: Boolean,
+        existingImdb: String,
+        existingTmdb: String
+    ): Pair<String, String> {
+        var imdb = existingImdb
+        var tmdb = existingTmdb
         val englishCandidate = originalTitle.takeIf { it.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } }.orEmpty()
-        if (englishCandidate.isNotBlank()) {
-            resolveImdbIdQuick(englishCandidate, year).takeIf { it.isNotBlank() }?.let { return it }
-            resolveImdbIdViaWikidata(englishCandidate, "en").takeIf { it.isNotBlank() }?.let { return it }
+
+        // 1. IMDb public suggestion API (fast & year-aware)
+        if (imdb.isBlank() && englishCandidate.isNotBlank()) {
+            imdb = resolveImdbIdQuick(englishCandidate, year)
         }
-        resolveImdbIdViaWikidata(hebrewTitle, "he").takeIf { it.isNotBlank() }?.let { return it }
-        if (englishCandidate.isBlank()) {
-            resolveImdbIdQuick(hebrewTitle, year).takeIf { it.isNotBlank() }?.let { return it }
+
+        // 2. TMDb public search (gives exact TMDb numeric ID required by VidLink / Videasy!)
+        if (tmdb.isBlank()) {
+            if (englishCandidate.isNotBlank()) {
+                tmdb = resolveTmdbIdPublicSearch(englishCandidate, year, isSeries)
+            }
+            if (tmdb.isBlank() && hebrewTitle.isNotBlank()) {
+                tmdb = resolveTmdbIdPublicSearch(hebrewTitle, year, isSeries)
+            }
         }
-        return ""
+
+        // 3. Wikidata lookup (gives BOTH P345=IMDb & P4947/P4983=TMDb in one shot!)
+        if (imdb.isBlank() || tmdb.isBlank()) {
+            val wd = if (englishCandidate.isNotBlank()) {
+                resolveIdsViaWikidata(englishCandidate, "en", isSeries)
+            } else {
+                "" to ""
+            }
+            if (imdb.isBlank()) imdb = wd.first
+            if (tmdb.isBlank()) tmdb = wd.second
+        }
+        if (imdb.isBlank() || tmdb.isBlank()) {
+            val wdHe = resolveIdsViaWikidata(hebrewTitle, "he", isSeries)
+            if (imdb.isBlank()) imdb = wdHe.first
+            if (tmdb.isBlank()) tmdb = wdHe.second
+        }
+        if (imdb.isBlank() && englishCandidate.isBlank()) {
+            imdb = resolveImdbIdQuick(hebrewTitle, year)
+        }
+        return imdb to tmdb
+    }
+
+    private fun resolveTmdbIdPublicSearch(queryTitle: String, year: String, isSeries: Boolean): String {
+        val clean = queryTitle.trim()
+        if (clean.length < 2) return ""
+        val media = if (isSeries) "tv" else "movie"
+        val enc = URLEncoder.encode(clean, "UTF-8")
+        val html = httpGet("https://www.themoviedb.org/search/$media?query=$enc") ?: return ""
+        val cardRegex = Regex("""href=["']/$media/(\d{2,9})(?:-[^"']*)?["']""", RegexOption.IGNORE_CASE)
+        var firstId = ""
+        for (m in cardRegex.findAll(html)) {
+            val id = m.groupValues[1]
+            if (firstId.isBlank()) firstId = id
+            if (year.isNotBlank()) {
+                val windowEnd = (m.range.last + 420).coerceAtMost(html.length)
+                val snippet = html.substring(m.range.first, windowEnd)
+                if (snippet.contains(year)) return id
+            } else {
+                return id
+            }
+        }
+        return firstId
     }
 
     private fun resolveImdbIdQuick(queryTitle: String, year: String): String {
@@ -1977,14 +2058,14 @@ object DooPlayMoviesRepository {
         }.getOrDefault("")
     }
 
-    private fun resolveImdbIdViaWikidata(title: String, lang: String): String {
+    private fun resolveIdsViaWikidata(title: String, lang: String, isSeries: Boolean): Pair<String, String> {
         val clean = title.trim()
-        if (clean.length < 2) return ""
+        if (clean.length < 2) return "" to ""
         val enc = URLEncoder.encode(clean, "UTF-8")
         val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$enc&language=$lang&format=json&limit=5")
-            ?: return ""
+            ?: return "" to ""
         return runCatching {
-            val arr = JSONObject(searchRaw).optJSONArray("search") ?: return@runCatching ""
+            val arr = JSONObject(searchRaw).optJSONArray("search") ?: return@runCatching ("" to "")
             val qIds = mutableListOf<String>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -1998,150 +2079,126 @@ object DooPlayMoviesRepository {
                     }
                 }
             }
-            if (qIds.isEmpty()) return@runCatching ""
+            if (qIds.isEmpty()) return@runCatching ("" to "")
             val joined = qIds.take(5).joinToString("|")
             val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$joined&props=claims&format=json")
-                ?: return@runCatching ""
-            val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching ""
+                ?: return@runCatching ("" to "")
+            val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching ("" to "")
+            val tmdbProp = if (isSeries) "P4983" else "P4947"
+            var foundImdb = ""
+            var foundTmdb = ""
             for (qid in qIds.take(5)) {
-                val p345 = entities.optJSONObject(qid)
-                    ?.optJSONObject("claims")
-                    ?.optJSONArray("P345")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("mainsnak")
-                    ?.optJSONObject("datavalue")
-                    ?.optString("value")
-                    ?.trim()
-                    .orEmpty()
-                if (p345.startsWith("tt")) return@runCatching p345
+                val claims = entities.optJSONObject(qid)?.optJSONObject("claims") ?: continue
+                if (foundImdb.isBlank()) {
+                    val p345 = claims.optJSONArray("P345")
+                        ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                        ?.optString("value")?.trim().orEmpty()
+                    if (p345.startsWith("tt")) foundImdb = p345
+                }
+                if (foundTmdb.isBlank()) {
+                    val pTmdb = claims.optJSONArray(tmdbProp)
+                        ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                        ?.optString("value")?.trim().orEmpty()
+                    if (pTmdb.all { it.isDigit() } && pTmdb.length >= 2) foundTmdb = pTmdb
+                }
+                if (foundImdb.isNotBlank() && foundTmdb.isNotBlank()) break
             }
-            ""
-        }.getOrDefault("")
+            foundImdb to foundTmdb
+        }.getOrDefault("" to "")
     }
 
     private fun buildDirectEmbedServers(imdbId: String, tmdbId: String, isSeries: Boolean): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
         val media = if (isSeries) "tv" else "movie"
-        if (imdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrc_xyz_$imdbId",
-                    label = "שרת ישיר 1 (VidSrc HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.xyz/embed/$media/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrc_icu_$imdbId",
-                    label = "שרת ישיר 2 (VidSrc ICU)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.icu/embed/$media/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidlink_$imdbId",
-                    label = "שרת ישיר 3 (VidLink HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidlink.pro/$media/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_autoembed_$imdbId",
-                    label = "שרת ישיר 4 (AutoEmbed)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://player.autoembed.cc/embed/$media/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_multiembed_$imdbId",
-                    label = "שרת ישיר 5 (SuperEmbed)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://multiembed.mov/?video_id=$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_2embed_$imdbId",
-                    label = "שרת ישיר 6 (2Embed)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://www.2embed.cc/embed/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrc_cc_$imdbId",
-                    label = "שרת ישיר 7 (VidSrc CC)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$imdbId"
-                )
-            )
-        } else if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrc_tmdb_$tmdbId",
-                    label = "שרת ישיר 1 (VidSrc HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.xyz/embed/$media?tmdb=$tmdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrc_icu_tmdb_$tmdbId",
-                    label = "שרת ישיר 2 (VidSrc ICU)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.icu/embed/$media/$tmdbId"
-                )
-            )
+        val bestAnyId = tmdbId.ifBlank { imdbId }
+        val bestImdbFirst = imdbId.ifBlank { tmdbId }
+        if (bestAnyId.isBlank()) return out
+
+        // 1. TMDb-native ad-free HD players (ONLY use verified numeric TMDb ID so they never show "Couldn't Find This Content"!)
+        if (tmdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
                     id = "direct_vidlink_tmdb_$tmdbId",
-                    label = "שרת ישיר 3 (VidLink HD)",
+                    label = "שרת ישיר 1 (VidLink HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
-                    embedUrl = "https://vidlink.pro/$media/$tmdbId"
+                    embedUrl = "https://vidlink.pro/$media/$tmdbId?autoplay=true&title=false"
                 )
             )
             out.add(
                 MovieServerOption(
-                    id = "direct_autoembed_tmdb_$tmdbId",
-                    label = "שרת ישיר 4 (AutoEmbed)",
+                    id = "direct_videasy_tmdb_$tmdbId",
+                    label = "שרת ישיר 2 (Videasy HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
-                    embedUrl = "https://player.autoembed.cc/embed/$media/$tmdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_multiembed_tmdb_$tmdbId",
-                    label = "שרת ישיר 5 (SuperEmbed)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_vidsrccc_tmdb_$tmdbId",
-                    label = "שרת ישיר 6 (VidSrc CC)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$tmdbId"
+                    embedUrl = "https://player.videasy.net/$media/$tmdbId"
                 )
             )
         }
+
+        // 2. Dual-ID reliable HD embed mirrors
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_xyz_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (VidSrc HD)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = if (imdbId.isNotBlank()) {
+                    "https://vidsrc.xyz/embed/$media/$imdbId"
+                } else {
+                    "https://vidsrc.xyz/embed/$media?tmdb=$tmdbId"
+                }
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_icu_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_autoembed_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (AutoEmbed)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://player.autoembed.cc/embed/$media/$bestAnyId"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_multiembed_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (SuperEmbed)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = if (tmdbId.isNotBlank()) {
+                    "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
+                } else {
+                    "https://multiembed.mov/?video_id=$imdbId"
+                }
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrcme_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (VidSrc Mirror)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://vidsrcme.ru/embed/$media/$bestImdbFirst"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_2embed_$bestImdbFirst",
+                label = "שרת ישיר ${out.size + 1} (2Embed)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://www.2embed.cc/embed/$bestImdbFirst"
+            )
+        )
         return out
     }
 
