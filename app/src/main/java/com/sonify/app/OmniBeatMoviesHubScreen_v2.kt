@@ -6834,18 +6834,23 @@ private fun CinemaToolChip(
 // =====================================================================
 private const val OMNI_AUTO_GOOGLE_LOGIN_JS = """
 (function() {
-    if (window.__omniAutoGoogleDone) return;
     var hostLow = (location.hostname || '').toLowerCase();
     if (hostLow.indexOf('google.com') !== -1 || hostLow.indexOf('google.co.') !== -1 || hostLow.indexOf('youtube.com') !== -1) {
-        return;
+        return 'ON_GOOGLE';
     }
+    var urlLow = (location.href || '').toLowerCase();
+    if (urlLow.indexOf('lostpassword') !== -1 || urlLow.indexOf('resetpass') !== -1 ||
+        urlLow.indexOf('action=rp') !== -1 || urlLow.indexOf('action=register') !== -1) {
+        return 'LOGIN_FORM_READY';
+    }
+    if (window.__omniAutoGoogleDone) return 'DONE';
 
     // Intercept popup window.open() used by WordPress social login plugins (e.g. Nextend) and navigate in-place
     try {
         window.open = function(url) {
             if (url && typeof url === 'string') {
                 var uLow = url.toLowerCase();
-                if (uLow.indexOf('google') !== -1 || uLow.indexOf('login') !== -1 || uLow.indexOf('oauth') !== -1 || url.charAt(0) === '/') {
+                if (uLow.indexOf('google') !== -1 || uLow.indexOf('oauth') !== -1 || uLow.indexOf('loginsocial') !== -1) {
                     window.location.href = url;
                 }
             }
@@ -6853,13 +6858,12 @@ private const val OMNI_AUTO_GOOGLE_LOGIN_JS = """
         };
     } catch(e) {}
 
-    var modalOpened = false;
-
     function isGoodGoogleHref(href) {
         if (!href) return false;
         var l = href.toLowerCase();
         if (l.indexOf('javascript:') === 0 || l === '#') return false;
         if (l.indexOf('drive.google.com') !== -1 || l.indexOf('play.google.com') !== -1 || l.indexOf('fonts.google') !== -1) return false;
+        if (l.indexOf('lostpassword') !== -1 || l.indexOf('resetpass') !== -1 || l.indexOf('logout') !== -1) return false;
         return l.indexOf('accounts.google.com') !== -1 ||
             l.indexOf('loginsocial=google') !== -1 ||
             l.indexOf('provider=google') !== -1 ||
@@ -6868,111 +6872,99 @@ private const val OMNI_AUTO_GOOGLE_LOGIN_JS = """
             l.indexOf('google_oauth') !== -1 ||
             l.indexOf('google-login') !== -1 ||
             l.indexOf('/auth/google') !== -1 ||
-            l.indexOf('/login/google') !== -1;
+            l.indexOf('/login/google') !== -1 ||
+            l.indexOf('heateor_sss') !== -1;
     }
 
-    function tryTriggerGoogle() {
-        if (window.__omniAutoGoogleDone) return true;
-
-        // 1. Direct selector match for WordPress / Nextend / Social Login Google buttons
-        var selectors = [
-            'a[href*="loginSocial=google" i]',
-            'a[href*="accounts.google.com" i]',
-            'a[href*="provider=google" i]',
-            'a[href*="social_login=google" i]',
-            'a[href*="oauthredirect" i][href*="google" i]',
-            '[data-provider="google" i]',
-            '.nsl-button-google',
-            'a.nsl-button[data-provider="google" i]',
-            '.the_champ_google_login',
-            '.wp-social-login-provider-google',
-            'button[class*="google" i]',
-            'a[class*="google" i][class*="login" i]',
-            'a[class*="google" i][class*="btn" i]',
-            'a[class*="google" i][class*="social" i]',
-            '[id*="google-login" i]',
-            '[id*="google_login" i]'
-        ];
-        for (var s = 0; s < selectors.length; s++) {
-            var el = document.querySelector(selectors[s]);
-            if (el) {
-                var href = el.getAttribute && el.getAttribute('href');
-                if (href && isGoodGoogleHref(href)) {
-                    window.__omniAutoGoogleDone = true;
-                    window.location.href = href;
-                    return true;
-                }
-                if (typeof el.click === 'function') {
-                    window.__omniAutoGoogleDone = true;
-                    el.click();
-                    return true;
-                }
-            }
-        }
-
-        // 2. Text & aria-label scan on visible links/buttons
-        var clickables = document.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"]');
-        for (var i = 0; i < clickables.length; i++) {
-            var c = clickables[i];
-            var hrefC = (c.getAttribute && c.getAttribute('href')) || '';
-            if (isGoodGoogleHref(hrefC)) {
+    // 1. Direct selector match for WordPress / Nextend / Social Login Google buttons
+    var selectors = [
+        'a[href*="loginSocial=google" i]',
+        'a[href*="accounts.google.com" i]',
+        'a[href*="provider=google" i]',
+        'a[href*="social_login=google" i]',
+        'a[href*="oauthredirect" i][href*="google" i]',
+        '[data-provider="google" i]',
+        '.nsl-button-google',
+        'a.nsl-button[data-provider="google" i]',
+        '.the_champ_google_login',
+        '.heateor_sss_google_login',
+        '.wp-social-login-provider-google',
+        'button[class*="google" i]',
+        'a[class*="google" i][class*="login" i]',
+        'a[class*="google" i][class*="btn" i]',
+        'a[class*="google" i][class*="social" i]',
+        '[id*="google-login" i]',
+        '[id*="google_login" i]'
+    ];
+    for (var s = 0; s < selectors.length; s++) {
+        var el = document.querySelector(selectors[s]);
+        if (el) {
+            var href = el.getAttribute && el.getAttribute('href');
+            if (href && isGoodGoogleHref(href)) {
                 window.__omniAutoGoogleDone = true;
-                window.location.href = hrefC;
-                return true;
+                window.location.href = href;
+                return 'GOOGLE_TRIGGERED';
             }
-            var txt = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || '') + '').trim();
-            var lowTxt = txt.toLowerCase();
-            if (txt.length > 0 && txt.length < 70 && (lowTxt.indexOf('google') !== -1 || txt.indexOf('גוגל') !== -1)) {
-                var lowHref = hrefC.toLowerCase();
-                if (lowHref.indexOf('drive.google.com') === -1 && lowHref.indexOf('play.google.com') === -1) {
-                    window.__omniAutoGoogleDone = true;
-                    if (hrefC && hrefC.indexOf('http') === 0) {
-                        window.location.href = hrefC;
-                    } else if (typeof c.click === 'function') {
-                        c.click();
-                    }
-                    return true;
-                }
+            if (typeof el.click === 'function') {
+                window.__omniAutoGoogleDone = true;
+                el.click();
+                return 'GOOGLE_TRIGGERED';
             }
         }
+    }
 
-        // 3. If login modal/form isn't open yet, open it once and let retries click Google
-        if (!modalOpened) {
-            var loginTriggers = [
-                '.clicklogin',
-                '.dt_user a',
-                'a[href*="action=login"]',
-                'a[href*="wp-login.php"]',
-                'a.login',
-                'button.login'
-            ];
-            for (var k = 0; k < loginTriggers.length; k++) {
-                var trig = document.querySelector(loginTriggers[k]);
-                if (trig) {
-                    modalOpened = true;
-                    try { trig.click(); } catch(e) {}
-                    return false;
+    // 2. Text & aria-label scan on visible links/buttons
+    var clickables = document.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"]');
+    for (var i = 0; i < clickables.length; i++) {
+        var c = clickables[i];
+        var hrefC = (c.getAttribute && c.getAttribute('href')) || '';
+        if (isGoodGoogleHref(hrefC)) {
+            window.__omniAutoGoogleDone = true;
+            window.location.href = hrefC;
+            return 'GOOGLE_TRIGGERED';
+        }
+        var txt = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || '') + '').trim();
+        var lowTxt = txt.toLowerCase();
+        if (txt.length > 0 && txt.length < 70 && (lowTxt.indexOf('google') !== -1 || txt.indexOf('גוגל') !== -1)) {
+            var lowHref = hrefC.toLowerCase();
+            if (lowHref.indexOf('drive.google.com') === -1 && lowHref.indexOf('play.google.com') === -1 &&
+                lowHref.indexOf('lostpassword') === -1) {
+                window.__omniAutoGoogleDone = true;
+                if (hrefC && hrefC.indexOf('http') === 0) {
+                    window.location.href = hrefC;
+                } else if (typeof c.click === 'function') {
+                    c.click();
                 }
-            }
-            for (var m = 0; m < clickables.length; m++) {
-                var t2 = ((clickables[m].innerText || '') + '').trim();
-                var l2 = t2.toLowerCase();
-                if (t2.length > 0 && t2.length < 28 && (t2 === 'התחבר' || t2 === 'התחברות' || t2 === 'כניסה' || l2 === 'login' || l2 === 'sign in')) {
-                    modalOpened = true;
-                    try { clickables[m].click(); } catch(e) {}
-                    return false;
-                }
+                return 'GOOGLE_TRIGGERED';
             }
         }
-        return false;
     }
 
-    if (!tryTriggerGoogle()) {
-        setTimeout(tryTriggerGoogle, 300);
-        setTimeout(tryTriggerGoogle, 750);
-        setTimeout(tryTriggerGoogle, 1350);
-        setTimeout(tryTriggerGoogle, 2100);
+    // 3. If a login form is already visible on this page, stop here and let the user sign in cleanly
+    //    (NEVER click lostpassword / register / wp-login links in a loop!)
+    var onLoginForm = urlLow.indexOf('wp-login.php') !== -1 ||
+        !!document.querySelector('#loginform, form[name="loginform"], input[name="log"], input[type="password"]');
+    if (onLoginForm) {
+        window.__omniAutoGoogleDone = true;
+        return 'LOGIN_FORM_READY';
     }
+
+    // 4. Otherwise open the site's login modal/page ONCE, strictly excluding lostpassword/register/logout
+    var loginTriggers = ['.clicklogin', '.dt_user a', 'a[href*="action=login"]', 'a.login', 'button.login'];
+    for (var k = 0; k < loginTriggers.length; k++) {
+        var trig = document.querySelector(loginTriggers[k]);
+        if (trig) {
+            var hTrig = ((trig.getAttribute && trig.getAttribute('href')) || '').toLowerCase();
+            if (hTrig.indexOf('lostpassword') !== -1 || hTrig.indexOf('register') !== -1 ||
+                hTrig.indexOf('logout') !== -1 || hTrig.indexOf('resetpass') !== -1) {
+                continue;
+            }
+            window.__omniAutoGoogleDone = true;
+            try { trig.click(); } catch(e) {}
+            return 'MODAL_OPENED';
+        }
+    }
+    return 'LOGIN_FORM_READY';
 })();
 """
 
@@ -7019,20 +7011,22 @@ internal fun MovieSourceLoginDialog(
     var resolvedStartUrl by remember(source.baseUrl) { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var isRedirectingToGoogle by remember(source.baseUrl) { mutableStateOf(true) }
+    var autoTriggerCount by remember(source.baseUrl) { mutableIntStateOf(0) }
     var loginDetected by remember { mutableStateOf(false) }
     var loginWebViewRef by remember { mutableStateOf<WebView?>(null) }
 
     // 1. Discover the site's direct Google OAuth / Social Login URL in the background
     LaunchedEffect(source.baseUrl) {
         isRedirectingToGoogle = true
+        autoTriggerCount = 0
         val directUrl = DooPlayMoviesRepository.resolveDirectGoogleLoginUrl(source)
-        resolvedStartUrl = directUrl.ifBlank { "${source.baseUrl.trimEnd('/')}/?action=login" }
+        resolvedStartUrl = directUrl.ifBlank { "${source.baseUrl.trimEnd('/')}/wp-login.php" }
     }
 
     // 2. Safety timeout: if a site has no Google login or shows a manual challenge, lift the curtain cleanly
     LaunchedEffect(resolvedStartUrl, isRedirectingToGoogle) {
         if (resolvedStartUrl.isNotBlank() && isRedirectingToGoogle) {
-            delay(4_800L)
+            delay(3_200L)
             isRedirectingToGoogle = false
         }
     }
@@ -7096,7 +7090,7 @@ internal fun MovieSourceLoginDialog(
                             maxLines = 1
                         )
                         Text(
-                            if (isEn) "Session saves automatically for all movies" else "ההתחברות נשמרת אוטומטית עבור כל הסרטים",
+                            if (isEn) "Session saves automatically" else "ההתחברות נשמרת אוטומטית",
                             color = SpotifySubtle,
                             fontSize = 11.sp
                         )
@@ -7147,6 +7141,7 @@ internal fun MovieSourceLoginDialog(
                                     domStorageEnabled = true
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
+                                    cacheMode = WebSettings.LOAD_DEFAULT
                                     userAgentString = DooPlayMoviesRepository.MOBILE_UA
                                     setSupportMultipleWindows(true)
                                     javaScriptCanOpenWindowsAutomatically = true
@@ -7248,9 +7243,17 @@ internal fun MovieSourceLoginDialog(
                                         }
                                         if (isGoogleInteractiveAuthUrl(loadedUrl)) {
                                             isRedirectingToGoogle = false
+                                        } else if (autoTriggerCount < 2) {
+                                            autoTriggerCount++
+                                            // Check once for a Google Sign-In button; if a standard login form is shown, lift the curtain immediately without clicking loops
+                                            view?.evaluateJavascript(OMNI_AUTO_GOOGLE_LOGIN_JS) { rawResult ->
+                                                val res = rawResult.orEmpty()
+                                                if (res.contains("LOGIN_FORM_READY") || res.contains("ON_GOOGLE") || res.contains("DONE") || res == "null") {
+                                                    isRedirectingToGoogle = false
+                                                }
+                                            }
                                         } else {
-                                            // Still on the source site: automatically locate & trigger the Google Sign-In button
-                                            view?.evaluateJavascript(OMNI_AUTO_GOOGLE_LOGIN_JS, null)
+                                            isRedirectingToGoogle = false
                                         }
                                     }
 
