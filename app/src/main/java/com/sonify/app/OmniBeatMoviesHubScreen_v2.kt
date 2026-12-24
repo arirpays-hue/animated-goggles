@@ -68,10 +68,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -2021,9 +2023,29 @@ private fun isAllowedMainFrameTarget(targetUrl: String, currentEmbedUrl: String,
     }
 }
 
+private fun isJunkStreamUrl(url: String): Boolean {
+    val low = url.lowercase()
+    return listOf(
+        "trailer", "preview", "teaser", "sample", "promo", "banner",
+        "sprite", "thumb", "logo", "intro", "bumper", "preroll", "midroll"
+    ).any { low.contains(it) }
+}
+
+private fun isLikelyRealSubtitleUrl(url: String): Boolean {
+    val clean = url.trim()
+    if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+    if (isBlockedAdUrl(clean)) return false
+    if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(clean)) return false
+    val pathOnly = clean.lowercase().substringBefore('?').substringBefore('#')
+    return pathOnly.endsWith(".vtt") || pathOnly.endsWith(".srt") || pathOnly.endsWith(".sub") ||
+        clean.contains("wizdom.xyz/api/files/sub", true) ||
+        clean.contains("wizdom.xyz/files/sub", true) ||
+        clean.contains("opensubtitles", true)
+}
+
 private fun isSniffableVideoUrl(url: String): Boolean {
     val low = url.lowercase()
-    if (isBlockedAdUrl(low)) return false
+    if (isBlockedAdUrl(low) || isJunkStreamUrl(low)) return false
     if (low.contains(".ts") && !low.contains(".m3u8")) return false
     if (low.contains("googlevideo.com/videoplayback")) return true
     return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
@@ -2031,11 +2053,12 @@ private fun isSniffableVideoUrl(url: String): Boolean {
 
 private fun isDirectNativeMp4Url(url: String): Boolean {
     val low = url.lowercase()
-    if (isBlockedAdUrl(low)) return false
+    if (isBlockedAdUrl(low) || isJunkStreamUrl(low)) return false
     // Keep HLS (.m3u8) inside Chromium WebView's hardware HLS.js/MSE engine so tokenized/CORS playlists never stall!
     if (low.contains(".m3u8")) return false
     if (low.contains("googlevideo.com/videoplayback")) return true
-    return low.contains(".mp4") || low.contains(".webm") || low.contains(".mkv")
+    val pathOnly = low.substringBefore('?').substringBefore('#')
+    return pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") || pathOnly.endsWith(".mkv")
 }
 
 private fun isSourceWebPageUrl(url: String, sourceBaseUrl: String): Boolean {
@@ -2249,12 +2272,40 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 }
             }
 
+            function isThumbOrNonSubUrl(u, kind) {
+                var k = (kind || '').toLowerCase();
+                if (k && k !== 'subtitles' && k !== 'captions') return true;
+                var l = (u || '').toLowerCase();
+                if (!l) return true;
+                var bad = ['/thumbs/', '/thumbnails/', '/thumb/', '/sprites/', '/sprite/', '/storyboard/', '/storyboards/', '/trickplay/', '/seek/', '/scrub/', 'sprite-', 'thumbs.', 'thumb.', 'thumbnail.', 'thumbnails.', 'storyboard.', 'chapters.', 'metadata.', 'preview.vtt', 'previews.vtt', 'seek.vtt', 'scrub.vtt', 'tiles.vtt', 'mosaic.vtt', 'trickplay.'];
+                for (var b = 0; b < bad.length; b++) {
+                    if (l.indexOf(bad[b]) !== -1) return true;
+                }
+                return false;
+            }
+            function isSpriteCueText(txt) {
+                if (!txt) return true;
+                var l = txt.toLowerCase();
+                if (l.indexOf('#xywh=') !== -1 || l.indexOf('thumbs/sprite') !== -1 || l.indexOf('/sprites/') !== -1 || l.indexOf('storyboard') !== -1) return true;
+                var lines = txt.split(/\r?\n/).map(function(x){ return x.trim(); }).filter(function(x){ return x.length > 0; });
+                if (lines.length === 0) return true;
+                var allImgs = true;
+                for (var z = 0; z < lines.length; z++) {
+                    if (lines[z].indexOf(' ') !== -1 || !/\.(jpg|jpeg|png|webp|gif|avif|bmp)([?#].*)?$/i.test(lines[z])) {
+                        allImgs = false;
+                        break;
+                    }
+                }
+                return allImgs;
+            }
             var docs = collectDocs();
             for (var d = 0; d < docs.length; d++) {
                 var tracks = docs[d].querySelectorAll('track[src]');
                 for (var t = 0; t < tracks.length; t++) {
-                    var tSrc = tracks[t].src || tracks[t].getAttribute('src');
-                    if (tSrc && window.OmniCinemaBridge) {
+                    var tEl = tracks[t];
+                    var tKind = tEl.kind || tEl.getAttribute('kind') || '';
+                    var tSrc = tEl.src || tEl.getAttribute('src') || '';
+                    if (tSrc && !isThumbOrNonSubUrl(tSrc, tKind) && window.OmniCinemaBridge) {
                         window.OmniCinemaBridge.onSubtitleUrl(tSrc);
                     }
                 }
@@ -2282,18 +2333,32 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
             var cueTxt = '';
             try {
                 if (v.textTracks && v.textTracks.length > 0) {
+                    var fallbackCue = '';
                     for (var i = 0; i < v.textTracks.length; i++) {
                         var tt = v.textTracks[i];
+                        var kind = (tt.kind || '').toLowerCase();
+                        // STRICTLY ignore metadata/chapters/descriptions tracks (those carry sprite thumbnails!)
+                        if (kind !== 'subtitles' && kind !== 'captions') continue;
                         if (tt.mode === 'disabled') tt.mode = 'hidden';
                         if (tt.activeCues && tt.activeCues.length > 0) {
                             var parts = [];
                             for (var c = 0; c < tt.activeCues.length; c++) {
-                                if (tt.activeCues[c].text) parts.push(tt.activeCues[c].text);
+                                var ct = tt.activeCues[c].text || '';
+                                if (ct && !isSpriteCueText(ct)) parts.push(ct);
                             }
-                            cueTxt = parts.join('\n');
-                            if (cueTxt) break;
+                            var joined = parts.join('\n').trim();
+                            if (joined && !isSpriteCueText(joined)) {
+                                var tLang = (tt.language || '').toLowerCase();
+                                if (tLang.indexOf('he') === 0 || tLang.indexOf('iw') === 0) {
+                                    cueTxt = joined;
+                                    break;
+                                } else if (!fallbackCue) {
+                                    fallbackCue = joined;
+                                }
+                            }
                         }
                     }
+                    if (!cueTxt) cueTxt = fallbackCue;
                 }
             } catch(e) {}
             window.OmniCinemaBridge.onVideoState(
@@ -2460,7 +2525,10 @@ fun OmniBeatMovieCinemaPlayer(
     var nativeVideoUrl by remember { mutableStateOf("") }
     var nativeVideoReferer by remember { mutableStateOf("") }
     var nativeFailedForServer by remember { mutableStateOf(false) }
+    var nativeHasPrepared by remember { mutableStateOf(false) }
+    var nativeHasRenderedVideo by remember { mutableStateOf(false) }
     var isNativeBuffering by remember { mutableStateOf(false) }
+    var seekGraceUntilMs by remember { mutableLongStateOf(0L) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -2477,11 +2545,19 @@ fun OmniBeatMovieCinemaPlayer(
     var nightFilterEnabled by remember { mutableStateOf(false) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
 
-    var subtitleTracks by remember(detail.movie.pageUrl) { mutableStateOf(detail.detectedSubtitles) }
+    val cleanInitialSubs = remember(detail.movie.pageUrl) {
+        detail.detectedSubtitles.filter { !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
+    }
+    var subtitleTracks by remember(detail.movie.pageUrl) { mutableStateOf(cleanInitialSubs) }
     var activeSubIndex by remember(detail.movie.pageUrl) {
-        mutableIntStateOf(if (detail.detectedSubtitles.isNotEmpty()) 0 else -1)
+        mutableIntStateOf(if (cleanInitialSubs.isNotEmpty()) 0 else -1)
     }
     var liveDomSubCue by remember { mutableStateOf("") }
+    var isSearchingPublicSubs by remember(detail.movie.pageUrl) { mutableStateOf(false) }
+    var isLoadingActiveSub by remember(detail.movie.pageUrl) { mutableStateOf(false) }
+    var userManuallySelectedSub by remember(detail.movie.pageUrl) { mutableStateOf(false) }
+    var failedSubUrls by remember(detail.movie.pageUrl) { mutableStateOf(setOf<String>()) }
+    var publicSubsNonce by remember(detail.movie.pageUrl) { mutableIntStateOf(0) }
 
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showServersSheet by remember { mutableStateOf(false) }
@@ -2504,9 +2580,14 @@ fun OmniBeatMovieCinemaPlayer(
             extractorStatusText = if (isEn) "Resolving streaming servers..." else "מאתר שרתי הזרמה ישירים..."
             val fetched = DooPlayMoviesRepository.fetchMovieDetails(detail.movie, source)
             resolvedDetail = fetched
-            if (fetched.detectedSubtitles.isNotEmpty()) {
-                subtitleTracks = (subtitleTracks + fetched.detectedSubtitles).distinctBy { it.url }
-                if (activeSubIndex < 0) activeSubIndex = 0
+            val validFetchedSubs = fetched.detectedSubtitles.filter { !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
+            if (validFetchedSubs.isNotEmpty()) {
+                val merged = (subtitleTracks + validFetchedSubs).distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
+                subtitleTracks = merged
+                if (activeSubIndex < 0) {
+                    val heIdx = merged.indexOfFirst { it.language.equals("he", true) || it.label.contains("עברית") }
+                    activeSubIndex = if (heIdx >= 0) heIdx else 0
+                }
             }
             serverIdx = initialServerIndex.coerceIn(0, (fetched.servers.size - 1).coerceAtLeast(0))
             isFetchingDetails = false
@@ -2524,6 +2605,10 @@ fun OmniBeatMovieCinemaPlayer(
         offscreenExtractPageUrl = ""
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
+        liveDomSubCue = ""
+        nativeHasPrepared = false
+        nativeHasRenderedVideo = false
+        seekGraceUntilMs = 0L
         stage = CinemaPlayerStage.EXTRACTING
         val nextTried = triedServers + serverIdx
         triedServers = nextTried
@@ -2639,11 +2724,19 @@ fun OmniBeatMovieCinemaPlayer(
                         fun onDirectStreamFound(streamUrl: String) {
                             post {
                                 if (isSniffableVideoUrl(streamUrl)) {
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, streamUrl, targetUrl)
+                                }
+                                // Only promote true standalone MP4/WebM/MKV files to VideoView; never .m3u8 HLS!
+                                if (isDirectNativeMp4Url(streamUrl)) {
                                     offscreenExtractPageUrl = ""
+                                    durationSec = 0L
+                                    currentPosSec = initialResumeSec
+                                    nativeHasPrepared = false
+                                    nativeHasRenderedVideo = false
+                                    liveDomSubCue = ""
                                     nativeVideoUrl = streamUrl
                                     nativeVideoReferer = targetUrl
                                     stage = CinemaPlayerStage.NATIVE_VIDEO
-                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, streamUrl, targetUrl)
                                 }
                             }
                         }
@@ -2683,12 +2776,20 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                             if (isSniffableVideoUrl(u)) {
                                 val ref = request?.requestHeaders?.get("Referer").orEmpty().ifBlank { targetUrl }
-                                view?.post {
-                                    offscreenExtractPageUrl = ""
-                                    nativeVideoUrl = u
-                                    nativeVideoReferer = ref
-                                    stage = CinemaPlayerStage.NATIVE_VIDEO
-                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                // Only promote direct standalone MP4/WebM/MKV (NEVER HLS .m3u8 playlists!)
+                                if (isDirectNativeMp4Url(u)) {
+                                    view?.post {
+                                        offscreenExtractPageUrl = ""
+                                        durationSec = 0L
+                                        currentPosSec = initialResumeSec
+                                        nativeHasPrepared = false
+                                        nativeHasRenderedVideo = false
+                                        liveDomSubCue = ""
+                                        nativeVideoUrl = u
+                                        nativeVideoReferer = ref
+                                        stage = CinemaPlayerStage.NATIVE_VIDEO
+                                    }
                                 }
                             }
                             return super.shouldInterceptRequest(view, request)
@@ -2741,7 +2842,12 @@ fun OmniBeatMovieCinemaPlayer(
         nativeVideoUrl = ""
         nativeVideoReferer = ""
         nativeFailedForServer = false
+        nativeHasPrepared = false
+        nativeHasRenderedVideo = false
         isNativeBuffering = false
+        durationSec = 0L
+        seekGraceUntilMs = 0L
+        liveDomSubCue = ""
 
         if (srv.isHeadlessPageExtractor) {
             extractorStatusText = if (isEn) "Extracting video link in background..." else "מחלץ קישור וידאו ברקע (ללא מסך אתר)..."
@@ -2809,14 +2915,17 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    LaunchedEffect(stage, nativeVideoViewRef) {
+    LaunchedEffect(stage, nativeVideoViewRef, nativeHasPrepared) {
         while (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef
-            if (vv != null) {
+            if (vv != null && nativeHasPrepared) {
                 runCatching {
                     val pos = (vv.currentPosition / 1000L).coerceAtLeast(0L)
                     val dur = (vv.duration / 1000L).coerceAtLeast(0L)
-                    currentPosSec = pos
+                    // Avoid snapping the slider back to 00:00 during async seek
+                    if (System.currentTimeMillis() >= seekGraceUntilMs) {
+                        currentPosSec = pos
+                    }
                     if (dur > 0L) durationSec = dur
                     isPlaying = vv.isPlaying
                 }
@@ -2825,18 +2934,109 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    LaunchedEffect(activeSubIndex, subtitleTracks.size) {
-        val trk = subtitleTracks.getOrNull(activeSubIndex) ?: return@LaunchedEffect
-        if (trk.cues.isEmpty() && trk.url.isNotBlank()) {
-            val loaded = DooPlayMoviesRepository.fetchSubtitleTrack(
-                trk.url,
-                trk.label,
-                referer = activeEmbedUrl.ifBlank { activeMovie.pageUrl }
-            )
-            if (loaded != null) {
-                subtitleTracks = subtitleTracks.toMutableList().also { list ->
-                    if (activeSubIndex in list.indices) list[activeSubIndex] = loaded
+    // Native VideoView black-screen / stall watchdog:
+    // If VideoView fails to prepare or renders 0 frames at 00:00 for 6.5s, fall back to CLEAN_EMBED or switch server!
+    LaunchedEffect(stage, nativeVideoUrl, nativeHasPrepared, nativeHasRenderedVideo, serverIdx, reloadNonce) {
+        if (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeVideoUrl.isNotBlank() && !nativeHasRenderedVideo) {
+            val watchedUrl = nativeVideoUrl
+            val watchedIdx = serverIdx
+            delay(6_500L)
+            if (stage == CinemaPlayerStage.NATIVE_VIDEO &&
+                nativeVideoUrl == watchedUrl &&
+                serverIdx == watchedIdx &&
+                (!nativeHasPrepared || (!nativeHasRenderedVideo && currentPosSec == 0L))
+            ) {
+                nativeFailedForServer = true
+                isNativeBuffering = false
+                if (activeEmbedUrl.isNotBlank() && !isSourceWebPageUrl(activeEmbedUrl, source.baseUrl)) {
+                    lastVerifiedEmbedUrl = activeEmbedUrl
+                    nativeVideoUrl = ""
+                    stage = CinemaPlayerStage.CLEAN_EMBED
+                } else {
+                    tryAutoAdvanceServer(
+                        reasonHe = "הנגן הטבעי לא הצליח להציג תמונה משרת זה. עובר לשרת הבא...",
+                        reasonEn = "Native player stalled on this server. Switching server...",
+                        fromServerIdx = watchedIdx
+                    )
                 }
+            }
+        }
+    }
+
+    // Automatically stream subtitles from verified keyless sources (Wizdom API, Wizdom Stremio, OpenSubtitles v3 & REST)
+    LaunchedEffect(resolvedDetail.movie.pageUrl, resolvedDetail.imdbId, resolvedDetail.tmdbId, isFetchingDetails, publicSubsNonce) {
+        if (isFetchingDetails) return@LaunchedEffect
+        val imdb = resolvedDetail.imdbId
+        val tmdb = resolvedDetail.tmdbId
+        if (imdb.isBlank() && tmdb.isBlank()) return@LaunchedEffect
+        isSearchingPublicSubs = true
+        val found = OmniBeatSubtitleSourcesEngine.searchPublicSubtitles(
+            imdbId = imdb,
+            tmdbId = tmdb,
+            originalTitle = resolvedDetail.originalTitle.ifBlank { resolvedDetail.movie.originalTitle },
+            hebrewTitle = resolvedDetail.movie.title,
+            isSeries = resolvedDetail.movie.isSeries
+        ).filter { it.url !in failedSubUrls && !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
+        if (found.isNotEmpty()) {
+            val merged = (subtitleTracks + found)
+                .filterNot { MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
+                .distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
+            subtitleTracks = merged
+            val cur = merged.getOrNull(activeSubIndex)
+            val curIsHebrew = cur != null && (cur.language.equals("he", true) || cur.label.contains("עברית")) && cur.url !in failedSubUrls
+            val firstHebrewIdx = merged.indexOfFirst {
+                (it.language.equals("he", true) || it.label.contains("עברית")) && it.url !in failedSubUrls
+            }
+            if (!userManuallySelectedSub && (activeSubIndex < 0 || cur == null || cur.url in failedSubUrls || (!curIsHebrew && firstHebrewIdx >= 0))) {
+                activeSubIndex = if (firstHebrewIdx >= 0) firstHebrewIdx else merged.indexOfFirst { it.url !in failedSubUrls }
+            }
+        }
+        isSearchingPublicSubs = false
+    }
+
+    // Download & parse selected subtitle track with automatic failover to next valid track on error!
+    LaunchedEffect(activeSubIndex, subtitleTracks, failedSubUrls) {
+        val idx = activeSubIndex
+        val trk = subtitleTracks.getOrNull(idx) ?: run {
+            isLoadingActiveSub = false
+            return@LaunchedEffect
+        }
+        if (trk.cues.isNotEmpty()) {
+            isLoadingActiveSub = false
+            return@LaunchedEffect
+        }
+        if (trk.url.isBlank() || trk.url in failedSubUrls) {
+            isLoadingActiveSub = false
+            return@LaunchedEffect
+        }
+        isLoadingActiveSub = true
+        val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(
+            url = trk.url,
+            label = trk.label,
+            language = trk.language,
+            referer = activeEmbedUrl.ifBlank { activeMovie.pageUrl }
+        )
+        if (loaded != null && loaded.cues.isNotEmpty()) {
+            subtitleTracks = subtitleTracks.toMutableList().also { list ->
+                if (idx in list.indices && list[idx].url == trk.url) list[idx] = loaded
+            }
+            isLoadingActiveSub = false
+        } else {
+            val updatedFailed = failedSubUrls + trk.url
+            failedSubUrls = updatedFailed
+            isLoadingActiveSub = false
+            if (!userManuallySelectedSub) {
+                // Auto-advance to next untried Hebrew track, then any untried track
+                val nextHe = subtitleTracks.indices.firstOrNull { i ->
+                    val cand = subtitleTracks[i]
+                    cand.url.isNotBlank() && cand.url !in updatedFailed &&
+                        (cand.language.equals("he", true) || cand.label.contains("עברית"))
+                }
+                val nextAny = nextHe ?: subtitleTracks.indices.firstOrNull { i ->
+                    val cand = subtitleTracks[i]
+                    cand.cues.isNotEmpty() || (cand.url.isNotBlank() && cand.url !in updatedFailed)
+                }
+                activeSubIndex = nextAny ?: -1
             }
         }
     }
@@ -2880,6 +3080,7 @@ fun OmniBeatMovieCinemaPlayer(
     fun togglePlayPause() {
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
+            if (!nativeHasPrepared) return
             runCatching {
                 if (vv.isPlaying) {
                     vv.pause()
@@ -2902,7 +3103,9 @@ fun OmniBeatMovieCinemaPlayer(
     fun seekBy(deltaSec: Long) {
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
+            if (!nativeHasPrepared) return
             val nextMs = (vv.currentPosition + (deltaSec * 1000L)).coerceAtLeast(0L).toInt()
+            seekGraceUntilMs = System.currentTimeMillis() + 1_500L
             runCatching { vv.seekTo(nextMs) }
             currentPosSec = (nextMs / 1000L)
         } else {
@@ -2913,13 +3116,16 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     fun seekTo(targetSec: Long) {
+        val safeSec = targetSec.coerceAtLeast(0L)
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
-            runCatching { vv.seekTo((targetSec * 1000L).toInt()) }
-            currentPosSec = targetSec.coerceAtLeast(0L)
+            if (!nativeHasPrepared) return
+            seekGraceUntilMs = System.currentTimeMillis() + 1_500L
+            runCatching { vv.seekTo((safeSec * 1000L).toInt()) }
+            currentPosSec = safeSec
         } else {
-            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.seekTo($targetSec);")
-            currentPosSec = targetSec.coerceAtLeast(0L)
+            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.seekTo($safeSec);")
+            currentPosSec = safeSec
         }
     }
 
@@ -2945,42 +3151,43 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    fun promoteToNativeVideo(url: String, referer: String) {
-        if (nativeFailedForServer || !isSniffableVideoUrl(url)) return
-        OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, referer)
-        if (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeVideoUrl == url) return
-        nativeVideoUrl = url
-        nativeVideoReferer = referer.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
-        stage = CinemaPlayerStage.NATIVE_VIDEO
-        execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();")
-    }
-
     fun ingestSniffedSubtitleUrl(url: String) {
         val clean = url.trim()
-        if (clean.isBlank()) return
+        if (!isLikelyRealSubtitleUrl(clean) || clean in failedSubUrls) return
         OmniBeatDetectedStreamCache.recordSubtitle(activeMovie.pageUrl, clean)
         scope.launch {
             if (subtitleTracks.any { it.url.equals(clean, true) }) return@launch
-            val loaded = DooPlayMoviesRepository.fetchSubtitleTrack(
+            val isHe = clean.contains("/he", true) || clean.contains(".he.", true) || clean.contains("heb", true) || clean.contains("iw", true)
+            val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(
                 url = clean,
-                label = if (clean.contains("he", true) || clean.contains("heb", true)) "עברית (מהמקור)" else "כתוביות מהמקור #${subtitleTracks.size + 1}",
+                label = if (isHe) "עברית (מהמקור)" else "כתוביות מהמקור #${subtitleTracks.size + 1}",
+                language = if (isHe) "he" else "auto",
                 referer = activeEmbedUrl.ifBlank { activeMovie.pageUrl }
             )
-            if (loaded != null) {
-                subtitleTracks = subtitleTracks + loaded
-                if (activeSubIndex < 0) activeSubIndex = subtitleTracks.lastIndex
+            if (loaded != null && loaded.cues.isNotEmpty()) {
+                val merged = (subtitleTracks + loaded).distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
+                subtitleTracks = merged
+                val cur = merged.getOrNull(activeSubIndex)
+                val curIsHe = cur != null && (cur.language.equals("he", true) || cur.label.contains("עברית")) && cur.cues.isNotEmpty()
+                if (!userManuallySelectedSub && (activeSubIndex < 0 || (!curIsHe && isHe))) {
+                    activeSubIndex = merged.indexOfFirst { it.url.equals(clean, true) }
+                }
             }
         }
     }
 
+    val activeLoadedTrack = subtitleTracks.getOrNull(activeSubIndex)
+    val hasLoadedParsedTrack = activeLoadedTrack != null && activeLoadedTrack.cues.isNotEmpty()
     val parsedSubText = remember(subtitleTracks, activeSubIndex, currentPosSec, subStyle.syncOffsetMs) {
         val trk = subtitleTracks.getOrNull(activeSubIndex)
         if (trk != null && trk.cues.isNotEmpty()) {
             MovieSubtitleParser.activeCueAt(trk.cues, currentPosSec * 1000L, subStyle.syncOffsetMs)
         } else ""
     }
+    val safeDomCue = liveDomSubCue.takeUnless { MovieSubtitleParser.isThumbnailSpriteCueText(it) }.orEmpty()
+    // When a real external/parsed subtitle track is loaded, show ONLY that track so foreign/sprite DOM cues never bleed into pauses!
     val displayedSubtitle = if (subStyle.enabled) {
-        parsedSubText.ifBlank { liveDomSubCue }
+        if (hasLoadedParsedTrack) parsedSubText else safeDomCue
     } else ""
 
     val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken) }
@@ -3053,7 +3260,8 @@ fun OmniBeatMovieCinemaPlayer(
                                     isPlaying = playing
                                     currentPosSec = posSec
                                     if (durSec > 0L) durationSec = durSec
-                                    liveDomSubCue = cueText.replace(Regex("<[^>]+>"), "").trim()
+                                    val cleanCue = cueText.replace(Regex("<[^>]+>"), "").trim()
+                                    liveDomSubCue = if (MovieSubtitleParser.isThumbnailSpriteCueText(cleanCue)) "" else cleanCue
                                     if (stage == CinemaPlayerStage.EXTRACTING && safeExternalEmbedUrl.isNotBlank()) {
                                         lastVerifiedEmbedUrl = safeExternalEmbedUrl
                                         stage = CinemaPlayerStage.CLEAN_EMBED
@@ -3071,11 +3279,9 @@ fun OmniBeatMovieCinemaPlayer(
                                 post {
                                     if (session != embedSessionToken) return@post
                                     val ref = safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl }
+                                    // Record for Turbo Download only — keep active embed streams inside Chromium's hardware HTML5/MSE engine!
                                     if (isSniffableVideoUrl(url)) {
                                         OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, ref)
-                                    }
-                                    if (isDirectNativeMp4Url(url)) {
-                                        promoteToNativeVideo(url, ref)
                                     }
                                 }
                             }
@@ -3147,16 +3353,13 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (isBlockedAdUrl(u)) {
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
-                                val low = u.lowercase()
-                                if (low.contains(".vtt") || low.contains(".srt")) {
+                                if (isLikelyRealSubtitleUrl(u)) {
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u)) {
                                     val ref = request?.requestHeaders?.get("Referer").orEmpty()
                                         .ifBlank { safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                                    // Always cache stream URL (MP4 & HLS) for Turbo Download; never hijack active embed into legacy VideoView!
                                     OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
-                                    if (isDirectNativeMp4Url(u)) {
-                                        view?.post { promoteToNativeVideo(u, ref) }
-                                    }
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -3258,79 +3461,96 @@ fun OmniBeatMovieCinemaPlayer(
         // LAYER B: 100% NATIVE ANDROID VIDEO PLAYER (Zero Browser Chrome!)
         // ------------------------------------------------------------------
         if (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeVideoUrl.isNotBlank()) {
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        val vv = VideoView(ctx).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                android.view.Gravity.CENTER
-                            )
-                            val headers = mutableMapOf(
-                                "User-Agent" to DooPlayMoviesRepository.MOBILE_UA
-                            )
-                            if (nativeVideoReferer.isNotBlank()) {
-                                headers["Referer"] = nativeVideoReferer
-                            }
-                            runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
-                                .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
+            key(nativeVideoUrl) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            val vv = VideoView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    android.view.Gravity.CENTER
+                                )
+                                val headers = mutableMapOf(
+                                    "User-Agent" to DooPlayMoviesRepository.MOBILE_UA
+                                )
+                                if (nativeVideoReferer.isNotBlank()) {
+                                    headers["Referer"] = nativeVideoReferer
+                                    runCatching {
+                                        val refUri = Uri.parse(nativeVideoReferer)
+                                        if (!refUri.scheme.isNullOrBlank() && !refUri.authority.isNullOrBlank()) {
+                                            headers["Origin"] = "${refUri.scheme}://${refUri.authority}"
+                                        }
+                                    }
+                                }
+                                runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
+                                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
 
-                            setOnPreparedListener { mp ->
-                                nativeMediaPlayerRef = mp
-                                isNativeBuffering = false
-                                durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
-                                if (initialResumeSec > 5L && durationSec > 30L && initialResumeSec < durationSec - 10L) {
-                                    this@apply.seekTo((initialResumeSec * 1000L).toInt())
+                                setOnPreparedListener { mp ->
+                                    nativeMediaPlayerRef = mp
+                                    nativeHasPrepared = true
+                                    isNativeBuffering = false
+                                    durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
+                                    if (initialResumeSec > 5L && durationSec > 30L && initialResumeSec < durationSec - 10L) {
+                                        seekGraceUntilMs = System.currentTimeMillis() + 1_500L
+                                        this@apply.seekTo((initialResumeSec * 1000L).toInt())
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
+                                        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
+                                    }
+                                    this@apply.start()
+                                    isPlaying = true
                                 }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
-                                    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
+                                setOnInfoListener { _, what, _ ->
+                                    when (what) {
+                                        MediaPlayer.MEDIA_INFO_BUFFERING_START -> isNativeBuffering = true
+                                        MediaPlayer.MEDIA_INFO_BUFFERING_END -> isNativeBuffering = false
+                                        MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                                            nativeHasRenderedVideo = true
+                                            isNativeBuffering = false
+                                        }
+                                    }
+                                    false
                                 }
-                                this@apply.start()
-                                isPlaying = true
+                                setOnErrorListener { _, _, _ ->
+                                    nativeFailedForServer = true
+                                    nativeHasPrepared = false
+                                    nativeHasRenderedVideo = false
+                                    isNativeBuffering = false
+                                    if (safeExternalEmbedUrl.isNotBlank()) {
+                                        lastVerifiedEmbedUrl = safeExternalEmbedUrl
+                                        nativeVideoUrl = ""
+                                        stage = CinemaPlayerStage.CLEAN_EMBED
+                                    } else {
+                                        tryAutoAdvanceServer(
+                                            reasonHe = "פורמט הווידאו בשרת זה לא נתמך. נסה שרת אחר.",
+                                            reasonEn = "Video format unsupported on this server. Try another server."
+                                        )
+                                    }
+                                    true
+                                }
+                                isNativeBuffering = true
+                                setVideoURI(Uri.parse(nativeVideoUrl), headers)
                             }
-                            setOnInfoListener { _, what, _ ->
-                                when (what) {
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> isNativeBuffering = true
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> isNativeBuffering = false
-                                }
-                                false
-                            }
-                            setOnErrorListener { _, _, _ ->
-                                nativeFailedForServer = true
-                                isNativeBuffering = false
-                                if (safeExternalEmbedUrl.isNotBlank()) {
-                                    lastVerifiedEmbedUrl = safeExternalEmbedUrl
-                                    stage = CinemaPlayerStage.CLEAN_EMBED
-                                } else {
-                                    tryAutoAdvanceServer(
-                                        reasonHe = "פורמט הווידאו בשרת זה לא נתמך. נסה שרת אחר.",
-                                        reasonEn = "Video format unsupported on this server. Try another server."
-                                    )
-                                }
-                                true
-                            }
-                            isNativeBuffering = true
-                            setVideoURI(Uri.parse(nativeVideoUrl), headers)
+                            addView(vv)
+                            nativeVideoViewRef = vv
                         }
-                        addView(vv)
-                        nativeVideoViewRef = vv
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val sc = when (aspectMode) {
-                            CinemaAspectMode.FIT -> 1.0f
-                            CinemaAspectMode.FILL -> 1.18f
-                            CinemaAspectMode.STRETCH -> 1.08f
-                            CinemaAspectMode.ZOOM -> 1.28f
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val sc = when (aspectMode) {
+                                CinemaAspectMode.FIT -> 1.0f
+                                CinemaAspectMode.FILL -> 1.18f
+                                CinemaAspectMode.STRETCH -> 1.08f
+                                CinemaAspectMode.ZOOM -> 1.28f
+                            }
+                            scaleX = sc
+                            scaleY = sc
                         }
-                        scaleX = sc
-                        scaleY = sc
-                    }
-            )
+                )
+            }
         }
 
         if (nightFilterEnabled) {
@@ -3912,20 +4132,22 @@ fun OmniBeatMovieCinemaPlayer(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (durationSec > 0L) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                Slider(
-                                    value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
-                                    onValueChange = { seekTo(it.toLong()) },
-                                    valueRange = 0f..durationSec.toFloat(),
-                                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(formatCinemaTime(durationSec), color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Slider(
+                                        value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
+                                        onValueChange = { seekTo(it.toLong()) },
+                                        valueRange = 0f..durationSec.toFloat(),
+                                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(formatCinemaTime(durationSec), color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                                }
                             }
                         }
 
@@ -4074,9 +4296,18 @@ fun OmniBeatMovieCinemaPlayer(
             activeSubIndex = activeSubIndex,
             subStyle = subStyle,
             showUrlInput = true,
+            isSearchingOnlineSubs = isSearchingPublicSubs,
+            isLoadingActiveSub = isLoadingActiveSub,
+            failedSubUrls = failedSubUrls,
+            onSearchOnlineSubs = {
+                failedSubUrls = emptySet()
+                userManuallySelectedSub = false
+                publicSubsNonce++
+            },
             isEn = isEn,
             onDismiss = { showSubtitlesSheet = false },
             onSelectTrack = { idx ->
+                userManuallySelectedSub = true
                 activeSubIndex = idx
                 OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
             },
@@ -4345,6 +4576,7 @@ fun OmniBeatOfflineMoviePlayer(
         if (!subStyle.enabled) ""
         else subtitleTracks.getOrNull(activeSubIndex)?.let { trk ->
             MovieSubtitleParser.activeCueAt(trk.cues, currentPosSec * 1000L, subStyle.syncOffsetMs)
+                .takeUnless { MovieSubtitleParser.isThumbnailSpriteCueText(it) }
         }.orEmpty()
     }
 
@@ -4566,16 +4798,18 @@ fun OmniBeatOfflineMoviePlayer(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (durationSec > 0L) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                Slider(
-                                    value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
-                                    onValueChange = { seekToSec(it.toLong()) },
-                                    valueRange = 0f..durationSec.toFloat(),
-                                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(formatCinemaTime(durationSec), color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Slider(
+                                        value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
+                                        onValueChange = { seekToSec(it.toLong()) },
+                                        valueRange = 0f..durationSec.toFloat(),
+                                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(formatCinemaTime(durationSec), color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                                }
                             }
                         }
 
@@ -4671,6 +4905,10 @@ private fun MovieSubtitlesSheet(
     activeSubIndex: Int,
     subStyle: MovieSubtitleStylePrefs,
     showUrlInput: Boolean,
+    isSearchingOnlineSubs: Boolean = false,
+    isLoadingActiveSub: Boolean = false,
+    failedSubUrls: Set<String> = emptySet(),
+    onSearchOnlineSubs: (() -> Unit)? = null,
     isEn: Boolean,
     onDismiss: () -> Unit,
     onSelectTrack: (Int) -> Unit,
@@ -4707,16 +4945,60 @@ private fun MovieSubtitlesSheet(
                 )
             }
 
-            Text(
-                if (subtitleTracks.isEmpty()) {
-                    if (isEn) "Listening for .vtt/.srt streams from source (embedded subtitles play automatically)."
-                    else "מאזין אוטומטית לזרמי כתוביות (.vtt / .srt) מהמקור (כתוביות מובנות בווידאו מוצגות ישירות)."
-                } else {
-                    if (isEn) "Available Subtitle Tracks:" else "רצועות כתוביות זמינות:"
-                },
-                color = SpotifySubtle,
-                fontSize = 12.5.sp
-            )
+            if (isSearchingOnlineSubs) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    Text(
+                        if (isEn) "Streaming subtitles from Wizdom, Wyzie & OpenSubtitles..."
+                        else "מאתר כתוביות אונליין (Wizdom, Wyzie, OpenSubtitles)...",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (subtitleTracks.isEmpty()) {
+                        if (isEn) "No subtitle tracks yet. Tap Search Online or load a file."
+                        else "לא נמצאו עדיין רצועות כתוביות. לחץ חפש אונליין או טען קובץ."
+                    } else {
+                        if (isEn) "Subtitle Tracks (${subtitleTracks.size}):" else "רצועות כתוביות זמינות (${subtitleTracks.size}):"
+                    },
+                    color = SpotifySubtle,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onSearchOnlineSubs != null) {
+                    TextButton(
+                        onClick = onSearchOnlineSubs,
+                        enabled = !isSearchingOnlineSubs,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (isEn) "Search Online" else "חפש אונליין",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
 
             subtitleTracks.forEachIndexed { idx, trk ->
                 val sel = activeSubIndex == idx
@@ -4730,13 +5012,48 @@ private fun MovieSubtitlesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        "${trk.label} (${trk.cues.size})",
-                        color = SpotifyWhite,
-                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = 13.sp
-                    )
-                    if (sel) Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            trk.label,
+                            color = SpotifyWhite,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val isFailed = trk.url.isNotBlank() && trk.url in failedSubUrls
+                        val meta = when {
+                            trk.cues.isNotEmpty() -> if (isEn) "Ready • ${trk.cues.size} lines" else "מוכן • ${trk.cues.size} שורות"
+                            isFailed -> if (isEn) "Unavailable — try another track" else "לא זמין — בחר רצועה אחרת"
+                            sel && isLoadingActiveSub -> if (isEn) "Loading subtitles..." else "טוען כתוביות..."
+                            else -> if (isEn) "Tap to stream" else "לחץ להזרמה"
+                        }
+                        Text(
+                            meta,
+                            color = when {
+                                isFailed -> Color(0xFFFF8A80)
+                                sel -> accent
+                                else -> SpotifySubtle
+                            },
+                            fontSize = 11.sp
+                        )
+                    }
+                    val isFailedIcon = trk.url.isNotBlank() && trk.url in failedSubUrls
+                    if (sel) {
+                        when {
+                            trk.cues.isNotEmpty() -> Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                            isFailedIcon -> Icon(Icons.Rounded.ErrorOutline, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                            isLoadingActiveSub -> CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            else -> Icon(Icons.Rounded.CloudDownload, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        Icon(
+                            if (isFailedIcon) Icons.Rounded.ErrorOutline else Icons.Rounded.CloudDownload,
+                            null,
+                            tint = if (isFailedIcon) Color(0xFFFF8A80) else SpotifySubtle,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
