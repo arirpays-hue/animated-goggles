@@ -2025,17 +2025,8 @@ object DooPlayMoviesRepository {
         if (imdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
-                    id = "direct_vidsrc_cc_$imdbId",
-                    label = "שרת ישיר 1 (VidSrc HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$imdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
                     id = "direct_vidsrc_xyz_$imdbId",
-                    label = "שרת ישיר 2 (VidSrc XYZ)",
+                    label = "שרת ישיר 1 (VidSrc HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://vidsrc.xyz/embed/$media/$imdbId"
@@ -2043,8 +2034,26 @@ object DooPlayMoviesRepository {
             )
             out.add(
                 MovieServerOption(
+                    id = "direct_vidsrc_icu_$imdbId",
+                    label = "שרת ישיר 2 (VidSrc ICU)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.icu/embed/$media/$imdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidlink_$imdbId",
+                    label = "שרת ישיר 3 (VidLink HD)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidlink.pro/$media/$imdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
                     id = "direct_autoembed_$imdbId",
-                    label = "שרת ישיר 3 (AutoEmbed)",
+                    label = "שרת ישיר 4 (AutoEmbed)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://player.autoembed.cc/embed/$media/$imdbId"
@@ -2053,7 +2062,7 @@ object DooPlayMoviesRepository {
             out.add(
                 MovieServerOption(
                     id = "direct_multiembed_$imdbId",
-                    label = "שרת ישיר 4 (SuperEmbed)",
+                    label = "שרת ישיר 5 (SuperEmbed)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://multiembed.mov/?video_id=$imdbId"
@@ -2062,26 +2071,26 @@ object DooPlayMoviesRepository {
             out.add(
                 MovieServerOption(
                     id = "direct_2embed_$imdbId",
-                    label = "שרת ישיר 5 (2Embed)",
+                    label = "שרת ישיר 6 (2Embed)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://www.2embed.cc/embed/$imdbId"
                 )
             )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrc_cc_$imdbId",
+                    label = "שרת ישיר 7 (VidSrc CC)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$imdbId"
+                )
+            )
         } else if (tmdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
-                    id = "direct_vidsrccc_tmdb_$tmdbId",
-                    label = "שרת ישיר 1 (VidSrc HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$tmdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
                     id = "direct_vidsrc_tmdb_$tmdbId",
-                    label = "שרת ישיר 2 (VidSrc XYZ)",
+                    label = "שרת ישיר 1 (VidSrc HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://vidsrc.xyz/embed/$media?tmdb=$tmdbId"
@@ -2089,8 +2098,26 @@ object DooPlayMoviesRepository {
             )
             out.add(
                 MovieServerOption(
+                    id = "direct_vidsrc_icu_tmdb_$tmdbId",
+                    label = "שרת ישיר 2 (VidSrc ICU)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.icu/embed/$media/$tmdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidlink_tmdb_$tmdbId",
+                    label = "שרת ישיר 3 (VidLink HD)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidlink.pro/$media/$tmdbId"
+                )
+            )
+            out.add(
+                MovieServerOption(
                     id = "direct_autoembed_tmdb_$tmdbId",
-                    label = "שרת ישיר 3 (AutoEmbed)",
+                    label = "שרת ישיר 4 (AutoEmbed)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://player.autoembed.cc/embed/$media/$tmdbId"
@@ -2099,10 +2126,19 @@ object DooPlayMoviesRepository {
             out.add(
                 MovieServerOption(
                     id = "direct_multiembed_tmdb_$tmdbId",
-                    label = "שרת ישיר 4 (SuperEmbed)",
+                    label = "שרת ישיר 5 (SuperEmbed)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
+                )
+            )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrccc_tmdb_$tmdbId",
+                    label = "שרת ישיר 6 (VidSrc CC)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = "https://vidsrc.cc/v2/embed/$media/$tmdbId"
                 )
             )
         }
