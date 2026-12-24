@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -208,6 +209,10 @@ fun OmniBeatMoviesHubScreen(
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
     var showSourceLoginDialog by remember { mutableStateOf(false) }
+    var showAiRecommender by remember { mutableStateOf(false) }
+    var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
+    var aiMessages by remember { mutableStateOf<List<AiMovieChatMessage>>(emptyList()) }
+    var aiIsThinking by remember { mutableStateOf(false) }
     var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
     val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
         DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
@@ -306,8 +311,44 @@ fun OmniBeatMoviesHubScreen(
         }
     }
 
-    BackHandler(enabled = activeOfflineRecord != null || activePlayerData != null || previewMovie != null || activeSection != MoviesHubSection.DISCOVER) {
+    fun askAiForMovies(mood: MovieMoodPreset?, promptText: String) {
+        if (aiIsThinking) return
+        val trimmed = promptText.trim()
+        val activeMood = mood ?: aiSelectedMood
+        if (trimmed.isBlank() && activeMood == null) return
+        val displayUserText = when {
+            trimmed.isNotBlank() -> trimmed
+            activeMood != null -> activeMood.prompt(isEn)
+            else -> ""
+        }
+        val historySnapshot = aiMessages
+        val userMsg = AiMovieChatMessage(
+            id = "usr_${System.currentTimeMillis()}",
+            isUser = true,
+            text = displayUserText,
+            moodKey = activeMood?.key.orEmpty()
+        )
+        aiMessages = historySnapshot + userMsg
+        aiIsThinking = true
+        scope.launch {
+            val replyMsg = OmniBeatAiMovieEngine.recommendMovies(
+                source = activeSource,
+                mood = activeMood,
+                userMessage = trimmed,
+                history = historySnapshot,
+                catalogMovies = catalogMovies,
+                likedMovies = likedMovies,
+                watchlist = watchlist,
+                isEn = isEn
+            )
+            aiMessages = aiMessages + replyMsg
+            aiIsThinking = false
+        }
+    }
+
+    BackHandler(enabled = showAiRecommender || activeOfflineRecord != null || activePlayerData != null || previewMovie != null || activeSection != MoviesHubSection.DISCOVER) {
         when {
+            showAiRecommender -> showAiRecommender = false
             activeOfflineRecord != null -> activeOfflineRecord = null
             activePlayerData != null -> activePlayerData = null
             previewMovie != null -> previewMovie = null
@@ -405,6 +446,33 @@ fun OmniBeatMoviesHubScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(accent.copy(alpha = 0.28f), Color(0xFF8B5CF6).copy(alpha = 0.28f))
+                                )
+                            )
+                            .border(1.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(50))
+                            .clickable { showAiRecommender = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = if (isEn) "AI Recommendations" else "הצעות AI",
+                            tint = accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "AI",
+                            color = SpotifyWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                     IconButton(onClick = {
                         showSearchBar = !showSearchBar
                         if (!showSearchBar) {
@@ -662,6 +730,20 @@ fun OmniBeatMoviesHubScreen(
                         }
                     }
                 } else {
+                    if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) {
+                        item(key = "ai_mood_entry_banner") {
+                            AiMovieMoodEntryCard(
+                                isEn = isEn,
+                                onOpenAiChat = { showAiRecommender = true },
+                                onQuickMoodSelect = { chosenMood ->
+                                    aiSelectedMood = chosenMood
+                                    showAiRecommender = true
+                                    askAiForMovies(chosenMood, "")
+                                }
+                            )
+                        }
+                    }
+
                     if (heroMovie != null && !isLoadingCatalog) {
                         item(key = "hero_${heroMovie.id}") {
                             MovieHeroCard(
@@ -1113,6 +1195,37 @@ fun OmniBeatMoviesHubScreen(
                     resumeSec = 0L
                 )
             }
+        )
+    }
+
+    if (showAiRecommender) {
+        OmniBeatAiMovieRecommenderOverlay(
+            messages = aiMessages,
+            selectedMood = aiSelectedMood,
+            isThinking = aiIsThinking,
+            referer = activeSource.baseUrl,
+            isEn = isEn,
+            onSelectMood = { m -> aiSelectedMood = if (aiSelectedMood?.key == m.key) null else m },
+            onQuickMoodAsk = { m ->
+                aiSelectedMood = m
+                askAiForMovies(m, "")
+            },
+            onSendPrompt = { text -> askAiForMovies(aiSelectedMood, text) },
+            onResetChat = {
+                aiMessages = emptyList()
+                aiSelectedMood = null
+            },
+            onSelectMovie = { pickedMovie ->
+                showAiRecommender = false
+                openMovieDetails(pickedMovie)
+            },
+            onSearchTitleInSource = { queryTitle ->
+                showAiRecommender = false
+                showSearchBar = true
+                searchQuery = queryTitle
+                runSearch()
+            },
+            onClose = { showAiRecommender = false }
         )
     }
 
@@ -7180,6 +7293,710 @@ private fun MovieSourceLoginDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+
+// =====================================================================
+// 5. AI MOVIE MOOD CONCIERGE (Quick Mood Entry Card + Full Chat Overlay)
+// =====================================================================
+
+private fun iconForMovieMood(key: String): ImageVector = when (key) {
+    "adrenaline" -> Icons.Rounded.LocalFireDepartment
+    "laugh" -> Icons.Rounded.SentimentVerySatisfied
+    "twist" -> Icons.Rounded.Psychology
+    "dark_night" -> Icons.Rounded.NightsStay
+    "scifi" -> Icons.Rounded.RocketLaunch
+    "emotional" -> Icons.Rounded.Favorite
+    "friends" -> Icons.Rounded.Groups
+    else -> Icons.Rounded.Shuffle
+}
+
+@Composable
+private fun AiMovieMoodEntryCard(
+    isEn: Boolean,
+    onOpenAiChat: () -> Unit,
+    onQuickMoodSelect: (MovieMoodPreset) -> Unit
+) {
+    val accent = lgAccent()
+    val lg = LocalLiquidGlass.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (lg.isActive) {
+                    Modifier.liquidGlassCard(cornerRadius = 18.dp, tintColor = accent, tintStrength = 0.24f)
+                } else {
+                    Modifier
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF1A1530), Color(0xFF111B2E), Color(0xFF171326))
+                            )
+                        )
+                        .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                }
+            )
+            .clickable(onClick = onOpenAiChat)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(accent, Color(0xFF8B5CF6)))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                Column {
+                    Text(
+                        text = if (isEn) "AI Movie Picks by Mood" else "הצעות סרטים מה-AI לפי מצב רוח",
+                        color = SpotifyWhite,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isEn) "Pick a vibe or chat freely with AI" else "בחר מצב רוח או כתוב ל-AI בדיוק מה בא לך לראות",
+                        color = SpotifySubtle,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(accent.copy(alpha = 0.20f))
+                    .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = if (isEn) "Ask AI" else "כתוב ל-AI",
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            items(OmniBeatMovieMoods.take(6), key = { "qmood_${it.key}" }) { mood ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                        .clickable { onQuickMoodSelect(mood) }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        iconForMovieMood(mood.key),
+                        null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = mood.label(isEn),
+                        color = SpotifyWhite,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OmniBeatAiMovieRecommenderOverlay(
+    messages: List<AiMovieChatMessage>,
+    selectedMood: MovieMoodPreset?,
+    isThinking: Boolean,
+    referer: String,
+    isEn: Boolean,
+    onSelectMood: (MovieMoodPreset) -> Unit,
+    onQuickMoodAsk: (MovieMoodPreset) -> Unit,
+    onSendPrompt: (String) -> Unit,
+    onResetChat: () -> Unit,
+    onSelectMovie: (MovieItem) -> Unit,
+    onSearchTitleInSource: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val lg = LocalLiquidGlass.current
+    var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, isThinking) {
+        val total = messages.size + (if (isThinking) 1 else 0)
+        if (total > 0) {
+            runCatching { listState.animateScrollToItem(total - 1) }
+        }
+    }
+
+    val examplePrompts = remember(isEn) {
+        if (isEn) {
+            listOf(
+                "Futuristic cyberpunk action like Blade Runner or Matrix",
+                "Smart psychological thriller with an insane plot twist",
+                "Light, genuinely funny movie to unwind tonight",
+                "Fast-paced heist or crime movie with high ratings"
+            )
+        } else {
+            listOf(
+                "סרט אקשן עתידני בסגנון סייברפאנק או מטריקס",
+                "מותחן פסיכולוגי חכם עם טוויסט מטורף בסוף",
+                "קומדיה קלילה ומצחיקה באמת להירגע בערב",
+                "סרט פשע או שוד קצבי עם דירוג גבוה"
+            )
+        }
+    }
+
+    fun submitInput() {
+        val txt = inputText.trim()
+        if (txt.isBlank() && selectedMood == null) return
+        if (isThinking) return
+        inputText = ""
+        onSendPrompt(txt)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(listOf(Color(0xFF171326), SpotifyBlack))
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.ArrowBack, "Back", tint = SpotifyWhite)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(accent, Color(0xFF8B5CF6)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = if (isEn) "AI Movie Concierge" else "הצעות סרטים AI",
+                            color = SpotifyWhite,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (isEn) "Choose a mood or write what you want" else "בחר מצב רוח או כתוב בחופשיות מה בא לך",
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (messages.isNotEmpty()) {
+                    IconButton(onClick = onResetChat, enabled = !isThinking) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = if (isEn) "New Chat" else "שיחה חדשה",
+                            tint = SpotifySubtle
+                        )
+                    }
+                }
+            }
+
+            // Always-accessible Mood Selector Row
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(OmniBeatMovieMoods, key = { "aimood_${it.key}" }) { mood ->
+                    val isSel = selectedMood?.key == mood.key
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = isSel)
+                                else Modifier
+                                    .background(if (isSel) accent else SpotifyCard)
+                                    .border(
+                                        1.dp,
+                                        if (isSel) accent else Color.White.copy(alpha = 0.10f),
+                                        RoundedCornerShape(50)
+                                    )
+                            )
+                            .clickable(enabled = !isThinking) {
+                                if (inputText.isNotBlank()) {
+                                    onSelectMood(mood)
+                                } else {
+                                    onQuickMoodAsk(mood)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            iconForMovieMood(mood.key),
+                            null,
+                            tint = if (isSel && !lg.isActive) onAccent else accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = mood.label(isEn),
+                            color = if (isSel && !lg.isActive) onAccent else SpotifyWhite,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+            // Main Chat / Suggestions Area
+            if (messages.isEmpty() && !isThinking) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF1A1530), Color(0xFF121A2C))
+                                )
+                            )
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = accent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = if (isEn) "What are you in the mood for?" else "על מה אתה חם היום?",
+                                color = SpotifyWhite,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Text(
+                            text = if (isEn) {
+                                "Tap any mood above for instant playable picks, or write to the AI in your own words — describe a vibe, genre, era, or a movie you loved."
+                            } else {
+                                "לחץ על מצב רוח למעלה להצעות מיידיות לצפייה, או כתוב ל-AI במילים שלך — תאר אווירה, סגנון, אורך, או סרט שאהבת ותקבל המלצות מותאמות."
+                            },
+                            color = SpotifySubtle,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    }
+
+                    Text(
+                        text = if (isEn) "Try asking the AI:" else "רעיונות שאפשר לכתוב ל-AI:",
+                        color = SpotifyWhite,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    examplePrompts.forEach { sample ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SpotifyCard)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                                .clickable { onSendPrompt(sample) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = sample,
+                                color = SpotifyWhite,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f).padding(end = 10.dp)
+                            )
+                            Icon(Icons.Rounded.Send, null, tint = accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        if (msg.isUser) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = 290.dp)
+                                        .clip(
+                                            RoundedCornerShape(
+                                                topStart = 18.dp,
+                                                topEnd = 18.dp,
+                                                bottomStart = 18.dp,
+                                                bottomEnd = 6.dp
+                                            )
+                                        )
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(accent.copy(alpha = 0.90f), Color(0xFF7C4DFF).copy(alpha = 0.88f))
+                                            )
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val moodObj = OmniBeatMovieMoods.firstOrNull { it.key == msg.moodKey }
+                                    if (moodObj != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(iconForMovieMood(moodObj.key), null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = moodObj.label(isEn),
+                                                color = Color.White.copy(alpha = 0.9f),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = msg.text,
+                                        color = Color.White,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 18.5.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xFF171A26))
+                                        .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                                        .padding(13.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.20f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, tint = accent, modifier = Modifier.size(15.dp))
+                                    }
+                                    Text(
+                                        text = msg.text,
+                                        color = SpotifyWhite,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                if (msg.picks.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                        msg.picks.forEach { pick ->
+                                            AiRecommendedMovieCard(
+                                                pick = pick,
+                                                referer = referer,
+                                                isEn = isEn,
+                                                onOpenMovie = { pick.movie?.let(onSelectMovie) },
+                                                onSearchTitle = { onSearchTitleInSource(pick.searchQuery.ifBlank { pick.title }) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isThinking) {
+                        item(key = "ai_thinking_indicator") {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF171A26))
+                                    .border(1.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (isEn) "AI is finding movies for your mood..." else "ה-AI בוחר סרטים שמתאימים בדיוק למצב הרוח שלך...",
+                                    color = accent,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Chat Composer Bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF11131B))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                if (selectedMood != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(50))
+                            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(iconForMovieMood(selectedMood.key), null, tint = accent, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "${if (isEn) "Mood" else "מצב רוח"}: ${selectedMood.label(isEn)}",
+                            color = SpotifyWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Clear mood",
+                            tint = SpotifySubtle,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onSelectMood(selectedMood) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = {
+                            Text(
+                                text = if (isEn) "Write to AI what you want to watch..." else "כתוב ל-AI מה בא לך לראות...",
+                                fontSize = 13.sp
+                            )
+                        },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(22.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitInput() }),
+                        modifier = Modifier.weight(1f)
+                    )
+                    val canSend = !isThinking && (inputText.isNotBlank() || selectedMood != null)
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) accent else SpotifyCard)
+                            .clickable(enabled = canSend) { submitInput() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Send,
+                            contentDescription = if (isEn) "Send" else "שלח",
+                            tint = if (canSend) onAccent else SpotifySubtle,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiRecommendedMovieCard(
+    pick: AiMoviePick,
+    referer: String,
+    isEn: Boolean,
+    onOpenMovie: () -> Unit,
+    onSearchTitle: () -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val movie = pick.movie
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SpotifyCard)
+            .border(
+                1.dp,
+                if (movie != null) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
+                RoundedCornerShape(16.dp)
+            )
+            .clickable { if (movie != null) onOpenMovie() else onSearchTitle() }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (movie != null) {
+            Box(modifier = Modifier.width(62.dp).height(88.dp).clip(RoundedCornerShape(10.dp))) {
+                MoviePosterImage(
+                    url = movie.posterUrl,
+                    referer = referer,
+                    contentDescription = movie.title,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .width(62.dp)
+                    .height(88.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1B1F30)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Movie, null, tint = accent.copy(alpha = 0.7f), modifier = Modifier.size(26.dp))
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (pick.vibeTag.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accent.copy(alpha = 0.18f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(pick.vibeTag, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+                if (movie != null && movie.rating.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(Icons.Rounded.Star, null, tint = Color(0xFFFFCA28), modifier = Modifier.size(12.dp))
+                        Text(movie.rating, color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (movie != null && movie.year.isNotBlank()) {
+                    Text(movie.year, color = SpotifySubtle, fontSize = 11.sp)
+                }
+            }
+            Text(
+                text = pick.title,
+                color = SpotifyWhite,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (pick.reason.isNotBlank()) {
+                Text(
+                    text = pick.reason,
+                    color = SpotifySubtle,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (movie != null) accent else Color.White.copy(alpha = 0.12f))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (movie != null) (if (isEn) "Watch" else "צפה") else (if (isEn) "Search" else "חפש"),
+                color = if (movie != null) onAccent else SpotifyWhite,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
         }
     }
 }
