@@ -326,6 +326,7 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             activeVm?.onAppMovedToBackground()
             val movieOrDownloadActive = OmniBeatMoviesBridge.showMoviesHub.value ||
+                OmniBeatSeriesBridge.showSeriesHub.value ||
                 OmniBeatMovieDownloadManager.hasActiveDownloads()
             if (!movieOrDownloadActive) {
                 OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = false)
@@ -408,12 +409,14 @@ fun SonifyRootApp(
     val showProDj by SonifyProDjBridge.showController.collectAsState()
     val showMediaConverter by SonifyMediaConverterBridge.showConverter.collectAsState()
     val showMoviesHub by OmniBeatMoviesBridge.showMoviesHub.collectAsState()
+    val showSeriesHub by OmniBeatSeriesBridge.showSeriesHub.collectAsState()
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
     val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
-        enabled = showMoviesHub ||
+        enabled = showSeriesHub ||
+            showMoviesHub ||
             showMediaConverter ||
             showProDj ||
             showDrivingMode ||
@@ -431,6 +434,7 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
+            showSeriesHub -> OmniBeatSeriesBridge.close()
             showMoviesHub -> OmniBeatMoviesBridge.close()
             showMediaConverter -> SonifyMediaConverterBridge.close()
             showProDj -> SonifyProDjBridge.close()
@@ -496,6 +500,7 @@ fun SonifyRootApp(
     val miniMorphEnabled = miniAnimStatus.effectiveEnabled
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val atRootHome = !showMoviesHub &&
+        !showSeriesHub &&
         state.samplesFeed == null &&
         !state.showDjStudioSheet &&
         !state.showNowPlaying &&
@@ -1354,6 +1359,7 @@ fun SonifyRootApp(
 
                 val canShowMp3ToolsTab = !showNowPlayingOverlay &&
                     !showMoviesHub &&
+                    !showSeriesHub &&
                     state.samplesFeed == null &&
                     !state.showDjStudioSheet &&
                     !showDrivingMode &&
@@ -1419,6 +1425,18 @@ fun SonifyRootApp(
                     OmniBeatMoviesHubScreen(
                         isEn = isEn,
                         onBack = { OmniBeatMoviesBridge.close() },
+                        onPauseMusicIfPlaying = {
+                            if (state.isPlaying) {
+                                vm.setPlayingExplicit(false)
+                            }
+                        }
+                    )
+                }
+
+                if (showSeriesHub) {
+                    OmniBeatSeriesHubScreen(
+                        isEn = isEn,
+                        onBack = { OmniBeatSeriesBridge.close() },
                         onPauseMusicIfPlaying = {
                             if (state.isPlaying) {
                                 vm.setPlayingExplicit(false)
