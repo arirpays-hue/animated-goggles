@@ -149,9 +149,24 @@ object OmniBeatSeriesStore {
                 if (_sources.value.any { it.id == savedSrcId }) {
                     _activeSourceId.value = savedSrcId
                 }
-                _likedSeries.value = decodeSeriesList(p.getString("liked_series_json", "[]").orEmpty())
-                _watchlist.value = decodeSeriesList(p.getString("watchlist_series_json", "[]").orEmpty())
-                _continueWatching.value = decodeContinue(p.getString("continue_series_json", "[]").orEmpty())
+                val rawLiked = decodeSeriesList(p.getString("liked_series_json", "[]").orEmpty())
+                val cleanLiked = rawLiked.filterNot { isMovieOnlyItem(it) }
+                _likedSeries.value = cleanLiked
+                if (cleanLiked.size != rawLiked.size) {
+                    p.edit().putString("liked_series_json", encodeSeriesList(cleanLiked)).apply()
+                }
+                val rawWl = decodeSeriesList(p.getString("watchlist_series_json", "[]").orEmpty())
+                val cleanWl = rawWl.filterNot { isMovieOnlyItem(it) }
+                _watchlist.value = cleanWl
+                if (cleanWl.size != rawWl.size) {
+                    p.edit().putString("watchlist_series_json", encodeSeriesList(cleanWl)).apply()
+                }
+                val rawCw = decodeContinue(p.getString("continue_series_json", "[]").orEmpty())
+                val cleanCw = rawCw.filterNot { isMovieOnlyItem(it.series) }
+                _continueWatching.value = cleanCw
+                if (cleanCw.size != rawCw.size) {
+                    p.edit().putString("continue_series_json", encodeContinue(cleanCw)).apply()
+                }
             }
             loaded = true
         }
@@ -235,6 +250,16 @@ object OmniBeatSeriesStore {
         return !exists
     }
 
+    fun isMovieOnlyItem(item: MovieItem): Boolean {
+        val u = item.pageUrl.lowercase()
+        if (u.contains("/movies/") && !u.contains("/tv") && !u.contains("/series/") && !u.contains("/sdarot") && !u.contains("/episodes/")) {
+            return true
+        }
+        val src = item.sourceId.lowercase()
+        if (src == "dooplay_milly" && !item.isSeries) return true
+        return false
+    }
+
     fun saveEpisodeProgress(
         context: Context,
         series: MovieItem,
@@ -245,6 +270,7 @@ object OmniBeatSeriesStore {
         positionSec: Long,
         durationSec: Long
     ) {
+        if (isMovieOnlyItem(series)) return
         ensureLoaded(context)
         val entry = SeriesContinueEntry(
             series = series.copy(isSeries = true),
@@ -257,8 +283,31 @@ object OmniBeatSeriesStore {
             updatedAtMs = System.currentTimeMillis()
         )
         val next = (listOf(entry) + _continueWatching.value.filterNot {
-            it.series.id == series.id || it.series.pageUrl == series.pageUrl
+            it.series.id == series.id || it.series.pageUrl == series.pageUrl || isMovieOnlyItem(it.series)
         }).take(25)
+        _continueWatching.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("continue_series_json", encodeContinue(next)).apply()
+    }
+
+    fun updateActiveEpisodeProgress(context: Context, episodeMovie: MovieItem, positionSec: Long, durationSec: Long) {
+        ensureLoaded(context)
+        val baseId = episodeMovie.id.replace(Regex("""_s\d+e\d+$""", RegexOption.IGNORE_CASE), "")
+        val baseTitle = episodeMovie.title.substringBefore(" • עונה ").trim()
+        val cur = _continueWatching.value
+        val idx = cur.indexOfFirst { entry ->
+            (episodeMovie.pageUrl.isNotBlank() && entry.episodePageUrl == episodeMovie.pageUrl) ||
+                entry.series.id == baseId ||
+                (baseTitle.isNotBlank() && entry.series.title.equals(baseTitle, ignoreCase = true))
+        }
+        if (idx < 0) return
+        val existing = cur[idx]
+        val updated = existing.copy(
+            positionSec = positionSec.coerceAtLeast(0L),
+            durationSec = if (durationSec > 0L) durationSec else existing.durationSec,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val next = (listOf(updated) + cur.filterIndexed { i, _ -> i != idx }).take(25)
         _continueWatching.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("continue_series_json", encodeContinue(next)).apply()
@@ -819,13 +868,19 @@ object OmniBeatSeriesRepository {
             }
         }
 
+        val filteredServers = OmniBeatServerHealthEngine.filterAndRankServers(
+            servers = resolvedServers,
+            referer = epPageUrl,
+            sourceBaseUrl = base
+        )
+
         MovieDetailData(
             movie = episodeMovieItem,
             synopsis = episode.overview.ifBlank { seriesDetail.synopsis },
             durationLabel = episode.runtimeLabel,
             cast = seriesDetail.cast,
             genres = seriesDetail.genres,
-            servers = resolvedServers,
+            servers = filteredServers,
             detectedSubtitles = epSubs,
             requiresSourceLogin = epRequiresLogin && !hasDirectHebrewSource && !loggedIn,
             imdbId = seriesDetail.imdbId,
