@@ -1991,10 +1991,11 @@ private val AD_HOST_KEYWORDS = listOf(
 )
 
 private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
-    "vidking.net", "videasy.net", "vidfast.pro", "vidfast.vc", "vidlink.pro",
-    "vidsrc.sh", "vidsrc.me", "vidsrc.xyz", "vidsrc.icu", "vidsrc.cc", "vidsrc.to", "vidsrc.net", "vidsrc.vip",
-    "vidsrcme.ru", "vidsrcme.su", "vidsrc-embed.ru", "vidsrc-embed.su", "vsrc.su",
-    "autoembed.cc", "cloudnestra.com", "drive.google.com", "docs.google.com"
+    "vidfast.pro", "vidfast.vc", "vidfast.in", "vidfast.io", "vidfast.xyz", "vidlink.pro",
+    "vidsrc.pm", "vidsrc.cc", "vidsrc.to", "vidsrc.icu", "vidsrc.sh", "vidsrc.me", "vidsrc.xyz", "vidsrc.net", "vidsrc.vip", "vidsrc.stream",
+    "vidsrcme.ru", "vidsrcme.su", "vidsrc-embed.ru", "vidsrc-embed.su", "vsrc.su", "vsembed.ru", "vixsrc.to",
+    "autoembed.cc", "cloudnestra.com", "cloudorchestranova.com", "rivestream.org", "embed.su", "2embed.cc", "2embed.skin",
+    "drive.google.com", "docs.google.com"
 )
 
 private fun isBlockedAdUrl(url: String): Boolean {
@@ -2319,14 +2320,19 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 window.OmniCinemaBridge.onVideoStreamUrl(SESSION, curSrc);
             }
             var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
-            var hasPlayableMedia = (dur > 5) || ((v.readyState || 0) >= 2 && (v.videoWidth || 0) > 0) || ((v.currentTime || 0) > 0.5);
+            var curT = v.currentTime || 0;
+            var rs = v.readyState || 0;
+            var vw = v.videoWidth || 0;
+            var isWaitingBuf = (rs < 3) && (curT < 0.5 || !v.paused);
+            // Require REAL decoded video frames or actual playback progression — never treat a stalled 00:00 manifest as active video!
+            var hasPlayableMedia = (curT > 0.5) || (rs >= 2 && vw > 0 && (!v.paused || curT > 0.1));
 
-            // Only gently nudge real <video> element once it already loaded metadata (never click fake ad buttons!)
-            if (hasPlayableMedia && v.paused && ticks <= 6) {
+            // Gently nudge real <video> element once it has metadata (never click fake ad buttons!)
+            if ((dur > 5 || rs >= 2) && v.paused && ticks <= 16) {
                 try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
             }
 
-            if (!resumed && hasPlayableMedia && $initialResumeSec > 10 && dur > 30 && v.currentTime < 5) {
+            if (!resumed && hasPlayableMedia && $initialResumeSec > 10 && dur > 30 && curT < 5) {
                 resumed = true;
                 v.currentTime = $initialResumeSec;
             }
@@ -2364,10 +2370,11 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
             window.OmniCinemaBridge.onVideoState(
                 SESSION,
                 !v.paused,
-                Math.floor(v.currentTime || 0),
+                Math.floor(curT),
                 Math.floor(dur),
                 cueTxt,
-                hasPlayableMedia
+                hasPlayableMedia,
+                isWaitingBuf
             );
         }, 400);
     })();
@@ -2535,6 +2542,7 @@ fun OmniBeatMovieCinemaPlayer(
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
     var hasActiveEmbedVideo by remember { mutableStateOf(false) }
+    var isEmbedBuffering by remember { mutableStateOf(false) }
     var showStallSwitchHint by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
@@ -2831,6 +2839,7 @@ fun OmniBeatMovieCinemaPlayer(
         loginRequiredError = false
         errorMessage = ""
         hasActiveEmbedVideo = false
+        isEmbedBuffering = false
         showStallSwitchHint = false
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
@@ -2904,13 +2913,29 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Stall detector: if CLEAN_EMBED is visible for 8s without producing playable video frames, offer 1-tap Next Server pill!
+    // Stall detector & auto-recovery:
+    // After 6s without decoded video frames -> show 1-tap Next Server pill;
+    // After 13s still stuck on an infinite loading spinner -> auto-advance to next untried server!
     LaunchedEffect(stage, hasActiveEmbedVideo, serverIdx, reloadNonce) {
         showStallSwitchHint = false
         if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo) {
-            delay(8_000L)
-            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo) {
+            val watchedIdx = serverIdx
+            delay(6_000L)
+            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && serverIdx == watchedIdx) {
                 showStallSwitchHint = true
+            }
+            delay(7_000L)
+            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && !interactiveSourceMode && serverIdx == watchedIdx) {
+                val hasUntriedServer = resolvedDetail.servers.indices.any { idx ->
+                    idx != watchedIdx && idx !in triedServers && !resolvedDetail.servers[idx].isHeadlessPageExtractor
+                }
+                if (hasUntriedServer) {
+                    tryAutoAdvanceServer(
+                        reasonHe = "השרת נתקע על טעינה. עובר אוטומטית לשרת הבא...",
+                        reasonEn = "Server stuck loading. Switching automatically...",
+                        fromServerIdx = watchedIdx
+                    )
+                }
             }
         }
     }
@@ -3041,10 +3066,11 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, interactiveSourceMode, stage) {
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, interactiveSourceMode, stage, isEmbedBuffering, currentPosSec) {
         val hudActive = (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
             (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
-        if (hudActive && controlsVisible && isPlaying && !isLocked) {
+        val actuallyPlaying = isPlaying && !isEmbedBuffering && !(stage == CinemaPlayerStage.CLEAN_EMBED && currentPosSec == 0L)
+        if (hudActive && controlsVisible && actuallyPlaying && !isLocked) {
             delay(4_500L)
             controlsVisible = false
         }
@@ -3202,6 +3228,25 @@ fun OmniBeatMovieCinemaPlayer(
     // HARD DOMAIN FIREWALL: Visible WebView NEVER mounts or shows any source website URL!
     val safeExternalEmbedUrl = activeEmbedUrl.takeIf { it.isNotBlank() && !isSourceWebPageUrl(it, source.baseUrl) }.orEmpty()
 
+    // Live references so WebViewClient & JavascriptInterface NEVER read stale server/session closures!
+    val latestSafeEmbedUrl by rememberUpdatedState(safeExternalEmbedUrl)
+    val latestBridgeJs by rememberUpdatedState(cleanEmbedBridgeJs)
+    val latestSessionToken by rememberUpdatedState(embedSessionToken)
+
+    // SPA hydration guard: re-inject bridge JS cleanly after 1.5s & 3.5s in case an embed SPA hydrates after onPageFinished
+    LaunchedEffect(safeExternalEmbedUrl, embedSessionToken, reloadNonce) {
+        if (safeExternalEmbedUrl.isNotBlank() && stage != CinemaPlayerStage.NATIVE_VIDEO) {
+            delay(1_500L)
+            if (safeExternalEmbedUrl == latestSafeEmbedUrl && stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                webViewRef?.evaluateJavascript(latestBridgeJs, null)
+            }
+            delay(2_000L)
+            if (safeExternalEmbedUrl == latestSafeEmbedUrl && stage != CinemaPlayerStage.NATIVE_VIDEO && !hasActiveEmbedVideo) {
+                webViewRef?.evaluateJavascript(latestBridgeJs, null)
+            }
+        }
+    }
+
 
     Box(
         modifier = Modifier
@@ -3250,9 +3295,10 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                         addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun onVideoState(session: Int, playing: Boolean, posSec: Long, durSec: Long, cueText: String, hasPlayableMedia: Boolean) {
+                            fun onVideoState(session: Int, playing: Boolean, posSec: Long, durSec: Long, cueText: String, hasPlayableMedia: Boolean, isBuffering: Boolean) {
                                 post {
-                                    if (session != embedSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    if (session != latestSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    isEmbedBuffering = isBuffering
                                     if (hasPlayableMedia) {
                                         hasActiveEmbedVideo = true
                                         showStallSwitchHint = false
@@ -3262,8 +3308,9 @@ fun OmniBeatMovieCinemaPlayer(
                                     if (durSec > 0L) durationSec = durSec
                                     val cleanCue = cueText.replace(Regex("<[^>]+>"), "").trim()
                                     liveDomSubCue = if (MovieSubtitleParser.isThumbnailSpriteCueText(cleanCue)) "" else cleanCue
-                                    if (stage == CinemaPlayerStage.EXTRACTING && safeExternalEmbedUrl.isNotBlank()) {
-                                        lastVerifiedEmbedUrl = safeExternalEmbedUrl
+                                    val curEmbed = latestSafeEmbedUrl
+                                    if (stage == CinemaPlayerStage.EXTRACTING && curEmbed.isNotBlank()) {
+                                        lastVerifiedEmbedUrl = curEmbed
                                         stage = CinemaPlayerStage.CLEAN_EMBED
                                     }
                                 }
@@ -3277,8 +3324,8 @@ fun OmniBeatMovieCinemaPlayer(
                             @JavascriptInterface
                             fun onVideoStreamUrl(session: Int, url: String) {
                                 post {
-                                    if (session != embedSessionToken) return@post
-                                    val ref = safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl }
+                                    if (session != latestSessionToken) return@post
+                                    val ref = latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl }
                                     // Record for Turbo Download only — keep active embed streams inside Chromium's hardware HTML5/MSE engine!
                                     if (isSniffableVideoUrl(url)) {
                                         OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, ref)
@@ -3289,8 +3336,8 @@ fun OmniBeatMovieCinemaPlayer(
                             @JavascriptInterface
                             fun onCleanEmbedVerified(session: Int, verifiedUrl: String) {
                                 post {
-                                    if (session != embedSessionToken || mainFrameErrorHit || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
-                                    val clean = verifiedUrl.trim().ifBlank { safeExternalEmbedUrl }
+                                    if (session != latestSessionToken || mainFrameErrorHit || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    val clean = verifiedUrl.trim().ifBlank { latestSafeEmbedUrl }
                                     if (clean.isNotBlank() && clean != "about:blank" && !isSourceWebPageUrl(clean, source.baseUrl)) {
                                         if (stage == CinemaPlayerStage.EXTRACTING) {
                                             lastVerifiedEmbedUrl = clean
@@ -3303,7 +3350,7 @@ fun OmniBeatMovieCinemaPlayer(
                             @JavascriptInterface
                             fun onServerError(session: Int, reason: String) {
                                 post {
-                                    if (session != embedSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    if (session != latestSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
                                     mainFrameErrorHit = true
                                     loadUrl("about:blank")
                                     tryAutoAdvanceServer(
@@ -3340,7 +3387,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     // BLOCK 100% of click-hijack ad redirects triggered by tapping inside the video player!
                                     if (request.hasGesture()) return true
                                     // BLOCK any main-frame navigation to unknown / non-player / DooPlay domains!
-                                    if (!isAllowedMainFrameTarget(u, safeExternalEmbedUrl, source.baseUrl)) {
+                                    if (!isAllowedMainFrameTarget(u, latestSafeEmbedUrl, source.baseUrl)) {
                                         return true
                                     }
                                 }
@@ -3357,7 +3404,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u)) {
                                     val ref = request?.requestHeaders?.get("Referer").orEmpty()
-                                        .ifBlank { safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                                        .ifBlank { latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl } }
                                     // Always cache stream URL (MP4 & HLS) for Turbo Download; never hijack active embed into legacy VideoView!
                                     OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
                                 }
@@ -3413,7 +3460,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 super.onPageFinished(view, url)
                                 val loadedUrl = url.orEmpty()
                                 if (loadedUrl.isBlank() || loadedUrl == "about:blank") return
-                                if (!isAllowedMainFrameTarget(loadedUrl, safeExternalEmbedUrl, source.baseUrl)) {
+                                if (!isAllowedMainFrameTarget(loadedUrl, latestSafeEmbedUrl, source.baseUrl)) {
                                     view?.loadUrl("about:blank")
                                     tryAutoAdvanceServer(
                                         reasonHe = "השרת הפנה לדף חיצוני במקום לווידאו. עובר לשרת הבא...",
@@ -3423,7 +3470,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 }
                                 if (mainFrameErrorHit) return
                                 pageFinishedForServer = true
-                                view?.evaluateJavascript(cleanEmbedBridgeJs, null)
+                                view?.evaluateJavascript(latestBridgeJs, null)
                             }
                         }
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
@@ -4957,8 +5004,8 @@ private fun MovieSubtitlesSheet(
                 ) {
                     CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
                     Text(
-                        if (isEn) "Streaming subtitles from Wizdom, Wyzie & OpenSubtitles..."
-                        else "מאתר כתוביות אונליין (Wizdom, Wyzie, OpenSubtitles)...",
+                        if (isEn) "Streaming subtitles from Wizdom & OpenSubtitles..."
+                        else "מאתר כתוביות אונליין (Wizdom, OpenSubtitles)...",
                         color = accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
