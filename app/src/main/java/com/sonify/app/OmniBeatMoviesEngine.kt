@@ -3700,7 +3700,7 @@ object DooPlayMoviesRepository {
     }
 
     private fun extractGoogleLoginUrlFromHtml(html: String, base: String): String {
-        val normalized = html.replace("\/", "/")
+        val normalized = html.replace("\\/", "/")
 
         // 1. Direct Google OAuth2 authorization URL embedded in HTML
         val directOauth = Regex(
@@ -3724,7 +3724,7 @@ object DooPlayMoviesRepository {
         }
 
         // 3. Any anchor tag whose attributes or label clearly indicate Google Sign-In
-        val anchorRegex = Regex("""<a ([^>]+)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val anchorRegex = Regex("""<a\b([^>]+)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
         for (m in anchorRegex.findAll(normalized)) {
             val attrs = m.groupValues[1]
             val inner = stripTags(m.groupValues[2]).trim()
