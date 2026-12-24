@@ -572,17 +572,17 @@ data class MovieGenreOption(
 
 val OmniBeatMovieGenres: List<MovieGenreOption> = listOf(
     MovieGenreOption("all", "הכל", "All", emptyList(), ""),
-    MovieGenreOption("action", "אקשן", "Action", listOf("action", "אקשן", "פעולה", "סרטי-אקשן", "סרטי-פעולה"), ""),
-    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("comedy", "קומדיה", "סרטי-קומדיה", "קומדיות"), ""),
-    MovieGenreOption("drama", "דרמה", "Drama", listOf("drama", "דרמה", "סרטי-דרמה", "דרמות"), ""),
-    MovieGenreOption("scifi", "מדע בדיוני", "Sci-Fi", listOf("science-fiction", "sci-fi", "מדע-בדיוני", "מדב", "סרטי-מדע-בדיוני"), ""),
-    MovieGenreOption("thriller", "מתח", "Thriller", listOf("thriller", "מתח", "מותחן", "סרטי-מתח", "מסתורין", "mystery"), ""),
-    MovieGenreOption("horror", "אימה", "Horror", listOf("horror", "אימה", "סרטי-אימה"), ""),
-    MovieGenreOption("animation", "אנימציה", "Animation", listOf("animation", "אנימציה", "מצוירים", "סרטי-אנימציה"), ""),
-    MovieGenreOption("family", "משפחה", "Family", listOf("family", "משפחה", "ילדים", "ילדים-ומשפחה", "סרטי-משפחה"), ""),
-    MovieGenreOption("crime", "פשע", "Crime", listOf("crime", "פשע", "סרטי-פשע"), ""),
-    MovieGenreOption("adventure", "הרפתקאות", "Adventure", listOf("adventure", "הרפתקאות", "סרטי-הרפתקאות"), ""),
-    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("israeli", "סרטים-ישראלים", "ישראלי", "ישראליים", "סרטים-ישראליים"), "")
+    MovieGenreOption("action", "אקשן", "Action", listOf("פעולה", "אקשן", "action", "סרטי-פעולה", "סרטי-אקשן"), ""),
+    MovieGenreOption("comedy", "קומדיה", "Comedy", listOf("קומדיה", "קומדיות", "comedy", "סרטי-קומדיה"), ""),
+    MovieGenreOption("drama", "דרמה", "Drama", listOf("דרמה", "דרמות", "drama", "סרטי-דרמה"), ""),
+    MovieGenreOption("scifi", "מדע בדיוני", "Sci-Fi", listOf("מדע-בדיוני", "מדע-בדיוני-ופנטזיה", "science-fiction", "sci-fi", "סרטי-מדע-בדיוני"), ""),
+    MovieGenreOption("thriller", "מתח", "Thriller", listOf("מתח", "מסתורין", "מותחן", "thriller", "mystery", "סרטי-מתח"), ""),
+    MovieGenreOption("horror", "אימה", "Horror", listOf("אימה", "horror", "סרטי-אימה"), ""),
+    MovieGenreOption("animation", "אנימציה", "Animation", listOf("אנימציה", "מצוירים", "animation", "סרטי-אנימציה"), ""),
+    MovieGenreOption("family", "משפחה", "Family", listOf("משפחה", "ילדים", "ילדים-ומשפחה", "family", "סרטי-משפחה"), ""),
+    MovieGenreOption("crime", "פשע", "Crime", listOf("פשע", "crime", "סרטי-פשע"), ""),
+    MovieGenreOption("adventure", "הרפתקאות", "Adventure", listOf("הרפתקאות", "adventure", "סרטי-הרפתקאות"), ""),
+    MovieGenreOption("israeli", "ישראלי", "Israeli", listOf("ישראלי", "ישראליים", "סרטים-ישראלים", "סרטים-ישראליים", "israeli"), "")
 )
 
 // =====================================================================
@@ -683,7 +683,7 @@ internal object DooPlayGenreResolver {
     }
 
     fun aliasesForGenreKey(genreKey: String): List<String> = when (genreKey.lowercase()) {
-        "action" -> listOf("action", "אקשן", "פעולה", "action-adventure", "אקשן והרפתקאות")
+        "action" -> listOf("action", "אקשן", "פעולה", "action-adventure", "פעולה והרפתקאות", "אקשן והרפתקאות")
         "comedy" -> listOf("comedy", "קומדיה", "קומדיות")
         "drama" -> listOf("drama", "דרמה", "דרמות")
         "scifi" -> listOf("science-fiction", "science fiction", "sci-fi", "sci-fi-fantasy", "מדע בדיוני", "מדע-בדיוני", "פנטזיה", "fantasy", "מדב")
@@ -727,17 +727,15 @@ internal object DooPlayGenreResolver {
                     }
                 }
             }
-            if (collected.isNotEmpty()) break
         }
 
-        // 2. Scrape real genre links from site navigation / sidebar HTML
-        if (collected.isEmpty()) {
-            val html = DooPlayMoviesRepository.httpGet("$base/", referer = "$base/")
-                ?: DooPlayMoviesRepository.httpGet("$base/movies/", referer = "$base/")
-                ?: ""
-            if (html.isNotBlank()) {
+        // 2. Always also scrape real genre links from site navigation / sidebar HTML (handles sites with disabled/partial REST)
+        if (collected.size < 5) {
+            val pagesToScan = listOf("$base/", "$base/movies/", "$base/tv/", "$base/tvshows/")
+            for (pageUrl in pagesToScan) {
+                val html = DooPlayMoviesRepository.httpGet(pageUrl, referer = "$base/") ?: continue
                 val linkRe = Regex(
-                    """<a[^>]+href=["']([^"']*/(?:genre|genres|category)/([^/"'#?]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
+                    """<a[^>]+href=["']([^"']*/(?:genre|genres|category|dt_genre)/([^/"'#?]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
                     RegexOption.IGNORE_CASE
                 )
                 for (m in linkRe.findAll(html)) {
@@ -751,6 +749,7 @@ internal object DooPlayGenreResolver {
                         collected.add(DiscoveredGenreTerm(id = 0, name = label, slug = slug, link = absLink))
                     }
                 }
+                if (collected.size >= 6) break
             }
         }
 
@@ -4076,7 +4075,8 @@ object DooPlayMoviesRepository {
             }
             for (u in urlsToTry) {
                 val html = httpGet(u, referer = "$base/") ?: continue
-                val parsed = parseDooPlayMovieCards(html, base, source.id)
+                val parsed = parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true)
+                    .ifEmpty { parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = false) }
                 if (parsed.isNotEmpty()) {
                     results.addAll(parsed)
                     if (results.size >= 14) break
@@ -4123,8 +4123,9 @@ object DooPlayMoviesRepository {
         }.distinct()
 
         for (u in archiveUrls) {
-            val html = httpGet(u, referer = "$base/") ?: continue
-            val parsed = parseDooPlayMovieCards(html, base, source.id)
+            val (finalUrl, html) = httpGetWithFinalUrl(u, referer = "$base/") ?: continue
+            if (!isTaxonomyArchiveUrl(finalUrl, base)) continue
+            val parsed = parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true)
                 .map { m -> if (m.genres.isEmpty()) m.copy(genres = listOf(genre.labelHe)) else m }
             if (parsed.isNotEmpty()) {
                 results.addAll(parsed)
@@ -4132,7 +4133,7 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // WP REST API strictly filtered by real taxonomy term IDs
+        // WP REST API strictly verified so unfiltered responses are NEVER accepted
         if (results.size < 6) {
             val termIds = matchedTerms.map { it.id }.filter { it > 0 }.distinct()
             for (tid in termIds) {
@@ -4142,7 +4143,7 @@ object DooPlayMoviesRepository {
                 )
                 for (ru in restUrls) {
                     val jsonStr = httpGet(ru, referer = "$base/") ?: continue
-                    val fromRest = parseWpRestMovies(jsonStr, base, source.id)
+                    val fromRest = parseWpRestMovies(jsonStr, base, source.id, requiredTermId = tid)
                         .map { m -> if (m.genres.isEmpty()) m.copy(genres = listOf(genre.labelHe)) else m }
                     if (fromRest.isNotEmpty()) {
                         results.addAll(fromRest)
@@ -4153,12 +4154,13 @@ object DooPlayMoviesRepository {
             }
         }
 
-        // Last-resort verified curated titles for this genre (ONLY on page 1 if site has no genre archive at all!)
+        // Verified curated titles fallback (ONLY on page 1 if site genuinely has no archive for this genre!)
         if (results.isEmpty() && page <= 1) {
-            val matchingMood = OmniBeatMovieMoods.firstOrNull { genre.key in it.genreKeys }
+            val matchingMood = OmniBeatMovieMoods.firstOrNull { genre.key == it.genreKeys.firstOrNull() }
+                ?: OmniBeatMovieMoods.firstOrNull { genre.key in it.genreKeys }
             if (matchingMood != null) {
                 val curatedResolved = coroutineScope {
-                    matchingMood.curatedTitles.take(6).map { (heT, enT) ->
+                    matchingMood.curatedTitles.take(10).map { (heT, enT) ->
                         async(Dispatchers.IO) {
                             val s1 = searchMovies(source, heT)
                             val hit1 = s1.firstOrNull { DooPlayGenreResolver.isStrictTitleMatch(it.title, it.originalTitle, heT) }
@@ -4188,8 +4190,12 @@ object DooPlayMoviesRepository {
         }
 
         httpGet("$base/?s=$enc", referer = "$base/")?.let { html ->
-            collected.addAll(parseDooPlaySearchHtml(html, base, source.id))
-            collected.addAll(parseDooPlayMovieCards(html, base, source.id))
+            val fromSearchBoxes = parseDooPlaySearchHtml(html, base, source.id)
+            if (fromSearchBoxes.isNotEmpty()) {
+                collected.addAll(fromSearchBoxes)
+            } else {
+                collected.addAll(parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true))
+            }
         }
 
         if (collected.isEmpty()) {
@@ -4641,6 +4647,10 @@ object DooPlayMoviesRepository {
     }
 
     internal fun httpGet(url: String, referer: String = ""): String? {
+        return httpGetWithFinalUrl(url, referer)?.second
+    }
+
+    internal fun httpGetWithFinalUrl(url: String, referer: String = ""): Pair<String, String>? {
         return runCatching {
             val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val rb = Request.Builder()
@@ -4652,15 +4662,82 @@ object DooPlayMoviesRepository {
             if (cookieStr.isNotBlank()) rb.header("Cookie", cookieStr)
             http.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.string()
+                val body = resp.body?.string() ?: return@use null
+                resp.request.url.toString() to body
             }
         }.getOrNull()
     }
 
-    internal fun parseDooPlayMovieCards(html: String, base: String, sourceId: String): List<MovieItem> {
+    internal fun isTaxonomyArchiveUrl(finalUrl: String, base: String): Boolean {
+        val cleanFinal = finalUrl.trim().trimEnd('/').lowercase()
+        val cleanBase = base.trim().trimEnd('/').lowercase()
+        if (cleanFinal == cleanBase || cleanFinal == "$cleanBase/movies" || cleanFinal == "$cleanBase/tv" || cleanFinal == "$cleanBase/tvshows") {
+            return false
+        }
+        return cleanFinal.contains("/genre/") ||
+            cleanFinal.contains("/genres/") ||
+            cleanFinal.contains("/category/") ||
+            cleanFinal.contains("/dt_genre/") ||
+            cleanFinal.contains("genre=") ||
+            cleanFinal.contains("cat=")
+    }
+
+    private fun extractMainArchiveHtml(html: String): String {
+        // Strip <aside>, <footer>, <nav>, and DooPlay sidebar/widget containers so random sidebar cards
+        // (e.g. w_item_a / w_item_b / "סדרות אקראיות") NEVER contaminate genre archives or search pages!
+        var scope = html
+        val archiveStart = Regex("""<div[^>]*id=["']archive-content["'][^>]*>""", RegexOption.IGNORE_CASE).find(scope)
+            ?: Regex("""<div[^>]*class=["'][^"']*\b(?:content\s+(?:normal|right|left)|search-page)\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE).find(scope)
+        if (archiveStart != null) {
+            scope = scope.substring(archiveStart.range.first)
+        }
+        val cutMarkers = listOf(
+            Regex("""<div[^>]*class=["'][^"']*\bsidebar\b[^"']*["']""", RegexOption.IGNORE_CASE),
+            Regex("""<aside\b""", RegexOption.IGNORE_CASE),
+            Regex("""<footer\b""", RegexOption.IGNORE_CASE)
+        )
+        var cutIdx = scope.length
+        for (re in cutMarkers) {
+            val hit = re.find(scope)
+            if (hit != null && hit.range.first in 1 until cutIdx) {
+                cutIdx = hit.range.first
+            }
+        }
+        scope = scope.substring(0, cutIdx)
+        scope = scope
+            .replace(Regex("""<aside\b[\s\S]*?</aside>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<footer\b[\s\S]*?</footer>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<nav\b[\s\S]*?</nav>""", RegexOption.IGNORE_CASE), " ")
+        return scope
+    }
+
+    internal fun parseDooPlayMovieCards(
+        html: String,
+        base: String,
+        sourceId: String,
+        mainArchiveOnly: Boolean = false
+    ): List<MovieItem> {
+        val targetHtml = if (mainArchiveOnly) extractMainArchiveHtml(html) else html
+        if (mainArchiveOnly) {
+            val lowTarget = targetHtml.lowercase()
+            if (lowTarget.contains("no results to show") ||
+                lowTarget.contains("nothing found") ||
+                lowTarget.contains("לא נמצאו תוצאות") ||
+                lowTarget.contains("העמוד לא נמצא")
+            ) {
+                val hasRealItem = Regex("""<article\b[^>]*class=["'][^"']*\bitem\b""", RegexOption.IGNORE_CASE).containsMatchIn(targetHtml)
+                if (!hasRealItem) return emptyList()
+            }
+        }
+
         val out = mutableListOf<MovieItem>()
-        val articleRegex = Regex("""<article\b[^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
-        for (m in articleRegex.findAll(html)) {
+        val articleRegex = Regex("""<article\b([^>]*)>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
+        for (m in articleRegex.findAll(targetHtml)) {
+            val openAttrs = m.groupValues[1].lowercase()
+            if (mainArchiveOnly) {
+                // Reject DooPlay sidebar/widget/carousel articles (w_item_a, w_item_b, w_item_c, widget, slider)
+                if (openAttrs.contains("w_item") || openAttrs.contains("widget") || openAttrs.contains("slider")) continue
+            }
             val block = m.value
             val linkM = Regex("""<a[^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block) ?: continue
             val href = resolveUrl(linkM.groupValues[1], base)
@@ -4756,11 +4833,20 @@ object DooPlayMoviesRepository {
         out
     }.getOrDefault(emptyList())
 
-    internal fun parseWpRestMovies(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
+    internal fun parseWpRestMovies(raw: String, base: String, sourceId: String, requiredTermId: Int = 0): List<MovieItem> = runCatching {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                if (requiredTermId > 0) {
+                    val hasTerm = listOf("genres", "categories", "dt_genre").any { key ->
+                        val tArr = o.optJSONArray(key)
+                        if (tArr != null) {
+                            (0 until tArr.length()).any { idx -> tArr.optInt(idx, -1) == requiredTermId }
+                        } else false
+                    }
+                    if (!hasTerm) continue
+                }
                 val link = resolveUrl(o.optString("link"), base)
                 val title = decodeHtml(stripTags(o.optJSONObject("title")?.optString("rendered").orEmpty())).trim()
                 if (title.isBlank() || link.isBlank()) continue
