@@ -87,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -2379,7 +2380,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     UnexploredGenresDiscoveryShelf(state = state, vm = vm)
                 }
 
-                // All Remaining Categories with Unique Per-Category Visual Design (including dedicated Movies Hub)
+                // All Remaining Categories with Unique Per-Category Visual Design (including dedicated Movies & Series Hubs)
                 val moviesCategoryCard = BrowseCategory(
                     title = "סרטים",
                     titleEn = "Movies",
@@ -2388,17 +2389,36 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     group = "תוכן וגילוי",
                     groupEn = "Content & Discovery"
                 )
+                val seriesCategoryCard = BrowseCategory(
+                    title = "סדרות",
+                    titleEn = "Series",
+                    query = "series",
+                    colorHex = 0xFF6A1B9AL,
+                    group = "תוכן וגילוי",
+                    groupEn = "Content & Discovery"
+                )
                 val baseRemaining = vm.browseCategories.drop(6)
-                val remaining = if (baseRemaining.any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }) {
-                    baseRemaining
-                } else {
-                    val insertIdx = baseRemaining.indexOfLast {
-                        it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                val remaining = baseRemaining.toMutableList().apply {
+                    val hasMovies = any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }
+                    val hasSeries = any { it.titleEn.equals("Series", ignoreCase = true) || it.title == "סדרות" }
+                    if (!hasMovies) {
+                        val insertIdx = indexOfLast {
+                            it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                        }
+                        if (insertIdx >= 0) add(insertIdx + 1, moviesCategoryCard)
+                        else add(0, moviesCategoryCard)
                     }
-                    if (insertIdx >= 0) {
-                        baseRemaining.toMutableList().apply { add(insertIdx + 1, moviesCategoryCard) }
-                    } else {
-                        listOf(moviesCategoryCard) + baseRemaining
+                    if (!hasSeries) {
+                        val moviesIdx = indexOfFirst { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }
+                        if (moviesIdx >= 0) {
+                            add(moviesIdx + 1, seriesCategoryCard)
+                        } else {
+                            val insertIdx = indexOfLast {
+                                it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                            }
+                            if (insertIdx >= 0) add(insertIdx + 1, seriesCategoryCard)
+                            else add(0, seriesCategoryCard)
+                        }
                     }
                 }
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
@@ -2406,16 +2426,20 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     item(key = "grp_$groupTitle") {
                         Text(groupTitle, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                     }
-                    items(categories.chunked(2), key = { pair -> "cat_${pair.first().titleEn}" }) { rowPair ->
+                    items(categories.chunked(2), key = { pair -> "cat_${pair.joinToString("_") { it.titleEn }}" }) { rowPair ->
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             rowPair.forEach { cat ->
                                 val isMoviesCat = cat.titleEn.equals("Movies", ignoreCase = true) || cat.title == "סרטים"
+                                val isSeriesCat = cat.titleEn.equals("Series", ignoreCase = true) || cat.title == "סדרות"
                                 DesignedCategoryCard(
                                     category = cat,
                                     isEn = isEn,
                                     onClick = {
-                                        if (isMoviesCat) OmniBeatMoviesBridge.open()
-                                        else vm.openCategoryHub(cat)
+                                        when {
+                                            isMoviesCat -> OmniBeatMoviesBridge.open()
+                                            isSeriesCat -> OmniBeatSeriesBridge.open()
+                                            else -> vm.openCategoryHub(cat)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -2479,10 +2503,81 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     val str = state.strings
     val isEn = str.isEn
     val context = LocalContext.current
-    val profile = state.openedArtistProfile
+    var fallbackProfile by remember(artist.artistName) { mutableStateOf<ArtistProfileDetails?>(null) }
+    var fallbackTracks by remember(artist.artistName) { mutableStateOf<List<Track>>(emptyList()) }
+    var loadTimedOut by remember(artist.artistName) { mutableStateOf(false) }
+    var retryNonce by remember(artist.artistName) { mutableIntStateOf(0) }
+
+    val latestState by rememberUpdatedState(state)
+    val latestArtist by rememberUpdatedState(artist)
+
+    // Progressive rescue watchdog: prevents artist pages from ever getting stuck on loading dots
+    LaunchedEffect(artist.artistName, retryNonce) {
+        loadTimedOut = false
+        val targetName = artist.artistName.trim()
+        if (targetName.isBlank()) {
+            loadTimedOut = true
+            return@LaunchedEffect
+        }
+        // Give the ViewModel's primary artist loader a brief head start
+        delay(2_400L)
+        val curTracksNow = latestState.openedArtistProfile?.topTracks.orEmpty().ifEmpty { latestArtist.tracks }
+        if (curTracksNow.isEmpty() && fallbackTracks.isEmpty()) {
+            val quickSearch = withTimeoutOrNull(6_500L) {
+                runCatching { vm.repo.searchArtistTracks(targetName, latestState.settings) }.getOrDefault(emptyList())
+            }.orEmpty()
+            if (quickSearch.isNotEmpty()) {
+                fallbackTracks = quickSearch
+            }
+            if (latestState.openedArtistProfile == null) {
+                val quickProfile = withTimeoutOrNull(7_500L) {
+                    runCatching { vm.repo.fetchFullArtistProfile(targetName, latestState.settings) }.getOrNull()
+                }
+                if (quickProfile != null) {
+                    fallbackProfile = quickProfile
+                    if (quickProfile.topTracks.isNotEmpty()) {
+                        fallbackTracks = quickProfile.topTracks
+                    }
+                }
+            }
+            // Final local library fallback if network returned nothing
+            val stillEmpty = latestState.openedArtistProfile?.topTracks.orEmpty().isEmpty() &&
+                latestArtist.tracks.isEmpty() &&
+                fallbackTracks.isEmpty()
+            if (stillEmpty) {
+                val localMatches = (latestState.likedTracks + latestState.recentTracks + latestState.trendingSongs + latestState.localAudioTracks)
+                    .distinctBy { it.id }
+                    .filter { trk ->
+                        trk.artist.contains(targetName, ignoreCase = true) ||
+                            trk.title.contains(targetName, ignoreCase = true)
+                    }
+                if (localMatches.isNotEmpty()) {
+                    fallbackTracks = localMatches
+                } else {
+                    loadTimedOut = true
+                }
+            }
+        } else if (latestArtist.isLoading && curTracksNow.isEmpty()) {
+            delay(5_000L)
+            if (latestState.openedArtistProfile?.topTracks.orEmpty().isEmpty() &&
+                latestArtist.tracks.isEmpty() &&
+                fallbackTracks.isEmpty()
+            ) {
+                loadTimedOut = true
+            }
+        }
+    }
+
+    val profile = state.openedArtistProfile?.takeIf {
+        it.topTracks.isNotEmpty() || it.albums.isNotEmpty() || it.singles.isNotEmpty() || it.bio.isNotBlank()
+    } ?: fallbackProfile ?: state.openedArtistProfile
     val displayName = profile?.artistName?.takeIf { it.isNotBlank() } ?: artist.artistName
-    val bannerUrl = profile?.bannerUrl?.takeIf { it.isNotBlank() } ?: artist.artworkUrl
-    val rawArtistTracks = profile?.topTracks?.takeIf { it.isNotEmpty() } ?: artist.tracks
+    val bannerUrl = profile?.bannerUrl?.takeIf { it.isNotBlank() }
+        ?: artist.artworkUrl.takeIf { it.isNotBlank() }
+        ?: fallbackTracks.firstOrNull()?.artworkUrl.orEmpty()
+    val rawArtistTracks = profile?.topTracks?.takeIf { it.isNotEmpty() }
+        ?: artist.tracks.takeIf { it.isNotEmpty() }
+        ?: fallbackTracks
     val tracks = remember(rawArtistTracks, state.settings.allowExplicit) {
         if (state.settings.allowExplicit) rawArtistTracks else rawArtistTracks.filterNot { it.isExplicit }
     }
@@ -2677,10 +2772,42 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (artist.isLoading && tracks.isEmpty()) {
+        if (artist.isLoading && tracks.isEmpty() && !loadTimedOut) {
             item(key = "artist_loading") {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                     SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 11.dp)
+                }
+            }
+        } else if (tracks.isEmpty()) {
+            item(key = "artist_empty_retry") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.WifiOff, null, tint = SpotifyMuted, modifier = Modifier.size(34.dp))
+                    Text(
+                        text = str.t("לא הצלחנו לטעון שירים עבור $displayName", "Couldn't load songs for $displayName"),
+                        color = SpotifyWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = {
+                            loadTimedOut = false
+                            fallbackTracks = emptyList()
+                            fallbackProfile = null
+                            retryNonce++
+                            vm.openArtistPage(displayName, bannerUrl, profile?.browseId.orEmpty())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(str.t("נסה לטעון שוב", "Try Again"), fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
