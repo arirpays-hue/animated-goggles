@@ -2980,32 +2980,12 @@ object DooPlayMoviesRepository {
         val bestImdbFirst = imdbId.ifBlank { tmdbId }
         if (bestAnyId.isBlank()) return out
 
-        // 1. Clean, ad-free 2026 TMDb-native HD players (no popups, instant HLS playback)
+        // 1. Active verified 2026 TMDb-native HD players
         if (tmdbId.isNotBlank()) {
             out.add(
                 MovieServerOption(
-                    id = "direct_vidking_$tmdbId",
-                    label = "שרת ישיר 1 (VidKing HD)",
-                    quality = "HD",
-                    langLabel = "ללא פרסומות",
-                    embedUrl = if (isSeries) "https://www.vidking.net/embed/tv/$tmdbId/1/1?autoPlay=true"
-                        else "https://www.vidking.net/embed/movie/$tmdbId?autoPlay=true"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "direct_videasy_$tmdbId",
-                    label = "שרת ישיר 2 (Videasy HD)",
-                    quality = "HD",
-                    langLabel = "ללא פרסומות",
-                    embedUrl = if (isSeries) "https://player.videasy.net/tv/$tmdbId/1/1"
-                        else "https://player.videasy.net/movie/$tmdbId"
-                )
-            )
-            out.add(
-                MovieServerOption(
                     id = "direct_vidfast_$tmdbId",
-                    label = "שרת ישיר 3 (VidFast HD)",
+                    label = "שרת ישיר 1 (VidFast HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = if (isSeries) "https://vidfast.pro/tv/$tmdbId/1/1?autoPlay=true"
@@ -3015,23 +2995,33 @@ object DooPlayMoviesRepository {
             out.add(
                 MovieServerOption(
                     id = "direct_vidlink_$tmdbId",
-                    label = "שרת ישיר 4 (VidLink HD)",
+                    label = "שרת ישיר 2 (VidLink HD)",
                     quality = "HD",
                     langLabel = "נגן ישיר",
                     embedUrl = if (isSeries) "https://vidlink.pro/tv/$tmdbId/1/1?autoplay=true"
                         else "https://vidlink.pro/movie/$tmdbId?autoplay=true"
                 )
             )
+            out.add(
+                MovieServerOption(
+                    id = "direct_vidsrccc_$tmdbId",
+                    label = "שרת ישיר 3 (VidSrc CC)",
+                    quality = "HD",
+                    langLabel = "נגן ישיר",
+                    embedUrl = if (isSeries) "https://vidsrc.cc/v2/embed/tv/$tmdbId/1/1"
+                        else "https://vidsrc.cc/v2/embed/movie/$tmdbId"
+                )
+            )
         }
 
-        // 2. Live 2026 VidSrc official domains + reliable dual-ID backups (ad-heavy 2embed/multiembed removed!)
+        // 2. Active dual-ID (IMDb / TMDb) HD backups
         out.add(
             MovieServerOption(
-                id = "direct_vidsrc_sh_$bestImdbFirst",
-                label = "שרת ישיר ${out.size + 1} (VidSrc SH)",
+                id = "direct_vidsrc_pm_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc PM)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc.sh/embed/$media/$bestImdbFirst"
+                embedUrl = "https://vidsrc.pm/embed/$media/$bestAnyId"
             )
         )
         out.add(
@@ -3050,6 +3040,15 @@ object DooPlayMoviesRepository {
                 quality = "HD",
                 langLabel = "נגן ישיר",
                 embedUrl = "https://vidsrc.icu/embed/$media/$bestAnyId"
+            )
+        )
+        out.add(
+            MovieServerOption(
+                id = "direct_vidsrc_to_$bestAnyId",
+                label = "שרת ישיר ${out.size + 1} (VidSrc TO)",
+                quality = "HD",
+                langLabel = "נגן ישיר",
+                embedUrl = "https://vidsrc.to/embed/$media/$bestAnyId"
             )
         )
         out.add(
