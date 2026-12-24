@@ -918,7 +918,7 @@ object OmniBeatSeriesRepository {
                 label = "שרת ישיר 1 (VidSrc ME)",
                 quality = "HD",
                 langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrcme.ru/embed/tv/$bestImdbFirst/$s/$e"
+                embedUrl = "https://vidsrcme.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he"
             )
         )
         if (tmdbId.isNotBlank()) {
@@ -976,7 +976,7 @@ object OmniBeatSeriesRepository {
                     id = "tv_vidsrccc_${tmdbId}_${s}_$e",
                     label = "שרת ישיר ${out.size + 1} (VidSrc CC)",
                     quality = "HD",
-                    langLabel = "גיבוי",
+                    langLabel = "נגן ישיר",
                     embedUrl = "https://vidsrc.cc/v2/embed/tv/$tmdbId/$s/$e"
                 )
             )
@@ -1014,7 +1014,7 @@ object OmniBeatSeriesRepository {
                 label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
                 quality = "HD",
                 langLabel = "גיבוי",
-                embedUrl = "https://vidsrc-embed.ru/embed/tv/$bestImdbFirst/$s/$e"
+                embedUrl = "https://vidsrc-embed.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he"
             )
         )
         return out
