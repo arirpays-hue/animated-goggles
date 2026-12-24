@@ -82,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,6 +93,32 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val omniBeatProcessVmStore: ViewModelStore by lazy { ViewModelStore() }
+
+/**
+ * Lightweight invisible launcher trampoline so dynamic launcher icon aliases
+ * (.LauncherPlayAlias / .LauncherPauseAlias) forward directly to MainActivity.
+ * Because MainActivity runs under its own always-enabled component, swapping
+ * launcher aliases NEVER kills MainActivity or interrupts playback.
+ */
+class OmniBeatLauncherEntryActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = true)
+        val launchMain = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            intent?.extras?.let { putExtras(it) }
+        }
+        startActivity(launchMain)
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+        finish()
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -159,7 +187,12 @@ class MainActivity : ComponentActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setContent {
-                    val vm: AppViewModel = viewModel()
+                    val vm: AppViewModel = remember {
+                        ViewModelProvider(
+                            omniBeatProcessVmStore,
+                            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+                        )[AppViewModel::class.java]
+                    }
                     activeVm = vm
                     val state by vm.uiState.collectAsState()
                     val incomingLink by pendingDeepLinkState
@@ -215,6 +248,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appInForegroundState.value = true
+        OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = true)
         activeVm?.onAppReturnedToForeground()
     }
 
@@ -280,6 +314,7 @@ class MainActivity : ComponentActivity() {
         appInForegroundState.value = false
         if (!isChangingConfigurations) {
             activeVm?.onAppMovedToBackground()
+            OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = false)
         }
         super.onStop()
     }
@@ -357,14 +392,12 @@ fun SonifyRootApp(
 
     val showProDj by SonifyProDjBridge.showController.collectAsState()
     val showMediaConverter by SonifyMediaConverterBridge.showConverter.collectAsState()
-    val showMoviesHub by OmniBeatMoviesBridge.showMoviesHub.collectAsState()
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
     val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
-        enabled = showMoviesHub ||
-            showMediaConverter ||
+        enabled = showMediaConverter ||
             showProDj ||
             showDrivingMode ||
             singleTrackForExport != null ||
@@ -381,7 +414,6 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
-            showMoviesHub -> OmniBeatMoviesBridge.close()
             showMediaConverter -> SonifyMediaConverterBridge.close()
             showProDj -> SonifyProDjBridge.close()
             showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
@@ -445,8 +477,7 @@ fun SonifyRootApp(
     }
     val miniMorphEnabled = miniAnimStatus.effectiveEnabled
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
-    val atRootHome = !showMoviesHub &&
-        state.samplesFeed == null &&
+    val atRootHome = state.samplesFeed == null &&
         !state.showDjStudioSheet &&
         !state.showNowPlaying &&
         !state.showSettings &&
@@ -1303,7 +1334,6 @@ fun SonifyRootApp(
                 )
 
                 val canShowMp3ToolsTab = !showNowPlayingOverlay &&
-                    !showMoviesHub &&
                     state.samplesFeed == null &&
                     !state.showDjStudioSheet &&
                     !showDrivingMode &&
@@ -1362,18 +1392,6 @@ fun SonifyRootApp(
                         state = state,
                         vm = vm,
                         onDismiss = { SonifyMediaConverterBridge.close() }
-                    )
-                }
-
-                if (showMoviesHub) {
-                    OmniBeatMoviesHubScreen(
-                        isEn = isEn,
-                        onBack = { OmniBeatMoviesBridge.close() },
-                        onPauseMusicIfPlaying = {
-                            if (state.isPlaying) {
-                                WidgetActionBridge.onPlayPause?.invoke() ?: vm.audioEngine.setPlaying(false)
-                            }
-                        }
                     )
                 }
 
