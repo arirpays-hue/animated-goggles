@@ -184,8 +184,14 @@ fun OmniBeatMoviesHubScreen(
     val activeSourceId by OmniBeatMoviesStore.activeSourceId.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
     val watchlist by OmniBeatMoviesStore.watchlist.collectAsState()
-    val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
-    val continueWatching by OmniBeatMoviesStore.continueWatching.collectAsState()
+    val allDownloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
+    val downloadedMovies = remember(allDownloadedMovies) {
+        allDownloadedMovies.filterNot { OmniBeatMoviesStore.isSeriesOrEpisodeItem(it.movie) }
+    }
+    val rawContinueWatching by OmniBeatMoviesStore.continueWatching.collectAsState()
+    val continueWatching = remember(rawContinueWatching) {
+        rawContinueWatching.filterNot { OmniBeatMoviesStore.isSeriesOrEpisodeItem(it.movie) }
+    }
     val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
     val downloadNotice by OmniBeatMovieDownloadManager.lastNotice.collectAsState()
 
@@ -3188,6 +3194,10 @@ fun OmniBeatMovieCinemaPlayer(
     ) {
         if (fromServerIdx != serverIdx || lastAutoAdvancedServer == fromServerIdx) return
         lastAutoAdvancedServer = fromServerIdx
+        resolvedDetail.servers.getOrNull(fromServerIdx)?.let { failedSrv ->
+            val failedUrl = failedSrv.directStreamUrl.ifBlank { failedSrv.embedUrl }
+            if (failedUrl.isNotBlank()) OmniBeatServerHealthEngine.reportPlaybackFailure(failedUrl)
+        }
         offscreenExtractPageUrl = ""
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
@@ -4141,6 +4151,12 @@ fun OmniBeatMovieCinemaPlayer(
                                     if (session != latestSessionToken || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
                                     isEmbedBuffering = isBuffering
                                     if (hasPlayableMedia) {
+                                        if (!hasActiveEmbedVideo) {
+                                            resolvedDetail.servers.getOrNull(serverIdx)?.let { okSrv ->
+                                                val okUrl = okSrv.directStreamUrl.ifBlank { okSrv.embedUrl }
+                                                if (okUrl.isNotBlank()) OmniBeatServerHealthEngine.reportPlaybackSuccess(okUrl)
+                                            }
+                                        }
                                         hasActiveEmbedVideo = true
                                         showStallSwitchHint = false
                                     }
@@ -4604,6 +4620,10 @@ fun OmniBeatMovieCinemaPlayer(
                                 setOnPreparedListener { mp ->
                                     nativeMediaPlayerRef = mp
                                     nativeHasPrepared = true
+                                    resolvedDetail.servers.getOrNull(serverIdx)?.let { okSrv ->
+                                        val okUrl = okSrv.directStreamUrl.ifBlank { okSrv.embedUrl }
+                                        if (okUrl.isNotBlank()) OmniBeatServerHealthEngine.reportPlaybackSuccess(okUrl)
+                                    }
                                     isNativeBuffering = false
                                     durationSec = (mp.duration / 1000L).coerceAtLeast(0L)
                                     if (initialResumeSec > 5L && durationSec > 30L && initialResumeSec < durationSec - 10L) {
@@ -5265,12 +5285,14 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeMovie) }) {
-                                Icon(
-                                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    "Like",
-                                    tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
-                                )
+                            if (!OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeMovie)) {
+                                IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeMovie) }) {
+                                    Icon(
+                                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        "Like",
+                                        tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
+                                    )
+                                }
                             }
                             if (stage == CinemaPlayerStage.CLEAN_EMBED) {
                                 OutlinedButton(
@@ -6242,12 +6264,14 @@ fun OmniBeatOfflineMoviePlayer(
                             }
                         }
                         Row {
-                            IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeRecord.movie) }) {
-                                Icon(
-                                    if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    "Like",
-                                    tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
-                                )
+                            if (!OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeRecord.movie)) {
+                                IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeRecord.movie) }) {
+                                    Icon(
+                                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        "Like",
+                                        tint = if (isLiked) Color(0xFFFF4D9E) else Color.White
+                                    )
+                                }
                             }
                             IconButton(onClick = { isLandscape = !isLandscape }) {
                                 Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White)
