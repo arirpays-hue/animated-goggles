@@ -226,7 +226,7 @@ object OmniBeatSecurityGuard {
 
     fun isSafePublicHttpUrl(url: String): Boolean {
         val clean = url.trim()
-        if (clean.length !in 10..2048) return false
+        if (clean.length !in 10..6144) return false
         if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
         if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
         if (isDangerousPayloadUrl(clean)) return false
@@ -3663,7 +3663,16 @@ object DooPlayMoviesRepository {
     }
 
     fun isLoggedIntoSource(source: MovieSourceSite): Boolean {
-        val cookie = runCatching { CookieManager.getInstance().getCookie(source.baseUrl) }.getOrNull().orEmpty()
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        val baseCookie = runCatching { cm.getCookie(source.baseUrl) }.getOrNull().orEmpty()
+        val parsed = runCatching { Uri.parse(source.baseUrl) }.getOrNull()
+        val rootUrl = if (parsed != null && !parsed.scheme.isNullOrBlank() && !parsed.host.isNullOrBlank()) {
+            "${parsed.scheme}://${parsed.host}/"
+        } else ""
+        val rootCookie = if (rootUrl.isNotBlank() && !rootUrl.equals(source.baseUrl, true)) {
+            runCatching { cm.getCookie(rootUrl) }.getOrNull().orEmpty()
+        } else ""
+        val cookie = "$baseCookie; $rootCookie"
         return cookie.contains("wordpress_logged_in", ignoreCase = true) ||
             cookie.contains("wordpress_sec_", ignoreCase = true) ||
             cookie.contains("wp-settings-", ignoreCase = true)
@@ -3678,7 +3687,9 @@ object DooPlayMoviesRepository {
         val base = source.baseUrl.trimEnd('/')
         val pagesToInspect = listOf(
             "$base/wp-login.php",
+            "$base/login/",
             "$base/?action=login",
+            "$base/my-account/",
             "$base/account/",
             "$base/"
         )
@@ -3692,23 +3703,35 @@ object DooPlayMoviesRepository {
             ) {
                 discoveredLoginPage = pageUrl
             }
-            // Follow explicit login page link once if found on homepage
-            if (pageUrl == "$base/" && discoveredLoginPage.isBlank()) {
+            // Always follow explicit login page link if found on homepage (ignoring lostpassword/register/logout)
+            if (pageUrl == "$base/") {
                 val loginHref = Regex(
-                    """<a[^>]+href=["']([^"']*(?:wp-login\.php|action=login|/login/?|/signin/?)[^"']*)["']""",
+                    """<a[^>]+href=["']([^"']*(?:wp-login\.php|action=login|/login/?|/signin/?|/my-account/?)[^"']*)["']""",
                     RegexOption.IGNORE_CASE
-                ).find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(decodeHtml(it), base) }.orEmpty()
-                if (loginHref.startsWith("http", true) && loginHref !in pagesToInspect) {
+                ).findAll(html)
+                    .mapNotNull { it.groupValues.getOrNull(1)?.let { h -> resolveUrl(decodeHtml(h), base) } }
+                    .firstOrNull { u ->
+                        val low = u.lowercase()
+                        u.startsWith("http", true) &&
+                            !low.contains("lostpassword") &&
+                            !low.contains("register") &&
+                            !low.contains("logout") &&
+                            !low.contains("resetpass") &&
+                            u !in pagesToInspect
+                    }.orEmpty()
+                if (loginHref.isNotBlank()) {
                     val loginHtml = httpGet(loginHref, referer = "$base/")
                     if (loginHtml != null) {
                         val nestedGoogle = extractGoogleLoginUrlFromHtml(loginHtml, base)
                         if (nestedGoogle.isNotBlank()) return@withContext nestedGoogle
-                        discoveredLoginPage = loginHref
+                        if (discoveredLoginPage.isBlank() || discoveredLoginPage.endsWith("/wp-login.php", true)) {
+                            discoveredLoginPage = loginHref
+                        }
                     }
                 }
             }
         }
-        discoveredLoginPage.ifBlank { "$base/?action=login" }
+        discoveredLoginPage.ifBlank { "$base/wp-login.php" }
     }
 
     private fun extractGoogleLoginUrlFromHtml(html: String, base: String): String {
@@ -3725,7 +3748,7 @@ object DooPlayMoviesRepository {
 
         // 2. Known WordPress / Nextend / miniOrange / Social Login Google endpoints in href or data attributes
         val socialHrefRegex = Regex(
-            """(?:href|data-redirect|data-url|data-href)=["']([^"']*(?:loginSocial=google|provider=google|social_login=google|action=google|oauthredirect[^"']*google|google_oauth|google-login|/auth/google|/login/google|wp_google|mo_oauth[^"']*google)[^"']*)["']""",
+            """(?:href|data-redirect|data-url|data-href)=["']([^"']*(?:loginSocial=google|provider=google|social_login=google|action=google|oauthredirect[^"']*google|google_oauth|google-login|/auth/google|/login/google|wp_google|mo_oauth[^"']*google|heateor_sss[^"']*google|super_socializer[^"']*google)[^"']*)["']""",
             RegexOption.IGNORE_CASE
         )
         socialHrefRegex.find(normalized)?.groupValues?.getOrNull(1)?.let { raw ->
