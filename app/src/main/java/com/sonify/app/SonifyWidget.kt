@@ -305,8 +305,7 @@ object WidgetActionBridge {
             applyPalette(defaultColors, isFromSong = false)
         }
 
-        // Sync dynamic home-screen app icon (Play icon when idle/paused <-> Pause icon while playing)
-        OmniBeatDynamicAppIcon.syncPlaybackState(context, isPlaying)
+        // Dynamic launcher alias swapping disabled (kills foreground Activity on Android).
 
         val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
         if (sig == lastRenderedSignature) return
@@ -932,82 +931,15 @@ class SonifyWidget : AppWidgetProvider() {
 }
 
 /**
- * Dynamically swaps the OmniBeat launcher icon between the standard Play icon
- * (.LauncherPlayAlias) and the matching 3D Liquid-Glass Pause icon (.LauncherPauseAlias)
- * whenever music is actively playing.
- *
- * Uses asymmetric debouncing (650ms on Play, 2600ms on Pause) so track skips and
- * brief buffering never flicker the launcher icon, and always enables the target
- * alias BEFORE disabling the old alias to preserve home-screen shortcuts.
+ * Kept as a safe no-op stub for source compatibility.
+ * Toggling launcher activity-aliases at runtime causes Android to kill the
+ * foreground Activity when music starts playing.
  */
 object OmniBeatDynamicAppIcon {
-    private const val PLAY_ALIAS_CLASS = "com.sonify.app.LauncherPlayAlias"
-    private const val PAUSE_ALIAS_CLASS = "com.sonify.app.LauncherPauseAlias"
-    private const val PLAY_DEBOUNCE_MS = 650L
-    private const val PAUSE_DEBOUNCE_MS = 2600L
-
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var pendingRunnable: Runnable? = null
-    @Volatile private var lastAppliedPlaying: Boolean? = null
-
-    fun syncPlaybackState(context: Context, isPlaying: Boolean) {
-        val appCtx = context.applicationContext
-        synchronized(this) {
-            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingRunnable = null
-
-            if (lastAppliedPlaying == isPlaying) return
-
-            val runnable = Runnable {
-                applyIconState(appCtx, showPauseIcon = isPlaying)
-            }
-            pendingRunnable = runnable
-            val delay = if (isPlaying) PLAY_DEBOUNCE_MS else PAUSE_DEBOUNCE_MS
-            mainHandler.postDelayed(runnable, delay)
-        }
-    }
-
-    private fun applyIconState(appCtx: Context, showPauseIcon: Boolean) {
-        runCatching {
-            val pm = appCtx.packageManager
-            val playComponent = ComponentName(appCtx, PLAY_ALIAS_CLASS)
-            val pauseComponent = ComponentName(appCtx, PAUSE_ALIAS_CLASS)
-
-            // Verify aliases exist in the installed AndroidManifest before toggling
-            pm.getActivityInfo(playComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
-            pm.getActivityInfo(pauseComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
-
-            val enableTarget = if (showPauseIcon) pauseComponent else playComponent
-            val disableTarget = if (showPauseIcon) playComponent else pauseComponent
-
-            val enableState = pm.getComponentEnabledSetting(enableTarget)
-            val disableState = pm.getComponentEnabledSetting(disableTarget)
-
-            val alreadyEnabled = if (enableTarget == playComponent) {
-                enableState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                    enableState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            } else {
-                enableState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            }
-            val alreadyDisabled = disableState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-
-            if (alreadyEnabled && alreadyDisabled) {
-                lastAppliedPlaying = showPauseIcon
-                return
-            }
-
-            // Enable new alias FIRST, then disable old alias (with DONT_KILL_APP)
-            pm.setComponentEnabledSetting(
-                enableTarget,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
-            pm.setComponentEnabledSetting(
-                disableTarget,
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP
-            )
-            lastAppliedPlaying = showPauseIcon
-        }
+    fun syncPlaybackState(
+        @Suppress("UNUSED_PARAMETER") context: Context,
+        @Suppress("UNUSED_PARAMETER") isPlaying: Boolean
+    ) {
+        // Intentionally disabled.
     }
 }
