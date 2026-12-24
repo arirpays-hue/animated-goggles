@@ -77,7 +77,10 @@
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density"
             android:windowSoftInputMode="adjustResize">
-            <!-- Launcher intent-filters are managed by LauncherPlayAlias / LauncherPauseAlias below -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
 
             <!-- Custom Sonify Deep Links: sonify://track/..., sonify://jam/..., sonify://blend/..., sonify://chat/... -->
             <intent-filter>
@@ -134,36 +137,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-
-        <!-- Dynamic Launcher Icon: Default Play Icon (when paused/stopped) -->
-        <activity-alias
-            android:name=".LauncherPlayAlias"
-            android:enabled="true"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher"
-            android:roundIcon="@mipmap/ic_launcher_round"
-            android:label="OmniBeat"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
-        <!-- Dynamic Launcher Icon: Pause Icon (automatically shown while music is playing) -->
-        <activity-alias
-            android:name=".LauncherPauseAlias"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_pause"
-            android:roundIcon="@mipmap/ic_launcher_pause"
-            android:label="OmniBeat"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <!-- Android Auto, Waze Audio Player, Google Maps, Assistant & Wear OS MediaBrowserService -->
         <service
@@ -226,3 +199,4 @@
         </provider>
     </application>
 </manifest>
+
