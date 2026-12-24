@@ -11,6 +11,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Message
@@ -3044,6 +3045,7 @@ fun OmniBeatMovieCinemaPlayer(
     val onAccent = lgOnAccent()
 
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
+    val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
     val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
     val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
@@ -3134,7 +3136,8 @@ fun OmniBeatMovieCinemaPlayer(
     var controlsVisible by remember { mutableStateOf(true) }
     var isCleanScreen by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     var interactiveSourceMode by remember { mutableStateOf(false) }
-    var nightFilterEnabled by remember { mutableStateOf(false) }
+    var isTranslatingSub by remember { mutableStateOf(false) }
+    var translateSubPct by remember { mutableIntStateOf(0) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
 
     val cleanInitialSubs = remember(detail.movie.pageUrl) {
@@ -3901,6 +3904,62 @@ fun OmniBeatMovieCinemaPlayer(
         if (hudActive && controlsVisible && actuallyPlaying && !isLocked) {
             delay(4_500L)
             controlsVisible = false
+        }
+    }
+
+    // Apply dedicated player brightness (restores system brightness cleanly on exit)
+    DisposableEffect(activity, displayPrefs.playerBrightness) {
+        val win = activity?.window
+        val prevB = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (win != null && displayPrefs.playerBrightness >= 0f) {
+            runCatching {
+                val lp = win.attributes
+                lp.screenBrightness = displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
+                win.attributes = lp
+            }
+        }
+        onDispose {
+            if (win != null && displayPrefs.playerBrightness >= 0f) {
+                runCatching {
+                    val lp = win.attributes
+                    lp.screenBrightness = prevB
+                    win.attributes = lp
+                }
+            }
+        }
+    }
+
+    // Apply live WebView CSS picture adjustments (contrast & saturation) for embed players
+    LaunchedEffect(webViewRef, stage, displayPrefs.contrast, displayPrefs.saturation, pageFinishedForServer) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (stage == CinemaPlayerStage.CLEAN_EMBED || pageFinishedForServer) {
+            val c = "%.2f".format(java.util.Locale.US, displayPrefs.contrast)
+            val s = "%.2f".format(java.util.Locale.US, displayPrefs.saturation)
+            val filterCss = if (kotlin.math.abs(displayPrefs.contrast - 1f) < 0.02f && kotlin.math.abs(displayPrefs.saturation - 1f) < 0.02f) {
+                "none"
+            } else {
+                "contrast($c) saturate($s)"
+            }
+            val js = """(function(){try{var st=document.getElementById('__omni_pic_flt');if(!st){st=document.createElement('style');st.id='__omni_pic_flt';(document.head||document.documentElement).appendChild(st);}st.textContent='video,iframe{filter:$filterCss !important;}';}catch(e){}})();"""
+            wv.post { wv.evaluateJavascript(js, null) }
+        }
+    }
+
+    // Apply LoudnessEnhancer dialogue / audio boost on native playback
+    DisposableEffect(nativeMediaPlayerRef, displayPrefs.audioBoostPercent, stage) {
+        var enhancer: LoudnessEnhancer? = null
+        val mp = nativeMediaPlayerRef
+        if (stage == CinemaPlayerStage.NATIVE_VIDEO && mp != null && displayPrefs.audioBoostPercent > 100) {
+            runCatching {
+                val gainMb = ((displayPrefs.audioBoostPercent - 100) * 14).coerceIn(0, 1500)
+                enhancer = LoudnessEnhancer(mp.audioSessionId).apply {
+                    setTargetGain(gainMb)
+                    enabled = true
+                }
+            }
+        }
+        onDispose {
+            runCatching { enhancer?.enabled = false; enhancer?.release() }
         }
     }
 
@@ -4687,9 +4746,7 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        if (nightFilterEnabled) {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
-        }
+        CinemaLightingAndDimOverlay(displayPrefs = displayPrefs)
 
         // ------------------------------------------------------------------
         // LAYER C: GESTURE OVERLAY (Active ONLY when video is playing natively or in HUD mode)
@@ -4703,7 +4760,7 @@ fun OmniBeatMovieCinemaPlayer(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
                                 if (!isLocked) {
-                                    if (offset.x < size.width / 2f) seekBy(-10L) else seekBy(10L)
+                                    if (offset.x < size.width / 2f) seekBy(-displayPrefs.seekStepSec) else seekBy(displayPrefs.seekStepSec)
                                 }
                             }
                         )
@@ -5108,6 +5165,32 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (displayPrefs.hasActiveDisplayAdjustments()) accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.62f))
+                            .border(1.dp, if (displayPrefs.hasActiveDisplayAdjustments()) accent else Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .clickable { showToolsSheet = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Rounded.Bedtime, null, tint = if (displayPrefs.hasActiveDisplayAdjustments()) accent else Color.White, modifier = Modifier.size(14.dp))
+                            Text(if (isEn) "Night/Display" else "לילה ותצוגה", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (subStyle.enabled && subtitleTracks.isNotEmpty()) accent.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.62f))
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .clickable { showSubtitlesSheet = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Rounded.Subtitles, null, tint = accent, modifier = Modifier.size(14.dp))
+                            Text(if (subtitleTracks.isNotEmpty()) "${subtitleTracks.size}" else (if (isEn) "CC" else "כתוביות"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     if (hasActiveEmbedVideo) {
                         Box(
                             modifier = Modifier
@@ -5324,7 +5407,7 @@ fun OmniBeatMovieCinemaPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { seekBy(-10L) },
+                            onClick = { seekBy(-displayPrefs.seekStepSec) },
                             modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
                         ) {
                             Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(30.dp))
@@ -5341,7 +5424,7 @@ fun OmniBeatMovieCinemaPlayer(
                             )
                         }
                         IconButton(
-                            onClick = { seekBy(10L) },
+                            onClick = { seekBy(displayPrefs.seekStepSec) },
                             modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
                         ) {
                             Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(30.dp))
@@ -5461,7 +5544,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 CinemaToolChip(
                                     icon = Icons.Rounded.Tune,
                                     label = if (isEn) "Pro Tools" else "כלים מתקדמים",
-                                    active = nightFilterEnabled || sleepRemainingMin > 0,
+                                    active = displayPrefs.hasActiveDisplayAdjustments() || sleepRemainingMin > 0,
                                     onClick = { showToolsSheet = true }
                                 )
                             }
@@ -5614,10 +5697,58 @@ fun OmniBeatMovieCinemaPlayer(
             isSearchingOnlineSubs = isSearchingPublicSubs,
             isLoadingActiveSub = isLoadingActiveSub,
             failedSubUrls = failedSubUrls,
+            isTranslatingSub = isTranslatingSub,
+            translateSubPct = translateSubPct,
             onSearchOnlineSubs = {
                 failedSubUrls = emptySet()
                 userManuallySelectedSub = false
                 publicSubsNonce++
+            },
+            onManualSearchSubs = { manualQuery ->
+                scope.launch {
+                    isSearchingPublicSubs = true
+                    val found = OmniBeatSubtitleSourcesEngine.searchSubtitlesByQuery(
+                        query = manualQuery,
+                        isSeries = resolvedDetail.movie.isSeries,
+                        seasonNumber = resolvedDetail.seasonNumber.coerceAtLeast(1),
+                        episodeNumber = resolvedDetail.episodeNumber.coerceAtLeast(1)
+                    )
+                    if (found.isNotEmpty()) {
+                        val merged = (found + subtitleTracks)
+                            .distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
+                        subtitleTracks = merged
+                        val heIdx = merged.indexOfFirst { it.language.equals("he", true) || it.label.contains("עברית") }
+                        if (heIdx >= 0) {
+                            userManuallySelectedSub = true
+                            activeSubIndex = heIdx
+                        }
+                    } else {
+                        cinemaBannerText = if (isEn) "No subtitles found for \"$manualQuery\"" else "לא נמצאו כתוביות עבור \"$manualQuery\""
+                    }
+                    isSearchingPublicSubs = false
+                }
+            },
+            onTranslateActiveToHebrew = {
+                val srcTrack = subtitleTracks.getOrNull(activeSubIndex)
+                if (srcTrack != null && srcTrack.cues.isNotEmpty() && !isTranslatingSub) {
+                    scope.launch {
+                        isTranslatingSub = true
+                        translateSubPct = 5
+                        val heTrack = OmniBeatSubtitleSourcesEngine.translateTrackToHebrew(srcTrack) { pct ->
+                            translateSubPct = pct
+                        }
+                        if (heTrack != null) {
+                            subtitleTracks = listOf(heTrack) + subtitleTracks
+                            userManuallySelectedSub = true
+                            activeSubIndex = 0
+                            OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
+                            cinemaBannerText = if (isEn) "Subtitles translated to Hebrew!" else "הכתוביות תורגמו לעברית בהצלחה!"
+                        } else {
+                            cinemaBannerText = if (isEn) "Translation failed. Check connection." else "תרגום הכתוביות נכשל. בדוק חיבור לאינטרנט."
+                        }
+                        isTranslatingSub = false
+                    }
+                }
             },
             isEn = isEn,
             onDismiss = { showSubtitlesSheet = false },
@@ -5685,7 +5816,7 @@ fun OmniBeatMovieCinemaPlayer(
 
     if (showToolsSheet) {
         MovieProToolsSheet(
-            nightFilterEnabled = nightFilterEnabled,
+            displayPrefs = displayPrefs,
             sleepRemainingMin = sleepRemainingMin,
             showReload = true,
             activePlan = activeStreamPlan,
@@ -5703,7 +5834,8 @@ fun OmniBeatMovieCinemaPlayer(
                 showToolsSheet = false
             },
             isEn = isEn,
-            onToggleNight = { nightFilterEnabled = it },
+            onApplyPreset = { preset -> OmniBeatMoviesStore.applyLightingPreset(context, preset) },
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
             onSelectSleep = { sleepRemainingMin = it },
             onReload = {
                 triedServers = emptySet()
@@ -5731,6 +5863,7 @@ fun OmniBeatOfflineMoviePlayer(
     val onAccent = lgOnAccent()
 
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
+    val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
 
     var activeRecord by remember(record.videoFilePath) { mutableStateOf(record) }
@@ -5755,7 +5888,8 @@ fun OmniBeatOfflineMoviePlayer(
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isCleanScreen by remember(record.videoFilePath) { mutableStateOf(false) }
-    var nightFilterEnabled by remember { mutableStateOf(false) }
+    var isTranslatingSub by remember { mutableStateOf(false) }
+    var translateSubPct by remember { mutableIntStateOf(0) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
 
     var subtitleTracks by remember { mutableStateOf<List<MovieSubtitleTrack>>(emptyList()) }
@@ -5916,6 +6050,44 @@ fun OmniBeatOfflineMoviePlayer(
         if (controlsVisible && isPlaying && !isLocked && !isScrubbing) {
             delay(4_500L)
             controlsVisible = false
+        }
+    }
+
+    DisposableEffect(activity, displayPrefs.playerBrightness) {
+        val win = activity?.window
+        val prevB = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (win != null && displayPrefs.playerBrightness >= 0f) {
+            runCatching {
+                val lp = win.attributes
+                lp.screenBrightness = displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
+                win.attributes = lp
+            }
+        }
+        onDispose {
+            if (win != null && displayPrefs.playerBrightness >= 0f) {
+                runCatching {
+                    val lp = win.attributes
+                    lp.screenBrightness = prevB
+                    win.attributes = lp
+                }
+            }
+        }
+    }
+
+    DisposableEffect(mediaPlayerRef, displayPrefs.audioBoostPercent, hasPrepared) {
+        var enhancer: LoudnessEnhancer? = null
+        val mp = mediaPlayerRef
+        if (hasPrepared && mp != null && displayPrefs.audioBoostPercent > 100) {
+            runCatching {
+                val gainMb = ((displayPrefs.audioBoostPercent - 100) * 14).coerceIn(0, 1500)
+                enhancer = LoudnessEnhancer(mp.audioSessionId).apply {
+                    setTargetGain(gainMb)
+                    enabled = true
+                }
+            }
+        }
+        onDispose {
+            runCatching { enhancer?.enabled = false; enhancer?.release() }
         }
     }
 
@@ -6102,9 +6274,7 @@ fun OmniBeatOfflineMoviePlayer(
             }
         }
 
-        if (nightFilterEnabled) {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
-        }
+        CinemaLightingAndDimOverlay(displayPrefs = displayPrefs)
 
         Box(
             modifier = Modifier
@@ -6114,7 +6284,7 @@ fun OmniBeatOfflineMoviePlayer(
                         onTap = { if (!isCleanScreen) controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (!isLocked) {
-                                if (offset.x < size.width / 2f) seekBy(-10L) else seekBy(10L)
+                                if (offset.x < size.width / 2f) seekBy(-displayPrefs.seekStepSec) else seekBy(displayPrefs.seekStepSec)
                             }
                         }
                     )
@@ -6284,13 +6454,13 @@ fun OmniBeatOfflineMoviePlayer(
                         horizontalArrangement = Arrangement.spacedBy(34.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { seekBy(-10L) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
+                        IconButton(onClick = { seekBy(-displayPrefs.seekStepSec) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
                             Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(30.dp))
                         }
                         IconButton(onClick = { togglePlayPause() }, modifier = Modifier.size(66.dp).clip(CircleShape).background(accent)) {
                             Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = onAccent, modifier = Modifier.size(38.dp))
                         }
-                        IconButton(onClick = { seekBy(10L) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
+                        IconButton(onClick = { seekBy(displayPrefs.seekStepSec) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
                             Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(30.dp))
                         }
                     }
@@ -6382,7 +6552,7 @@ fun OmniBeatOfflineMoviePlayer(
                                 CinemaToolChip(
                                     icon = Icons.Rounded.Tune,
                                     label = if (isEn) "Pro Tools" else "כלים מתקדמים",
-                                    active = nightFilterEnabled || sleepRemainingMin > 0,
+                                    active = displayPrefs.hasActiveDisplayAdjustments() || sleepRemainingMin > 0,
                                     onClick = { showToolsSheet = true }
                                 )
                             }
@@ -6399,6 +6569,26 @@ fun OmniBeatOfflineMoviePlayer(
             activeSubIndex = activeSubIndex,
             subStyle = subStyle,
             showUrlInput = false,
+            isTranslatingSub = isTranslatingSub,
+            translateSubPct = translateSubPct,
+            onTranslateActiveToHebrew = {
+                val srcTrack = subtitleTracks.getOrNull(activeSubIndex)
+                if (srcTrack != null && srcTrack.cues.isNotEmpty() && !isTranslatingSub) {
+                    scope.launch {
+                        isTranslatingSub = true
+                        translateSubPct = 5
+                        val heTrack = OmniBeatSubtitleSourcesEngine.translateTrackToHebrew(srcTrack) { pct ->
+                            translateSubPct = pct
+                        }
+                        if (heTrack != null) {
+                            subtitleTracks = listOf(heTrack) + subtitleTracks
+                            activeSubIndex = 0
+                            OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = true) }
+                        }
+                        isTranslatingSub = false
+                    }
+                }
+            },
             isEn = isEn,
             onDismiss = { showSubtitlesSheet = false },
             onSelectTrack = { idx ->
@@ -6413,14 +6603,47 @@ fun OmniBeatOfflineMoviePlayer(
 
     if (showToolsSheet) {
         MovieProToolsSheet(
-            nightFilterEnabled = nightFilterEnabled,
+            displayPrefs = displayPrefs,
             sleepRemainingMin = sleepRemainingMin,
             showReload = false,
             isEn = isEn,
-            onToggleNight = { nightFilterEnabled = it },
+            onApplyPreset = { preset -> OmniBeatMoviesStore.applyLightingPreset(context, preset) },
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
             onSelectSleep = { sleepRemainingMin = it },
             onReload = {},
             onDismiss = { showToolsSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun CinemaLightingAndDimOverlay(displayPrefs: CinemaDisplayPrefs) {
+    val warmth = displayPrefs.effectiveWarmth()
+    val extraDim = displayPrefs.effectiveExtraDim()
+    if (warmth > 0.01f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFF8C24).copy(alpha = (warmth * 0.56f).coerceIn(0f, 0.52f)))
+        )
+    }
+    if (extraDim > 0.01f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = extraDim.coerceIn(0f, 0.72f)))
+        )
+    }
+    if (displayPrefs.preset == CinemaLightingPreset.CINEMA_VIVID) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        0.68f to Color.Transparent,
+                        1.0f to Color.Black.copy(alpha = 0.24f)
+                    )
+                )
         )
     }
 }
@@ -6434,7 +6657,11 @@ private fun MovieSubtitlesSheet(
     isSearchingOnlineSubs: Boolean = false,
     isLoadingActiveSub: Boolean = false,
     failedSubUrls: Set<String> = emptySet(),
+    isTranslatingSub: Boolean = false,
+    translateSubPct: Int = 0,
     onSearchOnlineSubs: (() -> Unit)? = null,
+    onManualSearchSubs: ((String) -> Unit)? = null,
+    onTranslateActiveToHebrew: (() -> Unit)? = null,
     isEn: Boolean,
     onDismiss: () -> Unit,
     onSelectTrack: (Int) -> Unit,
@@ -6445,6 +6672,13 @@ private fun MovieSubtitlesSheet(
     val accent = lgAccent()
     val onAccent = lgOnAccent()
     var customSubUrl by remember { mutableStateOf("") }
+    var manualSubQuery by remember { mutableStateOf("") }
+    val activeTrack = subtitleTracks.getOrNull(activeSubIndex)
+    val canTranslateActive = onTranslateActiveToHebrew != null &&
+        activeTrack != null &&
+        activeTrack.cues.isNotEmpty() &&
+        !activeTrack.language.equals("he", ignoreCase = true) &&
+        !activeTrack.label.contains("עברית")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -6464,7 +6698,16 @@ private fun MovieSubtitlesSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isEn) "Subtitles & Sync" else "כתוביות וסנכרון", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Column {
+                    Text(if (isEn) "Subtitles & Sync" else "כתוביות וסנכרון", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        if (isEn) "10 sources: Wizdom, OpenSubtitles, YIFY, Podnapisi, SubSource, Addic7ed, SubHero"
+                        else "10 מקורות: Wizdom, OpenSubtitles, YIFY, Podnapisi, SubSource, Addic7ed, SubHero",
+                        color = SpotifySubtle,
+                        fontSize = 10.5.sp,
+                        maxLines = 2
+                    )
+                }
                 Switch(
                     checked = subStyle.enabled,
                     onCheckedChange = { en -> onUpdateStyle { it.copy(enabled = en) } }
@@ -6483,12 +6726,68 @@ private fun MovieSubtitlesSheet(
                 ) {
                     CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
                     Text(
-                        if (isEn) "Streaming subtitles from Wizdom & OpenSubtitles..."
-                        else "מאתר כתוביות אונליין (Wizdom, OpenSubtitles)...",
+                        if (isEn) "Searching 10 subtitle providers..."
+                        else "סורק 10 מקורות כתוביות (Wizdom, YIFY, Podnapisi, SubSource, OpenSubtitles)...",
                         color = accent,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            if (canTranslateActive || isTranslatingSub) {
+                Button(
+                    onClick = { onTranslateActiveToHebrew?.invoke() },
+                    enabled = !isTranslatingSub,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isTranslatingSub) {
+                        CircularProgressIndicator(color = onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isEn) "Translating to Hebrew ($translateSubPct%)..." else "מתרגם לעברית ($translateSubPct%)...",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isEn) "Translate Active Subtitles to Hebrew" else "תרגם רצועת כתוביות זו לעברית עכשיו",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            if (onManualSearchSubs != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = manualSubQuery,
+                        onValueChange = { manualSubQuery = it },
+                        placeholder = {
+                            Text(
+                                if (isEn) "Search subtitles by title..." else "חפש כתוביות לפי שם סרט / סדרה...",
+                                fontSize = 12.5.sp
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = accent, modifier = Modifier.size(17.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (manualSubQuery.trim().length >= 2) {
+                                onManualSearchSubs(manualSubQuery.trim())
+                            }
+                        },
+                        enabled = !isSearchingOnlineSubs && manualSubQuery.trim().length >= 2,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text(if (isEn) "Find" else "חפש", fontWeight = FontWeight.Bold) }
                 }
             }
 
@@ -6517,7 +6816,7 @@ private fun MovieSubtitlesSheet(
                         Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            if (isEn) "Search Online" else "חפש אונליין",
+                            if (isEn) "Refresh All" else "סרוק מחדש",
                             color = accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -6649,6 +6948,22 @@ private fun MovieSubtitlesSheet(
                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
             )
 
+            Text("${if (isEn) "Background Opacity" else "שקיפות רקע כתוביות"}: ${(subStyle.bgAlpha * 100).toInt()}%", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Slider(
+                value = subStyle.bgAlpha,
+                onValueChange = { a -> onUpdateStyle { it.copy(bgAlpha = a) } },
+                valueRange = 0f..0.90f,
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+            )
+
+            Text("${if (isEn) "Vertical Position" else "גובה כתוביות במסך"}: ${subStyle.bottomPaddingDp.toInt()}dp", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Slider(
+                value = subStyle.bottomPaddingDp,
+                onValueChange = { bp -> onUpdateStyle { it.copy(bottomPaddingDp = bp) } },
+                valueRange = 10f..92f,
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+            )
+
             val colorChoices = listOf(0xFFFFFFFFL, 0xFFFFEB3BL, 0xFF56E2FFL, 0xFFFF9ECBL)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isEn) "Color:" else "צבע:", color = SpotifySubtle, fontSize = 13.sp)
@@ -6673,7 +6988,7 @@ private fun MovieSubtitlesSheet(
 
 @Composable
 private fun MovieProToolsSheet(
-    nightFilterEnabled: Boolean,
+    displayPrefs: CinemaDisplayPrefs,
     sleepRemainingMin: Int,
     showReload: Boolean,
     activePlan: AdaptiveStreamPlan? = null,
@@ -6682,12 +6997,14 @@ private fun MovieProToolsSheet(
     onPurgeWebData: (() -> Unit)? = null,
     onSelectEngineOverride: ((StreamEngineOverride) -> Unit)? = null,
     isEn: Boolean,
-    onToggleNight: (Boolean) -> Unit,
+    onApplyPreset: (CinemaLightingPreset) -> Unit,
+    onUpdateDisplayPrefs: ((CinemaDisplayPrefs) -> CinemaDisplayPrefs) -> Unit,
     onSelectSleep: (Int) -> Unit,
     onReload: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val accent = lgAccent()
+    val presets = remember { CinemaLightingPreset.values().toList() }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = lgSheetBg(),
@@ -6696,11 +7013,210 @@ private fun MovieProToolsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
+                .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(if (isEn) "Advanced Cinema Tools" else "כלים מתקדמים לנגן", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (isEn) "Night Lighting & Cinema Tools" else "התאמת תאורה ללילה וכלים מתקדמים", fontSize = 17.5.sp, fontWeight = FontWeight.ExtraBold)
+                if (displayPrefs.hasActiveDisplayAdjustments()) {
+                    TextButton(
+                        onClick = { onApplyPreset(CinemaLightingPreset.STANDARD); onUpdateDisplayPrefs { it.copy(autoNightSchedule = false, audioBoostPercent = 100) } },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(if (isEn) "Reset" else "איפוס", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // 1. Lighting & Viewing Presets
+            Text(
+                if (isEn) "Lighting & Viewing Presets" else "מצבי תאורה וצפייה מהירים",
+                color = SpotifyWhite,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(presets, key = { it.name }) { preset ->
+                    val sel = displayPrefs.preset == preset
+                    FilterChip(
+                        selected = sel,
+                        onClick = { onApplyPreset(preset) },
+                        leadingIcon = {
+                            Icon(
+                                when (preset) {
+                                    CinemaLightingPreset.NIGHT_WARM -> Icons.Rounded.Bedtime
+                                    CinemaLightingPreset.AMOLED_DARK -> Icons.Rounded.NightsStay
+                                    CinemaLightingPreset.CINEMA_VIVID -> Icons.Rounded.AutoAwesome
+                                    CinemaLightingPreset.DAYLIGHT_BOOST -> Icons.Rounded.Brightness6
+                                    else -> Icons.Rounded.Visibility
+                                },
+                                null,
+                                tint = if (sel) accent else SpotifySubtle,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(preset.label(isEn), fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal) }
+                    )
+                }
+            }
+
+            // 2. Auto Night Lighting Schedule (21:00 - 06:00)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Icon(Icons.Rounded.Bedtime, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(20.dp))
+                    Column {
+                        Text(
+                            if (isEn) "Auto Night Comfort (21:00–06:00)" else "התאמת תאורה אוטומטית בלילה (21:00–06:00)",
+                            color = SpotifyWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Automatically softens blue light & screen glare at night"
+                            else "מפעיל סינון אור כחול ועמעום רך אוטומטית בשעות הלילה",
+                            color = SpotifySubtle,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Switch(
+                    checked = displayPrefs.autoNightSchedule,
+                    onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(autoNightSchedule = on) } }
+                )
+            }
+
+            // 3. Fine-Grained Night Lighting & Screen Dimmer Controls
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (isEn) "Blue-Light Warmth Filter" else "חמימות / סינון אור כחול", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(displayPrefs.effectiveWarmth() * 100).toInt()}%", color = Color(0xFFFFB74D), fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Slider(
+                    value = displayPrefs.warmthIntensity,
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(warmthIntensity = v) } },
+                    valueRange = 0f..0.85f,
+                    colors = SliderDefaults.colors(thumbColor = Color(0xFFFFB74D), activeTrackColor = Color(0xFFFFB74D))
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (isEn) "Extra Screen Dim (Below Min)" else "עמעום עמוק (מתחת למינימום)", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(displayPrefs.effectiveExtraDim() * 100).toInt()}%", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Slider(
+                    value = displayPrefs.extraDimAlpha,
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(extraDimAlpha = v) } },
+                    valueRange = 0f..0.72f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Player Brightness" else "בהירות מסך ייעודית לנגן", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    val brLbl = if (displayPrefs.playerBrightness < 0f) {
+                        if (isEn) "System" else "אוטומטי (מערכת)"
+                    } else "${(displayPrefs.playerBrightness * 100).toInt()}%"
+                    Text(brLbl, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = if (displayPrefs.playerBrightness < 0f) 0.5f else displayPrefs.playerBrightness,
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(playerBrightness = v) } },
+                    valueRange = 0.05f..1.0f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            // 4. Picture Enhancement (Contrast & Saturation) + Audio Dialogue Boost
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (isEn) "Contrast" else "ניגודיות (קונטרסט)", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(displayPrefs.contrast * 100).toInt()}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = displayPrefs.contrast,
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(contrast = v) } },
+                    valueRange = 0.70f..1.45f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (isEn) "Color Saturation" else "רוויית צבעים", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(displayPrefs.saturation * 100).toInt()}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = displayPrefs.saturation,
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(saturation = v) } },
+                    valueRange = 0.50f..1.55f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Icon(Icons.Rounded.VolumeUp, null, tint = accent, modifier = Modifier.size(16.dp))
+                        Text(if (isEn) "Audio & Dialogue Boost" else "בוסטר עוצמת שמע ודיאלוגים", color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("${displayPrefs.audioBoostPercent}%", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Slider(
+                    value = displayPrefs.audioBoostPercent.toFloat(),
+                    onValueChange = { v -> onUpdateDisplayPrefs { it.copy(audioBoostPercent = v.toInt()) } },
+                    valueRange = 100f..200f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            // 5. Custom Quick-Seek Step & Sleep Timer
+            Text(if (isEn) "Double-Tap & Skip Step" else "קפיצת זמן בדילוג מהיר", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(5L, 10L, 15L, 30L)) { sec ->
+                    FilterChip(
+                        selected = displayPrefs.seekStepSec == sec,
+                        onClick = { onUpdateDisplayPrefs { it.copy(seekStepSec = sec) } },
+                        label = { Text("${sec}s", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    )
+                }
+            }
+
+            Text(if (isEn) "Sleep Timer" else "טיימר כיבוי אוטומטי", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(0, 15, 30, 45, 60, 90, 120)) { mins ->
+                    FilterChip(
+                        selected = sleepRemainingMin == mins,
+                        onClick = { onSelectSleep(mins) },
+                        label = { Text(if (mins == 0) (if (isEn) "Off" else "כבוי") else "${mins}m", fontSize = 12.sp) }
+                    )
+                }
+            }
 
             if (activePlan != null) {
                 Row(
@@ -6747,29 +7263,6 @@ private fun MovieProToolsSheet(
                             label = { Text(mode.label(isEn), fontSize = 12.sp) }
                         )
                     }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bedtime, null, tint = accent)
-                    Text(if (isEn) "Night Eye-Comfort Filter" else "מצב צפיית לילה (סינון אור כחול)", color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Switch(checked = nightFilterEnabled, onCheckedChange = onToggleNight)
-            }
-
-            Text(if (isEn) "Sleep Timer" else "טיימר כיבוי אוטומטי", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf(0, 15, 30, 45, 60, 90)) { mins ->
-                    FilterChip(
-                        selected = sleepRemainingMin == mins,
-                        onClick = { onSelectSleep(mins) },
-                        label = { Text(if (mins == 0) (if (isEn) "Off" else "כבוי") else "${mins}m", fontSize = 12.sp) }
-                    )
                 }
             }
 
