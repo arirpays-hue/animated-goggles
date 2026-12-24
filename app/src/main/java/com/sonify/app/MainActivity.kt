@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
         }
         super.onCreate(savedInstanceState)
+        ensureTaskVisibleInRecents()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -245,8 +246,18 @@ class MainActivity : ComponentActivity() {
         mountComposeApp()
     }
 
+    private fun ensureTaskVisibleInRecents() {
+        runCatching {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            am?.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(false)
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        ensureTaskVisibleInRecents()
         appInForegroundState.value = true
         OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = true)
         activeVm?.onAppReturnedToForeground()
@@ -314,7 +325,11 @@ class MainActivity : ComponentActivity() {
         appInForegroundState.value = false
         if (!isChangingConfigurations) {
             activeVm?.onAppMovedToBackground()
-            OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = false)
+            val movieOrDownloadActive = OmniBeatMoviesBridge.showMoviesHub.value ||
+                OmniBeatMovieDownloadManager.hasActiveDownloads()
+            if (!movieOrDownloadActive) {
+                OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = false)
+            }
         }
         super.onStop()
     }
