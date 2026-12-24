@@ -20,6 +20,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -71,7 +72,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -2076,6 +2079,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
         var reportedSrc = '';
         var reportedError = false;
         var reportedHealthy = false;
+        var firstSeenTime = -1;
         var ticks = 0;
 
         // 1. Ironclad Anti-Popup & Anti-Ad-Overlay Shield
@@ -2319,16 +2323,25 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int): 
                 reportedSrc = curSrc;
                 window.OmniCinemaBridge.onVideoStreamUrl(SESSION, curSrc);
             }
+            try {
+                v.setAttribute('playsinline', '');
+                v.setAttribute('webkit-playsinline', '');
+                v.playsInline = true;
+            } catch(e) {}
             var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
             var curT = v.currentTime || 0;
             var rs = v.readyState || 0;
             var vw = v.videoWidth || 0;
-            var isWaitingBuf = (rs < 3) && (curT < 0.5 || !v.paused);
-            // Require REAL decoded video frames or actual playback progression — never treat a stalled 00:00 manifest as active video!
-            var hasPlayableMedia = (curT > 0.5) || (rs >= 2 && vw > 0 && (!v.paused || curT > 0.1));
+            var vh = v.videoHeight || 0;
+            if (firstSeenTime < 0 && (rs >= 1 || dur > 0)) firstSeenTime = curT;
+            var progressed = (firstSeenTime >= 0) && (Math.abs(curT - firstSeenTime) > 0.45);
+            var hasDecodedFrame = (vw > 0 && vh > 0);
+            var isWaitingBuf = !hasDecodedFrame || (rs < 3);
+            // STRICT real-video check: require decoded video dimensions (vw>0 & vh>0) AND readyState>=3 (or actual frame progression)!
+            var hasPlayableMedia = hasDecodedFrame && ((rs >= 3) || (rs >= 2 && progressed));
 
             // Gently nudge real <video> element once it has metadata (never click fake ad buttons!)
-            if ((dur > 5 || rs >= 2) && v.paused && ticks <= 16) {
+            if ((dur > 5 || rs >= 2) && v.paused && ticks <= 18) {
                 try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
             }
 
@@ -2913,29 +2926,38 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Stall detector & auto-recovery:
-    // After 6s without decoded video frames -> show 1-tap Next Server pill;
-    // After 13s still stuck on an infinite loading spinner -> auto-advance to next untried server!
-    LaunchedEffect(stage, hasActiveEmbedVideo, serverIdx, reloadNonce) {
-        showStallSwitchHint = false
-        if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo) {
-            val watchedIdx = serverIdx
-            delay(6_000L)
-            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && serverIdx == watchedIdx) {
-                showStallSwitchHint = true
+    // Stall detector & auto-recovery (covers BOTH initial spinner hang AND mid-stream infinite buffering!):
+    LaunchedEffect(stage, hasActiveEmbedVideo, isEmbedBuffering, currentPosSec, serverIdx, reloadNonce) {
+        val isStalledState = stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || isEmbedBuffering)
+        if (!isStalledState) {
+            showStallSwitchHint = false
+            return@LaunchedEffect
+        }
+        val watchedIdx = serverIdx
+        val watchedPos = currentPosSec
+        delay(6_000L)
+        if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+            serverIdx == watchedIdx &&
+            (!hasActiveEmbedVideo || (isEmbedBuffering && currentPosSec == watchedPos))
+        ) {
+            showStallSwitchHint = true
+            if (hasActiveEmbedVideo) controlsVisible = true
+        }
+        delay(7_000L)
+        if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+            !interactiveSourceMode &&
+            serverIdx == watchedIdx &&
+            (!hasActiveEmbedVideo || (isEmbedBuffering && currentPosSec == watchedPos))
+        ) {
+            val hasUntriedServer = resolvedDetail.servers.indices.any { idx ->
+                idx != watchedIdx && idx !in triedServers && !resolvedDetail.servers[idx].isHeadlessPageExtractor
             }
-            delay(7_000L)
-            if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && !interactiveSourceMode && serverIdx == watchedIdx) {
-                val hasUntriedServer = resolvedDetail.servers.indices.any { idx ->
-                    idx != watchedIdx && idx !in triedServers && !resolvedDetail.servers[idx].isHeadlessPageExtractor
-                }
-                if (hasUntriedServer) {
-                    tryAutoAdvanceServer(
-                        reasonHe = "השרת נתקע על טעינה. עובר אוטומטית לשרת הבא...",
-                        reasonEn = "Server stuck loading. Switching automatically...",
-                        fromServerIdx = watchedIdx
-                    )
-                }
+            if (hasUntriedServer) {
+                tryAutoAdvanceServer(
+                    reasonHe = "השרת נתקע על טעינה. עובר אוטומטית לשרת הבא...",
+                    reasonEn = "Server stuck loading. Switching automatically...",
+                    fromServerIdx = watchedIdx
+                )
             }
         }
     }
@@ -3273,7 +3295,8 @@ fun OmniBeatMovieCinemaPlayer(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
-                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                        // Use LAYER_TYPE_NONE (default hardware-accelerated window) so <video> surfaces never render black on Android/HyperOS!
+                        setLayerType(android.view.View.LAYER_TYPE_NONE, null)
                         runCatching {
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
@@ -3286,7 +3309,7 @@ fun OmniBeatMovieCinemaPlayer(
                             mediaPlaybackRequiresUserGesture = false
                             useWideViewPort = true
                             loadWithOverviewMode = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             userAgentString = DooPlayMoviesRepository.MOBILE_UA
                             // CRITICAL ANTI-AD TRICK: Enable multiple windows + reject onCreateWindow()
                             // so target="_blank" & window.open() ads are SILENTLY DROPPED instead of hijacking the movie!
@@ -3372,6 +3395,15 @@ fun OmniBeatMovieCinemaPlayer(
                                 return false
                             }
 
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                val res = request?.resources ?: return
+                                if (res.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+                                    runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) }
+                                } else {
+                                    runCatching { request.deny() }
+                                }
+                            }
+
                             override fun getDefaultVideoPoster(): Bitmap {
                                 return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
                             }
@@ -3398,6 +3430,10 @@ fun OmniBeatMovieCinemaPlayer(
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.isBlank()) return null
                                 if (isBlockedAdUrl(u)) {
+                                    if (u.contains("disable-devtool", true) || u.contains("devtool-detect", true)) {
+                                        val noopJs = "window.DisableDevtool=function(){};".toByteArray(Charsets.UTF_8)
+                                        return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(noopJs))
+                                    }
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
                                 if (isLikelyRealSubtitleUrl(u)) {
@@ -3852,8 +3888,12 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Subtitle overlay
-        if (displayedSubtitle.isNotBlank() && (stage == CinemaPlayerStage.NATIVE_VIDEO || stage == CinemaPlayerStage.CLEAN_EMBED)) {
+        // Subtitle overlay (BiDi-aware TextDirection.Content so English punctuation never flips in Hebrew UI!)
+        val showSubsNow = displayedSubtitle.isNotBlank() && (
+            (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeHasPrepared) ||
+                (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo)
+            )
+        if (showSubsNow) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -3869,6 +3909,7 @@ fun OmniBeatMovieCinemaPlayer(
                     fontSize = subStyle.fontSizeSp.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
+                    style = TextStyle(textDirection = TextDirection.Content),
                     lineHeight = (subStyle.fontSizeSp * 1.28f).sp
                 )
             }
@@ -4001,7 +4042,7 @@ fun OmniBeatMovieCinemaPlayer(
         }
 
         // Non-blocking Stall Recovery Pill (appears if embed hasn't started playing after 8s)
-        if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && showStallSwitchHint && resolvedDetail.servers.size > 1) {
+        if (stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || isEmbedBuffering) && showStallSwitchHint && resolvedDetail.servers.size > 1) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -4735,6 +4776,7 @@ fun OmniBeatOfflineMoviePlayer(
                     fontSize = subStyle.fontSizeSp.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
+                    style = TextStyle(textDirection = TextDirection.Content),
                     lineHeight = (subStyle.fontSizeSp * 1.28f).sp
                 )
             }
