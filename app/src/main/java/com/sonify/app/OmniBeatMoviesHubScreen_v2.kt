@@ -2884,6 +2884,7 @@ fun OmniBeatMovieCinemaPlayer(
     var isLandscape by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var isCleanScreen by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     var interactiveSourceMode by remember { mutableStateOf(false) }
     var nightFilterEnabled by remember { mutableStateOf(false) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
@@ -3377,7 +3378,8 @@ fun OmniBeatMovieCinemaPlayer(
             showStallSwitchHint = false
             return@LaunchedEffect
         }
-        if (stage == CinemaPlayerStage.CLEAN_EMBED &&
+        if (!isCleanScreen &&
+            stage == CinemaPlayerStage.CLEAN_EMBED &&
             !stallHintDismissed &&
             serverIdx == watchedIdx &&
             embedSessionToken == watchedSession &&
@@ -3712,11 +3714,17 @@ fun OmniBeatMovieCinemaPlayer(
     val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken) }
 
     BackHandler {
-        if (isLocked) controlsVisible = true else onClose()
+        when {
+            isCleanScreen -> isCleanScreen = false
+            isLocked -> controlsVisible = true
+            else -> onClose()
+        }
     }
 
-    val useFullCinemaHud = (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
-        (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
+    val useFullCinemaHud = !isCleanScreen && (
+        (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
+            (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
+        )
 
     // HARD DOMAIN FIREWALL: Visible WebView NEVER mounts or shows any source website URL!
     val safeExternalEmbedUrl = activeEmbedUrl.takeIf { it.isNotBlank() && !isSourceWebPageUrl(it, source.baseUrl) }.orEmpty()
@@ -4569,27 +4577,27 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Non-blocking compact floating top bar when interacting directly with CLEAN_EMBED (before <video> starts or in Player Touch mode)
-        if (stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || interactiveSourceMode)) {
+        // Compact floating top bar when interacting directly with CLEAN_EMBED (hidden completely in Clean Screen mode!)
+        if (!isCleanScreen && stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || interactiveSourceMode)) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 26.dp else 10.dp, bottom = 8.dp),
+                    .padding(start = 16.dp, end = 52.dp, top = if (isLandscape) 12.dp else 10.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.72f))
+                        .background(Color.Black.copy(alpha = 0.62f))
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(19.dp))
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4597,22 +4605,22 @@ fun OmniBeatMovieCinemaPlayer(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.74f))
-                                .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
                                 .clickable { showServersSheet = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Rounded.Dns, null, tint = accent, modifier = Modifier.size(15.dp))
-                                Text(if (isEn) "Servers" else "שרתים", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Rounded.Dns, null, tint = accent, modifier = Modifier.size(14.dp))
+                                Text(if (isEn) "Servers" else "שרתים", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (activeDlProg != null || downloadedRec != null) accent.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.74f))
-                            .border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(50))
+                            .background(if (activeDlProg != null) Color(0xCC2A1418) else if (downloadedRec != null) accent.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.62f))
+                            .border(1.dp, if (activeDlProg != null) Color(0xFFFF6E6E) else accent.copy(alpha = 0.72f), RoundedCornerShape(50))
                             .clickable {
                                 when {
                                     downloadedRec != null -> showDeleteDownloadDialog = true
@@ -4623,56 +4631,81 @@ fun OmniBeatMovieCinemaPlayer(
                                     else -> showDownloadChoiceDialog = true
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (activeDlProg != null) {
                                 CircularProgressIndicator(
                                     color = accent,
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                             } else {
                                 Icon(
                                     if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                                     null,
                                     tint = accent,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                             val dlLabel = when {
                                 activeDlProg != null && activeDlProg.progressPct >= 0 -> "${activeDlProg.progressPct}%"
-                                activeDlProg != null -> if (isEn) "Downloading..." else "מוריד..."
+                                activeDlProg != null -> if (isEn) "Cancel" else "בטל"
                                 downloadedRec != null -> if (isEn) "Saved" else "הורד"
                                 else -> if (isEn) "Download" else "הורדה"
                             }
-                            Text(dlLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text(dlLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (activeDlProg != null) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = if (isEn) "Cancel download" else "בטל הורדה",
+                                    tint = Color(0xFFFF8A80),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                     if (hasActiveEmbedVideo) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.78f))
-                                .border(1.dp, accent, RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
                                 .clickable { interactiveSourceMode = false; controlsVisible = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(15.dp))
-                                Text(if (isEn) "HUD" else "כלי נגן", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(14.dp))
+                                Text(if (isEn) "HUD" else "כלי נגן", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .clickable {
+                                isCleanScreen = true
+                                controlsVisible = false
+                                showStallSwitchHint = false
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Rounded.VisibilityOff, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text(if (isEn) "Clean" else "מסך נקי", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.74f))
+                            .background(Color.Black.copy(alpha = 0.62f))
                             .clickable { isLandscape = !isLandscape },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -4912,20 +4945,39 @@ fun OmniBeatMovieCinemaPlayer(
                             }
                             item {
                                 val dlLbl = when {
-                                    activeDlProg != null -> if (activeDlProg.progressPct >= 0) "${activeDlProg.progressPct}%" else (if (isEn) "Downloading..." else "מוריד...")
+                                    activeDlProg != null -> if (activeDlProg.progressPct >= 0) "${if (isEn) "Cancel" else "בטל"} (${activeDlProg.progressPct}%)" else (if (isEn) "Cancel Download" else "בטל הורדה")
                                     downloadedRec != null -> if (isEn) "Downloaded" else "הורד"
                                     else -> if (isEn) "Download" else "הורדה"
                                 }
                                 CinemaToolChip(
-                                    icon = if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    icon = when {
+                                        activeDlProg != null -> Icons.Rounded.Close
+                                        downloadedRec != null -> Icons.Rounded.DownloadDone
+                                        else -> Icons.Rounded.Download
+                                    },
                                     label = dlLbl,
                                     active = downloadedRec != null || activeDlProg != null,
                                     onClick = {
                                         when {
                                             downloadedRec != null -> showDeleteDownloadDialog = true
-                                            activeDlProg != null -> OmniBeatMovieDownloadManager.cancelDownload(activeMovie.id)
+                                            activeDlProg != null -> {
+                                                OmniBeatMovieDownloadManager.cancelDownload(activeMovie.id)
+                                                cinemaBannerText = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+                                            }
                                             else -> showDownloadChoiceDialog = true
                                         }
+                                    }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.VisibilityOff,
+                                    label = if (isEn) "Clean Screen" else "מסך נקי",
+                                    active = false,
+                                    onClick = {
+                                        isCleanScreen = true
+                                        controlsVisible = false
+                                        showStallSwitchHint = false
                                     }
                                 )
                             }
@@ -4974,32 +5026,33 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        if (activeDlProg != null && cinemaBannerText == null) {
-            Row(
+        // Ultra-subtle single corner tap target to exit Clean Screen mode (never blocks video)
+        if (isCleanScreen && (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO)) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(top = 74.dp, start = 20.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xE611141E))
-                    .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .displayCutoutPadding()
+                    .padding(start = 10.dp, top = 10.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable {
+                        isCleanScreen = false
+                        controlsVisible = true
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                Text(
-                    text = activeDlProg.statusLabel.ifBlank { if (isEn) "Downloading..." else "מוריד..." },
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    Icons.Rounded.Visibility,
+                    contentDescription = if (isEn) "Show controls" else "הצג כפתורים",
+                    tint = Color.White.copy(alpha = 0.52f),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
         AnimatedVisibility(
-            visible = cinemaBannerText != null,
+            visible = !isCleanScreen && cinemaBannerText != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -5240,6 +5293,7 @@ fun OmniBeatOfflineMoviePlayer(
     var isLandscape by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var isCleanScreen by remember(record.videoFilePath) { mutableStateOf(false) }
     var nightFilterEnabled by remember { mutableStateOf(false) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
 
@@ -5415,7 +5469,11 @@ fun OmniBeatOfflineMoviePlayer(
     }
 
     BackHandler {
-        if (isLocked) controlsVisible = true else onClose()
+        when {
+            isCleanScreen -> isCleanScreen = false
+            isLocked -> controlsVisible = true
+            else -> onClose()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -5467,7 +5525,7 @@ fun OmniBeatOfflineMoviePlayer(
                 .fillMaxSize()
                 .pointerInput(isLocked) {
                     detectTapGestures(
-                        onTap = { controlsVisible = !controlsVisible },
+                        onTap = { if (!isCleanScreen) controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (!isLocked) {
                                 if (offset.x < size.width / 2f) seekBy(-10L) else seekBy(10L)
@@ -5555,7 +5613,31 @@ fun OmniBeatOfflineMoviePlayer(
             }
         }
 
-        AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+        if (isCleanScreen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(start = 10.dp, top = 10.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable {
+                        isCleanScreen = false
+                        controlsVisible = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Visibility,
+                    contentDescription = if (isEn) "Show controls" else "הצג כפתורים",
+                    tint = Color.White.copy(alpha = 0.52f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        AnimatedVisibility(visible = !isCleanScreen && controlsVisible, enter = fadeIn(), exit = fadeOut()) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
                 if (isLocked) {
                     Box(
@@ -5676,6 +5758,17 @@ fun OmniBeatOfflineMoviePlayer(
                                     onClick = {
                                         val modes = CinemaAspectMode.values()
                                         aspectMode = modes[(aspectMode.ordinal + 1) % modes.size]
+                                    }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.VisibilityOff,
+                                    label = if (isEn) "Clean Screen" else "מסך נקי",
+                                    active = false,
+                                    onClick = {
+                                        isCleanScreen = true
+                                        controlsVisible = false
                                     }
                                 )
                             }
