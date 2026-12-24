@@ -20,6 +20,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -2004,6 +2005,8 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
         window.__omniCinemaInstalled = true;
         var resumed = false;
         var reportedSrc = '';
+        var reportedError = false;
+        var reportedHealthy = false;
         try {
             var st = document.createElement('style');
             st.innerHTML = 'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}';
@@ -2017,6 +2020,44 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
                 if (!best || (vids[i].videoWidth || 0) >= (best.videoWidth || 0)) best = vids[i];
             }
             return best;
+        }
+
+        function detectDeadServerError() {
+            if (findVideo()) return '';
+            var frames = document.querySelectorAll('iframe');
+            var hasPlayerFrame = false;
+            for (var f = 0; f < frames.length; f++) {
+                var fs = frames[f].src || frames[f].getAttribute('data-src') || '';
+                if (fs && fs.indexOf('http') === 0 && fs.indexOf('cloudflare') === -1 && fs.indexOf('challenge') === -1) {
+                    hasPlayerFrame = true;
+                    break;
+                }
+            }
+            var title = (document.title || '').toLowerCase();
+            var body = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
+            var combined = title + '\n' + body;
+            var hardErrors = [
+                'connection timed out', 'error code 522', 'error code 521', 'error code 520',
+                'error code 523', 'error code 524', 'error code 502', 'error code 503', 'error code 504',
+                '522: connection timed out', '521: web server is down', '502 bad gateway',
+                '504 gateway', 'host error', 'origin is unreachable', 'web server is down',
+                'visit cloudflare.com for more information', 'this site can\'t be reached',
+                'err_connection_timed_out', 'err_name_not_resolved', 'err_connection_refused'
+            ];
+            for (var i = 0; i < hardErrors.length; i++) {
+                if (combined.indexOf(hardErrors[i]) !== -1) return hardErrors[i];
+            }
+            if (!hasPlayerFrame) {
+                var mediaErrors = [
+                    '404 not found', 'page not found', 'movie not found', 'video not found',
+                    'media not found', 'media unavailable', 'file was deleted', 'content not available',
+                    'not available right now', 'no sources found', 'no streams found'
+                ];
+                for (var k = 0; k < mediaErrors.length; k++) {
+                    if (combined.indexOf(mediaErrors[k]) !== -1) return mediaErrors[k];
+                }
+            }
+            return '';
         }
 
         window.__omniVideoCtrl = {
@@ -2046,7 +2087,31 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
             }
         };
 
+        function checkHealthOnce() {
+            if (reportedError || !window.OmniCinemaBridge) return;
+            var err = detectDeadServerError();
+            if (err) {
+                reportedError = true;
+                window.OmniCinemaBridge.onServerError(err);
+                return;
+            }
+            if (!reportedHealthy) {
+                reportedHealthy = true;
+                window.OmniCinemaBridge.onCleanEmbedVerified(window.location.href || '');
+            }
+        }
+
+        setTimeout(checkHealthOnce, 250);
+
         setInterval(function() {
+            if (!reportedError && window.OmniCinemaBridge) {
+                var err = detectDeadServerError();
+                if (err) {
+                    reportedError = true;
+                    window.OmniCinemaBridge.onServerError(err);
+                    return;
+                }
+            }
             var tracks = document.querySelectorAll('track[src]');
             for (var t = 0; t < tracks.length; t++) {
                 var tSrc = tracks[t].src || tracks[t].getAttribute('src');
@@ -2234,6 +2299,9 @@ fun OmniBeatMovieCinemaPlayer(
     // VISIBLE player URL: STRICTLY FORBIDDEN from ever holding a source website URL!
     var activeEmbedUrl by remember { mutableStateOf("") }
     var lastVerifiedEmbedUrl by remember { mutableStateOf("") }
+    var mainFrameErrorHit by remember { mutableStateOf(false) }
+    var pageFinishedForServer by remember { mutableStateOf(false) }
+    var lastAutoAdvancedServer by remember { mutableIntStateOf(-1) }
     // DETACHED off-tree extractor URL: runs in a separate WebView that is NEVER attached to UI!
     var offscreenExtractPageUrl by remember { mutableStateOf("") }
 
@@ -2292,8 +2360,18 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    fun tryAutoAdvanceServer(reasonHe: String, reasonEn: String, dueToLogin: Boolean = false) {
+    fun tryAutoAdvanceServer(
+        reasonHe: String,
+        reasonEn: String,
+        dueToLogin: Boolean = false,
+        fromServerIdx: Int = serverIdx
+    ) {
+        if (fromServerIdx != serverIdx || lastAutoAdvancedServer == fromServerIdx) return
+        lastAutoAdvancedServer = fromServerIdx
         offscreenExtractPageUrl = ""
+        activeEmbedUrl = ""
+        lastVerifiedEmbedUrl = ""
+        stage = CinemaPlayerStage.EXTRACTING
         val nextTried = triedServers + serverIdx
         triedServers = nextTried
         val servers = resolvedDetail.servers
@@ -2501,6 +2579,9 @@ fun OmniBeatMovieCinemaPlayer(
         hasActiveEmbedVideo = false
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
+        mainFrameErrorHit = false
+        pageFinishedForServer = false
+        lastAutoAdvancedServer = -1
         offscreenExtractPageUrl = ""
         nativeVideoUrl = ""
         nativeVideoReferer = ""
@@ -2558,10 +2639,19 @@ fun OmniBeatMovieCinemaPlayer(
                 )
             }
         } else if (activeEmbedUrl.isNotBlank() && !isSourceWebPageUrl(activeEmbedUrl, source.baseUrl)) {
-            delay(10_000L)
-            if (stage == CinemaPlayerStage.EXTRACTING && activeEmbedUrl.isNotBlank() && !isSourceWebPageUrl(activeEmbedUrl, source.baseUrl)) {
-                lastVerifiedEmbedUrl = activeEmbedUrl
-                stage = CinemaPlayerStage.CLEAN_EMBED
+            val watchedIdx = serverIdx
+            delay(8_500L)
+            if (stage == CinemaPlayerStage.EXTRACTING && serverIdx == watchedIdx && activeEmbedUrl.isNotBlank()) {
+                if (mainFrameErrorHit || !pageFinishedForServer) {
+                    tryAutoAdvanceServer(
+                        reasonHe = "השרת לא הגיב בזמן (Timeout). עובר אוטומטית לשרת הבא...",
+                        reasonEn = "Server timed out. Switching automatically to the next server...",
+                        fromServerIdx = watchedIdx
+                    )
+                } else {
+                    lastVerifiedEmbedUrl = activeEmbedUrl
+                    stage = CinemaPlayerStage.CLEAN_EMBED
+                }
             }
         }
     }
@@ -2818,6 +2908,33 @@ fun OmniBeatMovieCinemaPlayer(
                                     }
                                 }
                             }
+
+                            @JavascriptInterface
+                            fun onCleanEmbedVerified(verifiedUrl: String) {
+                                post {
+                                    if (mainFrameErrorHit || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    val clean = verifiedUrl.trim().ifBlank { safeExternalEmbedUrl }
+                                    if (clean.isNotBlank() && clean != "about:blank" && !isSourceWebPageUrl(clean, source.baseUrl)) {
+                                        if (stage == CinemaPlayerStage.EXTRACTING) {
+                                            lastVerifiedEmbedUrl = clean
+                                            stage = CinemaPlayerStage.CLEAN_EMBED
+                                        }
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onServerError(reason: String) {
+                                post {
+                                    if (stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    mainFrameErrorHit = true
+                                    loadUrl("about:blank")
+                                    tryAutoAdvanceServer(
+                                        reasonHe = "השרת אינו זמין כרגע ($reason). עובר אוטומטית לשרת הבא...",
+                                        reasonEn = "Server unavailable ($reason). Switching automatically..."
+                                    )
+                                }
+                            }
                         }, "OmniCinemaBridge")
 
                         webChromeClient = object : WebChromeClient() {}
@@ -2851,6 +2968,52 @@ fun OmniBeatMovieCinemaPlayer(
                                 return super.shouldInterceptRequest(view, request)
                             }
 
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                super.onReceivedHttpError(view, request, errorResponse)
+                                val code = errorResponse?.statusCode ?: 0
+                                val reqUrl = request?.url?.toString().orEmpty()
+                                // Auto-skip dead origin / Cloudflare 522 / 521 / 502 / 504 / 404 / 500 errors immediately!
+                                if (request?.isForMainFrame == true && reqUrl != "about:blank" &&
+                                    (code == 404 || code == 410 || code >= 500)
+                                ) {
+                                    view?.post {
+                                        if (stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                                            mainFrameErrorHit = true
+                                            view.loadUrl("about:blank")
+                                            tryAutoAdvanceServer(
+                                                reasonHe = "השרת החזיר שגיאה ($code). עובר אוטומטית לשרת הבא...",
+                                                reasonEn = "Server returned HTTP $code. Switching automatically..."
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                super.onReceivedError(view, request, error)
+                                val reqUrl = request?.url?.toString().orEmpty()
+                                if (request?.isForMainFrame == true && reqUrl != "about:blank") {
+                                    view?.post {
+                                        if (stage != CinemaPlayerStage.NATIVE_VIDEO) {
+                                            mainFrameErrorHit = true
+                                            view.loadUrl("about:blank")
+                                            tryAutoAdvanceServer(
+                                                reasonHe = "שגיאת חיבור לשרת. עובר אוטומטית לשרת הבא...",
+                                                reasonEn = "Server connection failed. Switching automatically..."
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 val loadedUrl = url.orEmpty()
@@ -2865,11 +3028,10 @@ fun OmniBeatMovieCinemaPlayer(
                                     }
                                     return
                                 }
+                                if (mainFrameErrorHit) return
+                                pageFinishedForServer = true
+                                // Inject health-check + cinema bridge; curtain lifts ONLY via onCleanEmbedVerified!
                                 view?.evaluateJavascript(cleanEmbedBridgeJs, null)
-                                if (stage == CinemaPlayerStage.EXTRACTING) {
-                                    lastVerifiedEmbedUrl = loadedUrl
-                                    stage = CinemaPlayerStage.CLEAN_EMBED
-                                }
                             }
                         }
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce"
