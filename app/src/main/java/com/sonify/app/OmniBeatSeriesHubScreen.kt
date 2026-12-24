@@ -76,9 +76,14 @@ fun OmniBeatSeriesHubScreen(
     val activeSourceId by OmniBeatSeriesStore.activeSourceId.collectAsState()
     val likedSeries by OmniBeatSeriesStore.likedSeries.collectAsState()
     val watchlist by OmniBeatSeriesStore.watchlist.collectAsState()
-    val continueWatching by OmniBeatSeriesStore.continueWatching.collectAsState()
+    val rawContinueWatching by OmniBeatSeriesStore.continueWatching.collectAsState()
+    val continueWatching = remember(rawContinueWatching) {
+        rawContinueWatching.filterNot { OmniBeatSeriesStore.isMovieOnlyItem(it.series) }
+    }
     val allDownloaded by OmniBeatMoviesStore.downloadedMovies.collectAsState()
-    val downloadedEpisodes = remember(allDownloaded) { allDownloaded.filter { it.movie.isSeries } }
+    val downloadedEpisodes = remember(allDownloaded) {
+        allDownloaded.filter { OmniBeatMoviesStore.isSeriesOrEpisodeItem(it.movie) }
+    }
     val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
     val downloadNotice by OmniBeatMovieDownloadManager.lastNotice.collectAsState()
 
