@@ -392,7 +392,9 @@ fun OmniBeatMoviesHubScreen(
                             maxLines = 1
                         )
                         Text(
-                            text = activeSource.name,
+                            text = if (activeSource.isBuiltIn) {
+                                if (isEn) "Built-in Server (HE)" else "שרת מובנה (עברית)"
+                            } else activeSource.name,
                             color = accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -941,6 +943,7 @@ fun OmniBeatMoviesHubScreen(
             detail = previewDetail,
             isLoading = isLoadingDetail,
             referer = activeSource.baseUrl,
+            isBuiltInSource = activeSource.isBuiltIn,
             isLiked = likedMovies.any { it.pageUrl == selectedPreview.pageUrl },
             isSaved = watchlist.any { it.pageUrl == selectedPreview.pageUrl },
             downloadedRecord = dlRecord,
@@ -1120,7 +1123,11 @@ fun OmniBeatMoviesHubScreen(
             onLoginFinished = {
                 showSourceLoginDialog = false
                 sourceLoginRefreshTick++
-                transientBanner = if (isEn) "Connected to ${activeSource.name}" else "החיבור אל ${activeSource.name} נשמר!"
+                transientBanner = if (activeSource.isBuiltIn) {
+                    if (isEn) "Google account connected!" else "התחברת בהצלחה עם Google!"
+                } else {
+                    if (isEn) "Connected to ${activeSource.name}" else "החיבור אל ${activeSource.name} נשמר!"
+                }
                 previewMovie?.let { openMovieDetails(it) }
             },
             onDismiss = { showSourceLoginDialog = false }
@@ -1781,6 +1788,7 @@ private fun MovieDetailBottomSheet(
     detail: MovieDetailData?,
     isLoading: Boolean,
     referer: String,
+    isBuiltInSource: Boolean = true,
     isLiked: Boolean,
     isSaved: Boolean,
     downloadedRecord: DownloadedMovieRecord?,
@@ -1922,7 +1930,12 @@ private fun MovieDetailBottomSheet(
                     onClick = {
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "${movie.title}\n${movie.pageUrl}")
+                            val sharePayload = if (isBuiltInSource && DooPlayMoviesRepository.isSourceWebsiteUrl(movie.pageUrl, referer)) {
+                                "${movie.title} • OmniBeat"
+                            } else {
+                                "${movie.title}\n${movie.pageUrl}"
+                            }
+                            putExtra(Intent.EXTRA_TEXT, sharePayload)
                         }, movie.title))
                     },
                     modifier = Modifier.size(46.dp).clip(CircleShape).background(SpotifyCard)
@@ -1964,10 +1977,10 @@ private fun MovieDetailBottomSheet(
                 ) {
                     Text(
                         text = if (detail.isFallbackWebPageOnly) {
-                            if (isEn) "Source requires login to watch." else "במקור DooPlay נדרשת התחברות לצפייה."
+                            if (isEn) "Sign in with Google to watch from this source." else "נדרשת התחברות עם Google לצפייה מהמקור."
                         } else {
-                            if (isEn) "Direct servers ready! Or sign in to DooPlay for Hebrew servers."
-                            else "שרתים ישירים מוכנים! או התחבר ל-DooPlay לשרתים בעברית."
+                            if (isEn) "Direct servers ready! Or sign in with Google for Hebrew servers."
+                            else "שרתים ישירים מוכנים! או התחבר עם Google לשרתים בעברית."
                         },
                         color = SpotifyWhite,
                         fontSize = 11.5.sp,
@@ -2081,8 +2094,23 @@ private fun MovieSourcesManagerDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(src.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            Text(src.baseUrl, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = if (src.isBuiltIn) {
+                                    if (isEn) "Built-in Server (HE)" else "שרת מובנה (עברית)"
+                                } else src.name,
+                                color = SpotifyWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = if (src.isBuiltIn) {
+                                    if (isEn) "Default built-in streaming source" else "מקור ברירת מחדל מובנה"
+                                } else src.baseUrl,
+                                color = SpotifySubtle,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (!src.isBuiltIn) {
                             IconButton(onClick = { onRemove(src.id) }, modifier = Modifier.size(30.dp)) {
@@ -2095,7 +2123,7 @@ private fun MovieSourcesManagerDialog(
                 }
                 HorizontalDivider(color = SpotifyCard)
                 Text(
-                    if (isEn) "Add Custom DooPlay / Streaming Site:" else "הוסף אתר DooPlay / הזרמה נוסף:",
+                    if (isEn) "Add Custom Streaming Source:" else "הוסף מקור הזרמה נוסף:",
                     color = SpotifyWhite,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
@@ -3343,8 +3371,8 @@ fun OmniBeatMovieCinemaPlayer(
                             post {
                                 if (offscreenExtractPageUrl == targetUrl && stage == CinemaPlayerStage.EXTRACTING) {
                                     tryAutoAdvanceServer(
-                                        reasonHe = "באתר DooPlay נדרשת התחברות כדי לצפות בשרת המקור.",
-                                        reasonEn = "DooPlay requires signing in for this source server.",
+                                        reasonHe = "נדרשת התחברות עם Google כדי לצפות בשרת המקור.",
+                                        reasonEn = "Google Sign-In is required for this source server.",
                                         dueToLogin = true
                                     )
                                 }
@@ -3508,7 +3536,7 @@ fun OmniBeatMovieCinemaPlayer(
             delay(10_000L)
             if (stage == CinemaPlayerStage.EXTRACTING && serverIdx == watchedIdx && embedSessionToken == watchedSession && offscreenExtractPageUrl.isNotBlank()) {
                 tryAutoAdvanceServer(
-                    reasonHe = "לא נמצא קישור וידאו ישיר במקור (ייתכן שנדרשת התחברות ל-DooPlay).",
+                    reasonHe = "לא נמצא קישור וידאו ישיר במקור (ייתכן שנדרשת התחברות עם Google).",
                     reasonEn = "No direct video link found on source (login may be required).",
                     dueToLogin = resolvedDetail.requiresSourceLogin,
                     fromServerIdx = watchedIdx
@@ -4776,7 +4804,7 @@ fun OmniBeatMovieCinemaPlayer(
                             ) {
                                 Icon(Icons.Rounded.Login, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isEn) "Sign In" else "התחבר ל-DooPlay", fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Sign in with Google" else "התחבר עם Google", fontWeight = FontWeight.Bold)
                             }
                         }
                         OutlinedButton(
@@ -6687,8 +6715,182 @@ private fun CinemaToolChip(
 
 
 // =====================================================================
-// 4. BUILT-IN SOURCE LOGIN DIALOG (Persists WordPress / DooPlay Cookies!)
+// 4. BUILT-IN DIRECT GOOGLE SIGN-IN DIALOG (Jumps straight to Google OAuth & Persists Session!)
 // =====================================================================
+private const val OMNI_AUTO_GOOGLE_LOGIN_JS = """
+(function() {
+    if (window.__omniAutoGoogleDone) return;
+    var hostLow = (location.hostname || '').toLowerCase();
+    if (hostLow.indexOf('google.com') !== -1 || hostLow.indexOf('google.co.') !== -1 || hostLow.indexOf('youtube.com') !== -1) {
+        return;
+    }
+
+    // Intercept popup window.open() used by WordPress social login plugins (e.g. Nextend) and navigate in-place
+    try {
+        window.open = function(url) {
+            if (url && typeof url === 'string') {
+                var uLow = url.toLowerCase();
+                if (uLow.indexOf('google') !== -1 || uLow.indexOf('login') !== -1 || uLow.indexOf('oauth') !== -1 || url.charAt(0) === '/') {
+                    window.location.href = url;
+                }
+            }
+            return null;
+        };
+    } catch(e) {}
+
+    var modalOpened = false;
+
+    function isGoodGoogleHref(href) {
+        if (!href) return false;
+        var l = href.toLowerCase();
+        if (l.indexOf('javascript:') === 0 || l === '#') return false;
+        if (l.indexOf('drive.google.com') !== -1 || l.indexOf('play.google.com') !== -1 || l.indexOf('fonts.google') !== -1) return false;
+        return l.indexOf('accounts.google.com') !== -1 ||
+            l.indexOf('loginsocial=google') !== -1 ||
+            l.indexOf('provider=google') !== -1 ||
+            l.indexOf('social_login=google') !== -1 ||
+            l.indexOf('oauthredirect') !== -1 ||
+            l.indexOf('google_oauth') !== -1 ||
+            l.indexOf('google-login') !== -1 ||
+            l.indexOf('/auth/google') !== -1 ||
+            l.indexOf('/login/google') !== -1;
+    }
+
+    function tryTriggerGoogle() {
+        if (window.__omniAutoGoogleDone) return true;
+
+        // 1. Direct selector match for WordPress / Nextend / Social Login Google buttons
+        var selectors = [
+            'a[href*="loginSocial=google" i]',
+            'a[href*="accounts.google.com" i]',
+            'a[href*="provider=google" i]',
+            'a[href*="social_login=google" i]',
+            'a[href*="oauthredirect" i][href*="google" i]',
+            '[data-provider="google" i]',
+            '.nsl-button-google',
+            'a.nsl-button[data-provider="google" i]',
+            '.the_champ_google_login',
+            '.wp-social-login-provider-google',
+            'button[class*="google" i]',
+            'a[class*="google" i][class*="login" i]',
+            'a[class*="google" i][class*="btn" i]',
+            'a[class*="google" i][class*="social" i]',
+            '[id*="google-login" i]',
+            '[id*="google_login" i]'
+        ];
+        for (var s = 0; s < selectors.length; s++) {
+            var el = document.querySelector(selectors[s]);
+            if (el) {
+                var href = el.getAttribute && el.getAttribute('href');
+                if (href && isGoodGoogleHref(href)) {
+                    window.__omniAutoGoogleDone = true;
+                    window.location.href = href;
+                    return true;
+                }
+                if (typeof el.click === 'function') {
+                    window.__omniAutoGoogleDone = true;
+                    el.click();
+                    return true;
+                }
+            }
+        }
+
+        // 2. Text & aria-label scan on visible links/buttons
+        var clickables = document.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"]');
+        for (var i = 0; i < clickables.length; i++) {
+            var c = clickables[i];
+            var hrefC = (c.getAttribute && c.getAttribute('href')) || '';
+            if (isGoodGoogleHref(hrefC)) {
+                window.__omniAutoGoogleDone = true;
+                window.location.href = hrefC;
+                return true;
+            }
+            var txt = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || '') + '').trim();
+            var lowTxt = txt.toLowerCase();
+            if (txt.length > 0 && txt.length < 70 && (lowTxt.indexOf('google') !== -1 || txt.indexOf('גוגל') !== -1)) {
+                var lowHref = hrefC.toLowerCase();
+                if (lowHref.indexOf('drive.google.com') === -1 && lowHref.indexOf('play.google.com') === -1) {
+                    window.__omniAutoGoogleDone = true;
+                    if (hrefC && hrefC.indexOf('http') === 0) {
+                        window.location.href = hrefC;
+                    } else if (typeof c.click === 'function') {
+                        c.click();
+                    }
+                    return true;
+                }
+            }
+        }
+
+        // 3. If login modal/form isn't open yet, open it once and let retries click Google
+        if (!modalOpened) {
+            var loginTriggers = [
+                '.clicklogin',
+                '.dt_user a',
+                'a[href*="action=login"]',
+                'a[href*="wp-login.php"]',
+                'a.login',
+                'button.login'
+            ];
+            for (var k = 0; k < loginTriggers.length; k++) {
+                var trig = document.querySelector(loginTriggers[k]);
+                if (trig) {
+                    modalOpened = true;
+                    try { trig.click(); } catch(e) {}
+                    return false;
+                }
+            }
+            for (var m = 0; m < clickables.length; m++) {
+                var t2 = ((clickables[m].innerText || '') + '').trim();
+                var l2 = t2.toLowerCase();
+                if (t2.length > 0 && t2.length < 28 && (t2 === 'התחבר' || t2 === 'התחברות' || t2 === 'כניסה' || l2 === 'login' || l2 === 'sign in')) {
+                    modalOpened = true;
+                    try { clickables[m].click(); } catch(e) {}
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    if (!tryTriggerGoogle()) {
+        setTimeout(tryTriggerGoogle, 300);
+        setTimeout(tryTriggerGoogle, 750);
+        setTimeout(tryTriggerGoogle, 1350);
+        setTimeout(tryTriggerGoogle, 2100);
+    }
+})();
+"""
+
+private fun isTrustedGoogleAuthHost(host: String): Boolean {
+    val h = host.trim().lowercase().removePrefix("www.")
+    if (h.isBlank()) return false
+    return h == "accounts.google.com" ||
+        h == "accounts.google.co.il" ||
+        h == "accounts.youtube.com" ||
+        h == "myaccount.google.com" ||
+        h == "gds.google.com" ||
+        h == "consent.google.com" ||
+        h == "apis.google.com" ||
+        h == "oauth2.googleapis.com" ||
+        h == "ssl.gstatic.com" ||
+        h == "google.com" ||
+        h == "google.co.il" ||
+        h.endsWith(".google.com") ||
+        h.endsWith(".google.co.il") ||
+        h.endsWith(".gstatic.com") ||
+        h.endsWith(".googleusercontent.com")
+}
+
+private fun isGoogleInteractiveAuthUrl(url: String): Boolean {
+    val h = runCatching { Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+    return h == "accounts.google.com" ||
+        h == "accounts.google.co.il" ||
+        h == "myaccount.google.com" ||
+        h == "gds.google.com" ||
+        h == "consent.google.com" ||
+        h == "challenges.cloudflare.com"
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun MovieSourceLoginDialog(
@@ -6699,19 +6901,50 @@ private fun MovieSourceLoginDialog(
 ) {
     val accent = lgAccent()
     val onAccent = lgOnAccent()
-    val loginUrl = remember(source.baseUrl) { "${source.baseUrl.trimEnd('/')}/?action=login" }
+    var resolvedStartUrl by remember(source.baseUrl) { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
+    var isRedirectingToGoogle by remember(source.baseUrl) { mutableStateOf(true) }
     var loginDetected by remember { mutableStateOf(false) }
+    var loginWebViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    LaunchedEffect(Unit) {
+    // 1. Discover the site's direct Google OAuth / Social Login URL in the background
+    LaunchedEffect(source.baseUrl) {
+        isRedirectingToGoogle = true
+        val directUrl = DooPlayMoviesRepository.resolveDirectGoogleLoginUrl(source)
+        resolvedStartUrl = directUrl.ifBlank { "${source.baseUrl.trimEnd('/')}/?action=login" }
+    }
+
+    // 2. Safety timeout: if a site has no Google login or shows a manual challenge, lift the curtain cleanly
+    LaunchedEffect(resolvedStartUrl, isRedirectingToGoogle) {
+        if (resolvedStartUrl.isNotBlank() && isRedirectingToGoogle) {
+            delay(4_800L)
+            isRedirectingToGoogle = false
+        }
+    }
+
+    // 3. Auto-close immediately once login cookies are persisted
+    LaunchedEffect(source.baseUrl) {
         while (!loginDetected) {
-            delay(1_200L)
+            delay(1_000L)
             if (DooPlayMoviesRepository.isLoggedIntoSource(source)) {
                 runCatching { CookieManager.getInstance().flush() }
                 loginDetected = true
                 onLoginFinished()
                 break
             }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                loginWebViewRef?.apply {
+                    loadUrl("about:blank")
+                    stopLoading()
+                    destroy()
+                }
+            }
+            loginWebViewRef = null
         }
     }
 
@@ -6737,14 +6970,18 @@ private fun MovieSourceLoginDialog(
                     }
                     Column {
                         Text(
-                            if (isEn) "Sign In to ${source.name}" else "התחברות אל ${source.name}",
+                            text = if (source.isBuiltIn) {
+                                if (isEn) "Sign in with Google" else "התחברות עם Google"
+                            } else {
+                                if (isEn) "Sign In • ${source.name}" else "התחברות • ${source.name}"
+                            },
                             color = SpotifyWhite,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp,
                             maxLines = 1
                         )
                         Text(
-                            if (isEn) "Cookies sync automatically with the player" else "ההתחברות נשמרת אוטומטית עבור כל הסרטים",
+                            if (isEn) "Session saves automatically for all movies" else "ההתחברות נשמרת אוטומטית עבור כל הסרטים",
                             color = SpotifySubtle,
                             fontSize = 11.sp
                         )
@@ -6772,74 +7009,177 @@ private fun MovieSourceLoginDialog(
                 )
             }
 
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        OmniBeatSecurityGuard.hardenWebView(
-                            webView = this,
-                            allowFirstPartyCookies = true,
-                            allowThirdPartyCookies = false,
-                            strictHttpsOnly = true
-                        )
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            userAgentString = DooPlayMoviesRepository.MOBILE_UA
-                            setSupportMultipleWindows(true)
-                            javaScriptCanOpenWindowsAutomatically = false
-                        }
-                        setDownloadListener { _, _, _, _, _ ->
-                            OmniBeatSecurityGuard.recordBlocked()
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
-                            override fun onPermissionRequest(request: PermissionRequest?) { runCatching { request?.deny() } }
-                            override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                                callback?.invoke(origin, false, false)
-                            }
-                            override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean = false
-                        }
-                        val srcRootHost = rootDomainOf(source.baseUrl)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val u = request?.url?.toString().orEmpty()
-                                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u) || isBlockedAdUrl(u)) return true
-                                val h = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
-                                val allowed = (srcRootHost.isNotBlank() && (h == srcRootHost || h.endsWith(".$srcRootHost"))) ||
-                                    h.endsWith("cloudflare.com") || h.endsWith("hcaptcha.com") || h == "accounts.google.com"
-                                return !allowed
-                            }
-
-                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                val u = request?.url?.toString().orEmpty()
-                                if (u.isNotBlank() && (isBlockedAdUrl(u) || ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)))) {
-                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                if (resolvedStartUrl.isNotBlank()) {
+                    val srcRootHost = remember(source.baseUrl) { rootDomainOf(source.baseUrl) }
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                val mainLoginWebView = this
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                // Allow third-party cookies ONLY inside the login dialog so Google OAuth SetSID handshakes succeed
+                                OmniBeatSecurityGuard.hardenWebView(
+                                    webView = this,
+                                    allowFirstPartyCookies = true,
+                                    allowThirdPartyCookies = true,
+                                    strictHttpsOnly = true
+                                )
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    userAgentString = DooPlayMoviesRepository.MOBILE_UA
+                                    setSupportMultipleWindows(true)
+                                    javaScriptCanOpenWindowsAutomatically = true
                                 }
-                                return super.shouldInterceptRequest(view, request)
-                            }
+                                setDownloadListener { _, _, _, _, _ ->
+                                    OmniBeatSecurityGuard.recordBlocked()
+                                }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: Message?
+                                    ): Boolean {
+                                        // Redirect Google OAuth / social-login popups into the main WebView cleanly!
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        val popupTrap = WebView(ctx).apply {
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                                    val popUrl = req?.url?.toString().orEmpty()
+                                                    val popHost = runCatching { Uri.parse(popUrl).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+                                                    val safePopup = OmniBeatSecurityGuard.isSafePublicHttpUrl(popUrl) &&
+                                                        !isBlockedAdUrl(popUrl) &&
+                                                        ((srcRootHost.isNotBlank() && (popHost == srcRootHost || popHost.endsWith(".$srcRootHost"))) ||
+                                                            isTrustedGoogleAuthHost(popHost))
+                                                    if (safePopup) {
+                                                        mainLoginWebView.post { mainLoginWebView.loadUrl(popUrl) }
+                                                    } else {
+                                                        OmniBeatSecurityGuard.recordBlocked()
+                                                    }
+                                                    runCatching { v?.destroy() }
+                                                    return true
+                                                }
+                                            }
+                                        }
+                                        transport.webView = popupTrap
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                isLoading = false
-                                runCatching { CookieManager.getInstance().flush() }
-                            }
+                                    override fun onPermissionRequest(request: PermissionRequest?) {
+                                        runCatching { request?.deny() }
+                                    }
 
-                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                                view?.post { isLoading = false }
-                                return true
+                                    override fun onGeolocationPermissionsShowPrompt(
+                                        origin: String?,
+                                        callback: GeolocationPermissions.Callback?
+                                    ) {
+                                        callback?.invoke(origin, false, false)
+                                    }
+
+                                    override fun onShowFileChooser(
+                                        webView: WebView?,
+                                        filePathCallback: ValueCallback<Array<Uri>>?,
+                                        fileChooserParams: FileChooserParams?
+                                    ): Boolean = false
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        super.onPageStarted(view, url, favicon)
+                                        isLoading = true
+                                        val curUrl = url.orEmpty()
+                                        if (isGoogleInteractiveAuthUrl(curUrl)) {
+                                            isRedirectingToGoogle = false
+                                        }
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                        val u = request?.url?.toString().orEmpty()
+                                        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u) || isBlockedAdUrl(u)) return true
+                                        val h = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+                                        val allowed = (srcRootHost.isNotBlank() && (h == srcRootHost || h.endsWith(".$srcRootHost"))) ||
+                                            isTrustedGoogleAuthHost(h) ||
+                                            h.endsWith("cloudflare.com") ||
+                                            h.endsWith("hcaptcha.com") ||
+                                            h.endsWith("recaptcha.net")
+                                        return !allowed
+                                    }
+
+                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                        val u = request?.url?.toString().orEmpty()
+                                        if (u.isNotBlank() && (isBlockedAdUrl(u) || ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)))) {
+                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        isLoading = false
+                                        runCatching { CookieManager.getInstance().flush() }
+                                        val loadedUrl = url.orEmpty()
+                                        if (DooPlayMoviesRepository.isLoggedIntoSource(source)) {
+                                            if (!loginDetected) {
+                                                loginDetected = true
+                                                onLoginFinished()
+                                            }
+                                            return
+                                        }
+                                        if (isGoogleInteractiveAuthUrl(loadedUrl)) {
+                                            isRedirectingToGoogle = false
+                                        } else {
+                                            // Still on the source site: automatically locate & trigger the Google Sign-In button
+                                            view?.evaluateJavascript(OMNI_AUTO_GOOGLE_LOGIN_JS, null)
+                                        }
+                                    }
+
+                                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                        view?.post {
+                                            isLoading = false
+                                            isRedirectingToGoogle = false
+                                        }
+                                        return true
+                                    }
+                                }
+                                loadUrl(resolvedStartUrl)
+                                loginWebViewRef = this
                             }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Clean opaque dark curtain while jumping directly to Google Sign-In (hides source site UI!)
+                if (resolvedStartUrl.isBlank() || isRedirectingToGoogle) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SpotifyBlack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 28.dp)
+                        ) {
+                            CircularProgressIndicator(color = accent, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+                            Text(
+                                text = if (isEn) "Opening Google Sign-In..." else "פותח את חלון ההתחברות של Google...",
+                                color = SpotifyWhite,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
-                        loadUrl(loginUrl)
                     }
-                },
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
+                }
+            }
         }
     }
 }
