@@ -966,11 +966,12 @@ object OmniBeatDynamicAppIcon {
             pendingRunnable = null
 
             val movieOrDownloadActive = OmniBeatMoviesBridge.showMoviesHub.value ||
+                OmniBeatSeriesBridge.showSeriesHub.value ||
                 OmniBeatMovieDownloadManager.hasActiveDownloads()
             if (!inForeground && !movieOrDownloadActive && lastAppliedPlaying != desiredShowPauseIcon) {
                 val targetPlaying = desiredShowPauseIcon
                 val runnable = Runnable {
-                    if (!appInForeground && !OmniBeatMoviesBridge.showMoviesHub.value && !OmniBeatMovieDownloadManager.hasActiveDownloads()) {
+                    if (!appInForeground && !OmniBeatMoviesBridge.showMoviesHub.value && !OmniBeatSeriesBridge.showSeriesHub.value && !OmniBeatMovieDownloadManager.hasActiveDownloads()) {
                         pmExecutor.execute { applyIconState(appCtx, showPauseIcon = targetPlaying) }
                     }
                 }
@@ -1005,7 +1006,7 @@ object OmniBeatDynamicAppIcon {
     private fun applyIconState(appCtx: Context, showPauseIcon: Boolean) {
         synchronized(pmLock) {
             if (appInForeground) return
-            if (OmniBeatMoviesBridge.showMoviesHub.value || OmniBeatMovieDownloadManager.hasActiveDownloads()) return
+            if (OmniBeatMoviesBridge.showMoviesHub.value || OmniBeatSeriesBridge.showSeriesHub.value || OmniBeatMovieDownloadManager.hasActiveDownloads()) return
             runCatching {
                 val pm = appCtx.packageManager
                 val playComponent = ComponentName(appCtx, PLAY_ALIAS_CLASS)
