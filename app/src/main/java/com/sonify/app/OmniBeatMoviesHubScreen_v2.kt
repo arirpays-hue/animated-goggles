@@ -1953,7 +1953,7 @@ private fun MovieSourcesManagerDialog(
 }
 
 // =====================================================================
-// 2. ZERO-WEBSITE NATIVE-FIRST CINEMA PLAYER (Hidden Stream Extractor + Native VideoView + Clean Isolated Embed)
+// 2. IRONCLAD ZERO-WEBSITE CINEMA PLAYER (Detached Off-Tree Extractor + Hard Domain Firewall + Native VideoView)
 // =====================================================================
 
 private enum class CinemaAspectMode(val labelHe: String, val labelEn: String, val cssFit: String, val scale: Float) {
@@ -1994,13 +1994,199 @@ private fun isSniffableVideoUrl(url: String): Boolean {
 }
 
 private fun isSourceWebPageUrl(url: String, sourceBaseUrl: String): Boolean {
-    if (url.isBlank()) return false
-    val uHost = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
-    val sHost = runCatching { Uri.parse(sourceBaseUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("")
-    if (uHost.isBlank() || sHost.isBlank()) return false
-    return uHost.equals(sHost, ignoreCase = true) &&
-        !url.contains(".mp4", ignoreCase = true) &&
-        !url.contains(".m3u8", ignoreCase = true)
+    return DooPlayMoviesRepository.isSourceWebsiteUrl(url, sourceBaseUrl)
+}
+
+private fun buildCleanEmbedBridgeJs(initialResumeSec: Long): String {
+    return """
+    (function() {
+        if (window.__omniCinemaInstalled) return;
+        window.__omniCinemaInstalled = true;
+        var resumed = false;
+        var reportedSrc = '';
+        try {
+            var st = document.createElement('style');
+            st.innerHTML = 'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}';
+            (document.head || document.documentElement).appendChild(st);
+        } catch(e) {}
+
+        function findVideo() {
+            var vids = document.querySelectorAll('video');
+            var best = null;
+            for (var i = 0; i < vids.length; i++) {
+                if (!best || (vids[i].videoWidth || 0) >= (best.videoWidth || 0)) best = vids[i];
+            }
+            return best;
+        }
+
+        window.__omniVideoCtrl = {
+            toggle: function() {
+                var v = findVideo();
+                if (!v) return;
+                if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
+            },
+            pause: function() { var v = findVideo(); if (v) v.pause(); },
+            seekBy: function(d) {
+                var v = findVideo();
+                if (!v) return;
+                v.currentTime = Math.max(0, (v.currentTime || 0) + d);
+            },
+            seekTo: function(s) {
+                var v = findVideo();
+                if (!v) return;
+                v.currentTime = Math.max(0, s);
+            },
+            setSpeed: function(sp) {
+                var v = findVideo();
+                if (v) v.playbackRate = sp;
+            },
+            setFit: function(fit) {
+                var v = findVideo();
+                if (v) { v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%'; }
+            }
+        };
+
+        setInterval(function() {
+            var tracks = document.querySelectorAll('track[src]');
+            for (var t = 0; t < tracks.length; t++) {
+                var tSrc = tracks[t].src || tracks[t].getAttribute('src');
+                if (tSrc && window.OmniCinemaBridge) {
+                    window.OmniCinemaBridge.onSubtitleUrl(tSrc);
+                }
+            }
+            var v = findVideo();
+            if (!v || !window.OmniCinemaBridge) return;
+            var curSrc = v.currentSrc || v.src || '';
+            if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
+                reportedSrc = curSrc;
+                window.OmniCinemaBridge.onVideoStreamUrl(curSrc);
+            }
+            if (!resumed && $initialResumeSec > 10 && v.duration > 30 && v.currentTime < 5) {
+                resumed = true;
+                v.currentTime = $initialResumeSec;
+            }
+            var cueTxt = '';
+            try {
+                if (v.textTracks && v.textTracks.length > 0) {
+                    for (var i = 0; i < v.textTracks.length; i++) {
+                        var tt = v.textTracks[i];
+                        if (tt.mode === 'disabled') tt.mode = 'hidden';
+                        if (tt.activeCues && tt.activeCues.length > 0) {
+                            var parts = [];
+                            for (var c = 0; c < tt.activeCues.length; c++) {
+                                if (tt.activeCues[c].text) parts.push(tt.activeCues[c].text);
+                            }
+                            cueTxt = parts.join('\n');
+                            if (cueTxt) break;
+                        }
+                    }
+                }
+            } catch(e) {}
+            window.OmniCinemaBridge.onVideoState(
+                !v.paused,
+                Math.floor(v.currentTime || 0),
+                Math.floor(isFinite(v.duration) ? v.duration : 0),
+                cueTxt
+            );
+        }, 400);
+    })();
+    """.trimIndent()
+}
+
+private fun buildOffscreenExtractorJs(sourceHost: String): String {
+    val safeHost = sourceHost.replace("'", "").lowercase()
+    return """
+    (function() {
+        if (window.__omniOffscreenRunning) return;
+        window.__omniOffscreenRunning = true;
+        var srcHost = '$safeHost';
+        var done = false;
+        var clickedOpt = false;
+        var lastStatus = '';
+
+        function isExternalPlayerUrl(u) {
+            if (!u || u.indexOf('http') !== 0) return false;
+            var l = u.toLowerCase();
+            if (srcHost && l.indexOf(srcHost) !== -1 && l.indexOf('.mp4') === -1 && l.indexOf('.m3u8') === -1) return false;
+            var bad = ['youtube.com', 'youtu.be', 'facebook.com', 'recaptcha', 'doubleclick', 'googlesyndication', 'googletagmanager', 'tidio', 'tawk.to', 'crisp.chat', 'jivosite', 'intercom', 'smartsupp', 'cloudflare'];
+            for (var i = 0; i < bad.length; i++) {
+                if (l.indexOf(bad[i]) !== -1) return false;
+            }
+            return true;
+        }
+
+        function tick() {
+            if (done || !window.OmniOffscreenBridge) return;
+            var bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+
+            if (bodyTxt.indexOf('מחפש קישורים') !== -1) {
+                var mNum = bodyTxt.match(/מחפש קישורים[^\n]{0,40}\s+(\d{1,2})\b/);
+                var msg = mNum ? ('מחפש קישור Google Drive (' + mNum[1] + ')...') : 'מחפש קישורי Google Drive...';
+                if (msg !== lastStatus) {
+                    lastStatus = msg;
+                    window.OmniOffscreenBridge.onStatus(msg);
+                }
+            }
+
+            if (!clickedOpt) {
+                var opt = document.querySelector('.dooplay_player_option:not([data-nume="trailer"])');
+                if (opt) {
+                    clickedOpt = true;
+                    try { opt.click(); } catch(e) {}
+                }
+            }
+
+            // 1. Direct <video> src
+            var vids = document.querySelectorAll('video, video source');
+            for (var v = 0; v < vids.length; v++) {
+                var vs = vids[v].currentSrc || vids[v].src || vids[v].getAttribute('src') || '';
+                if (vs && vs.indexOf('http') === 0 && (vs.indexOf('.mp4') !== -1 || vs.indexOf('.m3u8') !== -1 || vs.indexOf('googlevideo.com') !== -1)) {
+                    done = true;
+                    window.OmniOffscreenBridge.onDirectStreamFound(vs);
+                    return;
+                }
+            }
+
+            // 2. External player <iframe> (NEVER sourceHost!)
+            var frames = document.querySelectorAll('#dooplay_player_response iframe, iframe.metaframe, .pframe iframe, .playex iframe, iframe[src*="drive.google.com"], iframe[src*="embed"], iframe[src*="player"], iframe');
+            for (var i = 0; i < frames.length; i++) {
+                var fr = frames[i];
+                var fSrc = fr.src || fr.getAttribute('data-src') || fr.getAttribute('data-lazy-src') || '';
+                if (isExternalPlayerUrl(fSrc)) {
+                    done = true;
+                    window.OmniOffscreenBridge.onExternalEmbedFound(fSrc);
+                    return;
+                }
+            }
+
+            // 3. Google Drive or direct media links injected after countdown
+            var links = document.querySelectorAll('a[href*="drive.google.com/file/d/"], a[href*=".mp4"], a[href*=".m3u8"]');
+            for (var k = 0; k < links.length; k++) {
+                var h = links[k].href || '';
+                var gm = h.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{18,64})/i);
+                if (gm) {
+                    done = true;
+                    window.OmniOffscreenBridge.onExternalEmbedFound('https://drive.google.com/file/d/' + gm[1] + '/preview');
+                    return;
+                }
+                if (h.indexOf('.mp4') !== -1 || h.indexOf('.m3u8') !== -1) {
+                    done = true;
+                    window.OmniOffscreenBridge.onDirectStreamFound(h);
+                    return;
+                }
+            }
+
+            // 4. Detect login wall when no Drive finder countdown is active
+            if (bodyTxt.indexOf('מחפש קישורים') === -1 &&
+                (bodyTxt.indexOf('לצפייה בסרט יש להתחבר') !== -1 || bodyTxt.indexOf('יש להתחבר כדי לצפות') !== -1)) {
+                done = true;
+                window.OmniOffscreenBridge.onLoginWall();
+            }
+        }
+
+        setInterval(tick, 350);
+    })();
+    """.trimIndent()
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -2038,16 +2224,19 @@ fun OmniBeatMovieCinemaPlayer(
     }
     var triedServers by remember(detail.movie.pageUrl) { mutableStateOf(setOf<Int>()) }
 
-    // Playback engine state: NEVER exposes raw source website!
     var stage by remember { mutableStateOf(CinemaPlayerStage.EXTRACTING) }
     var extractorStatusText by remember {
-        mutableStateOf(if (isEn) "Finding clean video stream..." else "מאתר מקור וידאו ישיר...")
+        mutableStateOf(if (isEn) "Opening direct cinema stream..." else "מתחבר לשרת וידאו ישיר...")
     }
     var errorMessage by remember { mutableStateOf("") }
     var loginRequiredError by remember { mutableStateOf(false) }
 
+    // VISIBLE player URL: STRICTLY FORBIDDEN from ever holding a source website URL!
     var activeEmbedUrl by remember { mutableStateOf("") }
-    var isCurrentUrlSourceWebPage by remember { mutableStateOf(false) }
+    var lastVerifiedEmbedUrl by remember { mutableStateOf("") }
+    // DETACHED off-tree extractor URL: runs in a separate WebView that is NEVER attached to UI!
+    var offscreenExtractPageUrl by remember { mutableStateOf("") }
+
     var nativeVideoUrl by remember { mutableStateOf("") }
     var nativeVideoReferer by remember { mutableStateOf("") }
     var nativeFailedForServer by remember { mutableStateOf(false) }
@@ -2087,12 +2276,11 @@ fun OmniBeatMovieCinemaPlayer(
     var nativeVideoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var nativeMediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
 
-    // If user tapped Play quickly before details finished loading, resolve them behind the dark Cinema screen!
     LaunchedEffect(detail.movie.pageUrl) {
         if (resolvedDetail.servers.isEmpty()) {
             isFetchingDetails = true
             stage = CinemaPlayerStage.EXTRACTING
-            extractorStatusText = if (isEn) "Resolving streaming servers..." else "מאתר שרתי הזרמה וכתוביות..."
+            extractorStatusText = if (isEn) "Resolving streaming servers..." else "מאתר שרתי הזרמה ישירים..."
             val fetched = DooPlayMoviesRepository.fetchMovieDetails(detail.movie, source)
             resolvedDetail = fetched
             if (fetched.detectedSubtitles.isNotEmpty()) {
@@ -2105,10 +2293,10 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     fun tryAutoAdvanceServer(reasonHe: String, reasonEn: String, dueToLogin: Boolean = false) {
+        offscreenExtractPageUrl = ""
         val nextTried = triedServers + serverIdx
         triedServers = nextTried
         val servers = resolvedDetail.servers
-        // Prefer switching to a non-webpage direct fullscreen server next
         val nextDirectIdx = servers.indices.firstOrNull { idx ->
             idx !in nextTried && !servers[idx].isHeadlessPageExtractor
         }
@@ -2179,13 +2367,130 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Resolve selected server -> either instant Native VideoView or Clean Embed / Invisible Headless Extractor
+    // ------------------------------------------------------------------
+    // DETACHED OFF-TREE BACKGROUND EXTRACTOR (0px, NEVER attached to UI!)
+    // Runs ONLY when a server is flagged isHeadlessPageExtractor = true.
+    // Physically impossible for the DooPlay webpage to EVER appear on screen!
+    // ------------------------------------------------------------------
+    DisposableEffect(offscreenExtractPageUrl, reloadNonce) {
+        val targetUrl = offscreenExtractPageUrl
+        if (targetUrl.isBlank()) {
+            onDispose {}
+        } else {
+            val srcHost = runCatching { Uri.parse(source.baseUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+            val extractorJs = buildOffscreenExtractorJs(srcHost)
+            val bgWebView = runCatching {
+                WebView(context).apply {
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                    }
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        mediaPlaybackRequiresUserGesture = true
+                        userAgentString = DooPlayMoviesRepository.MOBILE_UA
+                        setSupportMultipleWindows(false)
+                        javaScriptCanOpenWindowsAutomatically = false
+                    }
+                    addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun onStatus(msg: String) {
+                            post {
+                                if (stage == CinemaPlayerStage.EXTRACTING && msg.isNotBlank()) {
+                                    extractorStatusText = msg
+                                }
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun onDirectStreamFound(streamUrl: String) {
+                            post {
+                                if (isSniffableVideoUrl(streamUrl)) {
+                                    offscreenExtractPageUrl = ""
+                                    nativeVideoUrl = streamUrl
+                                    nativeVideoReferer = targetUrl
+                                    stage = CinemaPlayerStage.NATIVE_VIDEO
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, streamUrl, targetUrl)
+                                }
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun onExternalEmbedFound(embedUrl: String) {
+                            post {
+                                val clean = embedUrl.trim()
+                                if (DooPlayMoviesRepository.isValidExternalPlayerUrl(clean, source.baseUrl)) {
+                                    offscreenExtractPageUrl = ""
+                                    activeEmbedUrl = clean
+                                    extractorStatusText = if (isEn) "Opening clean video player..." else "פותח נגן וידאו ישיר..."
+                                }
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun onLoginWall() {
+                            post {
+                                if (offscreenExtractPageUrl == targetUrl && stage == CinemaPlayerStage.EXTRACTING) {
+                                    tryAutoAdvanceServer(
+                                        reasonHe = "באתר DooPlay נדרשת התחברות כדי לצפות בשרת המקור.",
+                                        reasonEn = "DooPlay requires signing in for this source server.",
+                                        dueToLogin = true
+                                    )
+                                }
+                            }
+                        }
+                    }, "OmniOffscreenBridge")
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val u = request?.url?.toString().orEmpty()
+                            if (u.isBlank()) return null
+                            if (isBlockedAdUrl(u)) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            if (isSniffableVideoUrl(u)) {
+                                val ref = request?.requestHeaders?.get("Referer").orEmpty().ifBlank { targetUrl }
+                                view?.post {
+                                    offscreenExtractPageUrl = ""
+                                    nativeVideoUrl = u
+                                    nativeVideoReferer = ref
+                                    stage = CinemaPlayerStage.NATIVE_VIDEO
+                                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref)
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(extractorJs, null)
+                        }
+                    }
+                    loadUrl(targetUrl, mapOf("Referer" to "${source.baseUrl.trimEnd('/')}/"))
+                }
+            }.getOrNull()
+
+            onDispose {
+                runCatching {
+                    bgWebView?.apply {
+                        loadUrl("about:blank")
+                        stopLoading()
+                        destroy()
+                    }
+                }
+            }
+        }
+    }
+
+    // Resolve selected server -> Direct Native VideoView, Verified External Embed, or Offscreen Detached Extractor
     LaunchedEffect(isFetchingDetails, serverIdx, reloadNonce) {
         if (isFetchingDetails) return@LaunchedEffect
         val srv = resolvedDetail.servers.getOrNull(serverIdx)
         if (srv == null) {
             loginRequiredError = resolvedDetail.requiresSourceLogin
-            errorMessage = if (isEn) "No streaming server available." else "לא נמצא שרת הזרמה זמין לסרט זה."
+            errorMessage = if (isEn) "No streaming server available for this movie." else "לא נמצא שרת הזרמה זמין לסרט זה."
             stage = CinemaPlayerStage.ERROR_OR_LOGIN
             return@LaunchedEffect
         }
@@ -2194,21 +2499,26 @@ fun OmniBeatMovieCinemaPlayer(
         loginRequiredError = false
         errorMessage = ""
         hasActiveEmbedVideo = false
+        activeEmbedUrl = ""
+        lastVerifiedEmbedUrl = ""
+        offscreenExtractPageUrl = ""
         nativeVideoUrl = ""
         nativeVideoReferer = ""
         nativeFailedForServer = false
         isNativeBuffering = false
-        extractorStatusText = if (srv.isHeadlessPageExtractor) {
-            if (isEn) "Extracting clean Hebrew video from source..." else "חולץ קישור וידאו נקי מהמקור (ללא מסך אתר)..."
-        } else {
-            if (isEn) "Connecting to ${srv.label}..." else "מתחבר ל-${srv.label}..."
+
+        if (srv.isHeadlessPageExtractor) {
+            extractorStatusText = if (isEn) "Extracting video link in background..." else "מחלץ קישור וידאו ברקע (ללא מסך אתר)..."
+            offscreenExtractPageUrl = srv.embedUrl.ifBlank { activeMovie.pageUrl }
+            return@LaunchedEffect
         }
 
+        extractorStatusText = if (isEn) "Connecting to ${srv.label}..." else "מתחבר אל ${srv.label}..."
         val resolvedUrl = DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, activeMovie.pageUrl)
-        if (resolvedUrl.isBlank()) {
+        if (resolvedUrl.isBlank() || isSourceWebPageUrl(resolvedUrl, source.baseUrl)) {
             tryAutoAdvanceServer(
-                reasonHe = "לא הצלחנו לאתר קישור וידאו מהשרת.",
-                reasonEn = "Could not resolve stream URL from server."
+                reasonHe = "שרת זה לא החזיר נגן וידאו ישיר.",
+                reasonEn = "This server did not return a direct video player."
             )
             return@LaunchedEffect
         }
@@ -2216,54 +2526,46 @@ fun OmniBeatMovieCinemaPlayer(
         if (isSniffableVideoUrl(resolvedUrl)) {
             nativeVideoUrl = resolvedUrl
             nativeVideoReferer = activeMovie.pageUrl
-            activeEmbedUrl = ""
-            isCurrentUrlSourceWebPage = false
             stage = CinemaPlayerStage.NATIVE_VIDEO
             OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, resolvedUrl, activeMovie.pageUrl)
         } else {
-            // Try fast server-side direct media extraction before even touching WebView!
-            val isWebWrapper = srv.isHeadlessPageExtractor || isSourceWebPageUrl(resolvedUrl, source.baseUrl)
-            if (!isWebWrapper) {
-                val quickDirect = DooPlayMoviesRepository.extractDirectMediaFromEmbed(resolvedUrl, activeMovie.pageUrl)
-                if (quickDirect != null && quickDirect.streamUrl.isNotBlank() && isSniffableVideoUrl(quickDirect.streamUrl)) {
-                    quickDirect.subtitleUrls.forEach { subU ->
-                        OmniBeatDetectedStreamCache.recordSubtitle(activeMovie.pageUrl, subU)
-                    }
-                    nativeVideoUrl = quickDirect.streamUrl
-                    nativeVideoReferer = quickDirect.referer.ifBlank { resolvedUrl }
-                    activeEmbedUrl = resolvedUrl
-                    isCurrentUrlSourceWebPage = false
-                    stage = CinemaPlayerStage.NATIVE_VIDEO
-                    OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, quickDirect.streamUrl, nativeVideoReferer)
-                    return@LaunchedEffect
+            val quickDirect = DooPlayMoviesRepository.extractDirectMediaFromEmbed(resolvedUrl, activeMovie.pageUrl)
+            if (quickDirect != null && quickDirect.streamUrl.isNotBlank() && isSniffableVideoUrl(quickDirect.streamUrl)) {
+                quickDirect.subtitleUrls.forEach { subU ->
+                    OmniBeatDetectedStreamCache.recordSubtitle(activeMovie.pageUrl, subU)
                 }
+                nativeVideoUrl = quickDirect.streamUrl
+                nativeVideoReferer = quickDirect.referer.ifBlank { resolvedUrl }
+                activeEmbedUrl = resolvedUrl
+                stage = CinemaPlayerStage.NATIVE_VIDEO
+                OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, quickDirect.streamUrl, nativeVideoReferer)
+                return@LaunchedEffect
             }
-            isCurrentUrlSourceWebPage = isWebWrapper
             activeEmbedUrl = resolvedUrl
         }
     }
 
-    // Watchdog: if invisible headless extraction takes too long without yielding a real video/iframe, auto-switch server!
-    LaunchedEffect(stage, serverIdx, isCurrentUrlSourceWebPage, reloadNonce) {
-        if (stage == CinemaPlayerStage.EXTRACTING && !isFetchingDetails && activeEmbedUrl.isNotBlank()) {
-            val timeoutMs = if (isCurrentUrlSourceWebPage) 13_500L else 12_000L
-            delay(timeoutMs)
-            if (stage == CinemaPlayerStage.EXTRACTING) {
-                if (isCurrentUrlSourceWebPage) {
-                    tryAutoAdvanceServer(
-                        reasonHe = "המקור לא החזיר זרם וידאו ישיר (ייתכן שנדרשת התחברות ל-DooPlay).",
-                        reasonEn = "Source did not return a direct video stream (login may be required).",
-                        dueToLogin = resolvedDetail.requiresSourceLogin
-                    )
-                } else {
-                    // Direct embed player (VidSrc/Drive) already loaded — show its clean fullscreen frame
-                    stage = CinemaPlayerStage.CLEAN_EMBED
-                }
+    // Watchdog: offscreen extractor timeout (11s) or external embed load timeout (10s)
+    LaunchedEffect(stage, serverIdx, offscreenExtractPageUrl, activeEmbedUrl, reloadNonce) {
+        if (stage != CinemaPlayerStage.EXTRACTING || isFetchingDetails) return@LaunchedEffect
+        if (offscreenExtractPageUrl.isNotBlank()) {
+            delay(11_000L)
+            if (stage == CinemaPlayerStage.EXTRACTING && offscreenExtractPageUrl.isNotBlank()) {
+                tryAutoAdvanceServer(
+                    reasonHe = "לא נמצא קישור וידאו ישיר במקור (ייתכן שנדרשת התחברות ל-DooPlay).",
+                    reasonEn = "No direct video link found on source (login may be required).",
+                    dueToLogin = resolvedDetail.requiresSourceLogin
+                )
+            }
+        } else if (activeEmbedUrl.isNotBlank() && !isSourceWebPageUrl(activeEmbedUrl, source.baseUrl)) {
+            delay(10_000L)
+            if (stage == CinemaPlayerStage.EXTRACTING && activeEmbedUrl.isNotBlank() && !isSourceWebPageUrl(activeEmbedUrl, source.baseUrl)) {
+                lastVerifiedEmbedUrl = activeEmbedUrl
+                stage = CinemaPlayerStage.CLEAN_EMBED
             }
         }
     }
 
-    // Native VideoView progress ticker
     LaunchedEffect(stage, nativeVideoViewRef) {
         while (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef
@@ -2322,16 +2624,10 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     LaunchedEffect(gestureHudLabel) {
-        if (gestureHudLabel != null) {
-            delay(1_100L)
-            gestureHudLabel = null
-        }
+        if (gestureHudLabel != null) { delay(1_100L); gestureHudLabel = null }
     }
     LaunchedEffect(seekFeedbackText) {
-        if (seekFeedbackText != null) {
-            delay(900L)
-            seekFeedbackText = null
-        }
+        if (seekFeedbackText != null) { delay(900L); seekFeedbackText = null }
     }
 
     fun execJs(js: String) {
@@ -2410,11 +2706,9 @@ fun OmniBeatMovieCinemaPlayer(
         if (nativeFailedForServer || !isSniffableVideoUrl(url)) return
         OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, url, referer)
         if (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeVideoUrl == url) return
-        // Prefer direct MP4 / googlevideo / clean HLS in native Android VideoView!
         nativeVideoUrl = url
         nativeVideoReferer = referer.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
         stage = CinemaPlayerStage.NATIVE_VIDEO
-        // Pause background WebView audio so there is never double sound
         execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();")
     }
 
@@ -2446,205 +2740,7 @@ fun OmniBeatMovieCinemaPlayer(
         parsedSubText.ifBlank { liveDomSubCue }
     } else ""
 
-    val jsCinemaBridgeScript = remember(initialResumeSec, isCurrentUrlSourceWebPage) {
-        val isWrapperJs = if (isCurrentUrlSourceWebPage) "true" else "false"
-        """
-        (function() {
-            if (window.__omniCinemaInstalled) return;
-            window.__omniCinemaInstalled = true;
-            var isSourceWrapper = $isWrapperJs;
-            var resumed = false;
-            var reportedSrc = '';
-            var escapedIframe = false;
-            var isolatedDom = false;
-            var clickedOption = false;
-            var reportedLoginWall = false;
-            var lastStatusSent = '';
-
-            if (!isSourceWrapper) {
-                try {
-                    var st = document.createElement('style');
-                    st.innerHTML = 'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}';
-                    (document.head || document.documentElement).appendChild(st);
-                } catch(e) {}
-            }
-
-            function findVideo() {
-                var vids = document.querySelectorAll('video');
-                var best = null;
-                for (var i = 0; i < vids.length; i++) {
-                    if (!best || (vids[i].videoWidth || 0) >= (best.videoWidth || 0)) best = vids[i];
-                }
-                return best;
-            }
-
-            function isolateElementFullscreen(el) {
-                if (!el || isolatedDom) return;
-                isolatedDom = true;
-                try {
-                    var st = document.createElement('style');
-                    st.id = '__omni_isolate_css';
-                    st.innerHTML = 'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;} body *{visibility:hidden !important;} .__omni_only_player, .__omni_only_player *{visibility:visible !important;} .__omni_only_player{position:fixed !important;top:0 !important;left:0 !important;right:0 !important;bottom:0 !important;width:100vw !important;height:100vh !important;max-width:none !important;max-height:none !important;z-index:2147483647 !important;background:#000 !important;margin:0 !important;padding:0 !important;border:0 !important;}';
-                    (document.head || document.documentElement).appendChild(st);
-                    el.classList.add('__omni_only_player');
-                    if (window.OmniCinemaBridge) window.OmniCinemaBridge.onIsolatedPlayerReady();
-                } catch(e) {}
-            }
-
-            window.__omniVideoCtrl = {
-                toggle: function() {
-                    var v = findVideo();
-                    if (!v) return;
-                    if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
-                },
-                pause: function() { var v = findVideo(); if (v) v.pause(); },
-                seekBy: function(d) {
-                    var v = findVideo();
-                    if (!v) return;
-                    v.currentTime = Math.max(0, (v.currentTime || 0) + d);
-                },
-                seekTo: function(s) {
-                    var v = findVideo();
-                    if (!v) return;
-                    v.currentTime = Math.max(0, s);
-                },
-                setSpeed: function(sp) {
-                    var v = findVideo();
-                    if (v) v.playbackRate = sp;
-                },
-                setFit: function(fit) {
-                    var v = findVideo();
-                    if (v) { v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%'; }
-                }
-            };
-
-            function isRealPlayerIframeUrl(u) {
-                if (!u || u.indexOf('http') !== 0) return false;
-                var l = u.toLowerCase();
-                if (l.indexOf('youtube.com/embed') !== -1 || l.indexOf('youtu.be') !== -1) return false;
-                if (l.indexOf('facebook.com') !== -1 || l.indexOf('recaptcha') !== -1) return false;
-                if (l.indexOf('doubleclick') !== -1 || l.indexOf('googlesyndication') !== -1) return false;
-                if (l.indexOf('tidio') !== -1 || l.indexOf('tawk') !== -1 || l.indexOf('crisp') !== -1 || l.indexOf('jivo') !== -1) return false;
-                return true;
-            }
-
-            function scanSourcePage() {
-                if (!isSourceWrapper || !window.OmniCinemaBridge) return;
-
-                // 1. Report live Google Drive countdown text to OmniBeat's dark Cinema loader
-                var bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                if (bodyTxt.indexOf('מחפש קישורים') !== -1) {
-                    var mNum = bodyTxt.match(/מחפש קישורים[^\n]{0,40}\s+(\d{1,2})\b/);
-                    var msg = mNum ? ('מחפש קישור Google Drive (' + mNum[1] + ')...') : 'מחפש קישורי Google Drive...';
-                    if (msg !== lastStatusSent) {
-                        lastStatusSent = msg;
-                        window.OmniCinemaBridge.onExtractorStatus(msg);
-                    }
-                }
-
-                // 2. Auto-click first non-trailer DooPlay player option if present
-                if (!clickedOption) {
-                    var opt = document.querySelector('.dooplay_player_option:not([data-nume="trailer"])');
-                    if (opt) {
-                        clickedOption = true;
-                        try { opt.click(); } catch(e) {}
-                    }
-                }
-
-                // 3. Check for real player <iframe> injected by DooPlay / Google Drive script
-                if (!escapedIframe) {
-                    var frames = document.querySelectorAll('#dooplay_player_response iframe, iframe.metaframe, .pframe iframe, .playex iframe, iframe[src*="drive.google.com"], iframe[src*="embed"], iframe[src*="player"], iframe');
-                    for (var i = 0; i < frames.length; i++) {
-                        var fr = frames[i];
-                        var fSrc = fr.src || fr.getAttribute('data-src') || fr.getAttribute('data-lazy-src') || '';
-                        if (isRealPlayerIframeUrl(fSrc)) {
-                            escapedIframe = true;
-                            window.OmniCinemaBridge.onPlayerIframeFound(fSrc);
-                            return;
-                        }
-                    }
-
-                    // 4. Check for direct Google Drive link injected after countdown
-                    var links = document.querySelectorAll('a[href*="drive.google.com/file/d/"], a[href*=".mp4"], a[href*=".m3u8"]');
-                    for (var k = 0; k < links.length; k++) {
-                        var h = links[k].href || '';
-                        var gm = h.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{18,64})/i);
-                        if (gm) {
-                            escapedIframe = true;
-                            window.OmniCinemaBridge.onPlayerIframeFound('https://drive.google.com/file/d/' + gm[1] + '/preview');
-                            return;
-                        }
-                        if (h.indexOf('.mp4') !== -1 || h.indexOf('.m3u8') !== -1) {
-                            escapedIframe = true;
-                            window.OmniCinemaBridge.onVideoStreamUrl(h);
-                            return;
-                        }
-                    }
-                }
-
-                // 5. Detect login wall ONLY if no Drive countdown is currently running
-                if (!reportedLoginWall && !escapedIframe && bodyTxt.indexOf('מחפש קישורים') === -1) {
-                    if (bodyTxt.indexOf('לצפייה בסרט יש להתחבר') !== -1 || bodyTxt.indexOf('יש להתחבר כדי לצפות') !== -1) {
-                        reportedLoginWall = true;
-                        window.OmniCinemaBridge.onLoginWallDetected();
-                    }
-                }
-            }
-
-            function scanMedia() {
-                var tracks = document.querySelectorAll('track[src]');
-                for (var t = 0; t < tracks.length; t++) {
-                    var src = tracks[t].src || tracks[t].getAttribute('src');
-                    if (src && window.OmniCinemaBridge) {
-                        window.OmniCinemaBridge.onSubtitleUrl(src);
-                    }
-                }
-                scanSourcePage();
-            }
-
-            setInterval(function() {
-                scanMedia();
-                var v = findVideo();
-                if (!v || !window.OmniCinemaBridge) return;
-                var curSrc = v.currentSrc || v.src || '';
-                if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
-                    reportedSrc = curSrc;
-                    window.OmniCinemaBridge.onVideoStreamUrl(curSrc);
-                }
-                if (isSourceWrapper && !isolatedDom && ((v.videoWidth || 0) > 0 || curSrc.length > 8)) {
-                    isolateElementFullscreen(v);
-                }
-                if (!resumed && $initialResumeSec > 10 && v.duration > 30 && v.currentTime < 5) {
-                    resumed = true;
-                    v.currentTime = $initialResumeSec;
-                }
-                var cueTxt = '';
-                try {
-                    if (v.textTracks && v.textTracks.length > 0) {
-                        for (var i = 0; i < v.textTracks.length; i++) {
-                            var tt = v.textTracks[i];
-                            if (tt.mode === 'disabled') tt.mode = 'hidden';
-                            if (tt.activeCues && tt.activeCues.length > 0) {
-                                var parts = [];
-                                for (var c = 0; c < tt.activeCues.length; c++) {
-                                    if (tt.activeCues[c].text) parts.push(tt.activeCues[c].text);
-                                }
-                                cueTxt = parts.join('\n');
-                                if (cueTxt) break;
-                            }
-                        }
-                    }
-                } catch(e) {}
-                window.OmniCinemaBridge.onVideoState(
-                    !v.paused,
-                    Math.floor(v.currentTime || 0),
-                    Math.floor(isFinite(v.duration) ? v.duration : 0),
-                    cueTxt
-                );
-            }, 350);
-        })();
-        """.trimIndent()
-    }
+    val cleanEmbedBridgeJs = remember(initialResumeSec) { buildCleanEmbedBridgeJs(initialResumeSec) }
 
     BackHandler {
         if (isLocked) controlsVisible = true else onClose()
@@ -2653,17 +2749,21 @@ fun OmniBeatMovieCinemaPlayer(
     val useFullCinemaHud = (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
         (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
 
+    // HARD DOMAIN FIREWALL: Visible WebView NEVER mounts or shows any source website URL!
+    val safeExternalEmbedUrl = activeEmbedUrl.takeIf { it.isNotBlank() && !isSourceWebPageUrl(it, source.baseUrl) }.orEmpty()
+    val webViewVisible = (stage == CinemaPlayerStage.CLEAN_EMBED) &&
+        safeExternalEmbedUrl.isNotBlank() &&
+        !isSourceWebPageUrl(lastVerifiedEmbedUrl, source.baseUrl)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
         // ------------------------------------------------------------------
-        // LAYER A: HIDDEN / ISOLATED WEBVIEW (ONLY visible in CLEAN_EMBED!)
-        // In EXTRACTING / NATIVE_VIDEO / ERROR_OR_LOGIN it is alpha = 0f -> NEVER shows DooPlay website!
+        // LAYER A: CLEAN EXTERNAL PLAYER EMBED (Hard Domain Firewall blocks source.baseUrl!)
         // ------------------------------------------------------------------
-        if (activeEmbedUrl.isNotBlank() && stage != CinemaPlayerStage.ERROR_OR_LOGIN) {
-            val webViewVisible = (stage == CinemaPlayerStage.CLEAN_EMBED)
+        if (safeExternalEmbedUrl.isNotBlank() && stage != CinemaPlayerStage.ERROR_OR_LOGIN) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -2698,27 +2798,9 @@ fun OmniBeatMovieCinemaPlayer(
                                     currentPosSec = posSec
                                     if (durSec > 0L) durationSec = durSec
                                     liveDomSubCue = cueText.replace(Regex("<[^>]+>"), "").trim()
-                                    if (!isCurrentUrlSourceWebPage && stage == CinemaPlayerStage.EXTRACTING) {
+                                    if (stage == CinemaPlayerStage.EXTRACTING && safeExternalEmbedUrl.isNotBlank()) {
+                                        lastVerifiedEmbedUrl = safeExternalEmbedUrl
                                         stage = CinemaPlayerStage.CLEAN_EMBED
-                                    }
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onIsolatedPlayerReady() {
-                                post {
-                                    if (stage != CinemaPlayerStage.NATIVE_VIDEO) {
-                                        isCurrentUrlSourceWebPage = false
-                                        stage = CinemaPlayerStage.CLEAN_EMBED
-                                    }
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onExtractorStatus(msg: String) {
-                                post {
-                                    if (stage == CinemaPlayerStage.EXTRACTING && msg.isNotBlank()) {
-                                        extractorStatusText = msg
                                     }
                                 }
                             }
@@ -2732,32 +2814,7 @@ fun OmniBeatMovieCinemaPlayer(
                             fun onVideoStreamUrl(url: String) {
                                 post {
                                     if (isSniffableVideoUrl(url)) {
-                                        promoteToNativeVideo(url, activeEmbedUrl.ifBlank { activeMovie.pageUrl })
-                                    }
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onPlayerIframeFound(iframeUrl: String) {
-                                post {
-                                    val clean = iframeUrl.trim()
-                                    if (clean.startsWith("http", true) && !clean.equals(activeEmbedUrl, true)) {
-                                        isCurrentUrlSourceWebPage = false
-                                        activeEmbedUrl = clean
-                                        extractorStatusText = if (isEn) "Opening clean video player..." else "פותח נגן וידאו נקי..."
-                                    }
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onLoginWallDetected() {
-                                post {
-                                    if (stage == CinemaPlayerStage.EXTRACTING && isCurrentUrlSourceWebPage) {
-                                        tryAutoAdvanceServer(
-                                            reasonHe = "באתר DooPlay נדרשת התחברות לצפייה בשרת המקור.",
-                                            reasonEn = "DooPlay requires login for this source server.",
-                                            dueToLogin = true
-                                        )
+                                        promoteToNativeVideo(url, safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl })
                                     }
                                 }
                             }
@@ -2770,6 +2827,10 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (u.isBlank()) return false
                                 if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return true
                                 if (isBlockedAdUrl(u)) return true
+                                // HARD FIREWALL: never navigate back to the DooPlay website!
+                                if (request?.isForMainFrame == true && isSourceWebPageUrl(u, source.baseUrl)) {
+                                    return true
+                                }
                                 return false
                             }
 
@@ -2784,7 +2845,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u)) {
                                     val ref = request?.requestHeaders?.get("Referer").orEmpty()
-                                        .ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                                        .ifBlank { safeExternalEmbedUrl.ifBlank { activeMovie.pageUrl } }
                                     view?.post { promoteToNativeVideo(u, ref) }
                                 }
                                 return super.shouldInterceptRequest(view, request)
@@ -2792,24 +2853,36 @@ fun OmniBeatMovieCinemaPlayer(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(jsCinemaBridgeScript, null)
-                                // ONLY lift the dark curtain automatically if this is a clean player embed (NOT the DooPlay webpage!)
-                                if (!isCurrentUrlSourceWebPage && stage == CinemaPlayerStage.EXTRACTING) {
+                                val loadedUrl = url.orEmpty()
+                                // HARD FIREWALL: if any redirect landed on the DooPlay website, NEVER show it!
+                                if (loadedUrl.isBlank() || loadedUrl == "about:blank" || isSourceWebPageUrl(loadedUrl, source.baseUrl)) {
+                                    if (isSourceWebPageUrl(loadedUrl, source.baseUrl)) {
+                                        view?.loadUrl("about:blank")
+                                        tryAutoAdvanceServer(
+                                            reasonHe = "השרת הפנה לדף אתר במקום לווידאו. עובר לשרת הבא...",
+                                            reasonEn = "Server redirected to webpage. Switching server..."
+                                        )
+                                    }
+                                    return
+                                }
+                                view?.evaluateJavascript(cleanEmbedBridgeJs, null)
+                                if (stage == CinemaPlayerStage.EXTRACTING) {
+                                    lastVerifiedEmbedUrl = loadedUrl
                                     stage = CinemaPlayerStage.CLEAN_EMBED
                                 }
                             }
                         }
-                        val loadKey = "$activeEmbedUrl#$reloadNonce"
+                        val loadKey = "$safeExternalEmbedUrl#$reloadNonce"
                         tag = loadKey
-                        loadUrl(activeEmbedUrl, mapOf("Referer" to activeMovie.pageUrl))
+                        loadUrl(safeExternalEmbedUrl)
                         webViewRef = this
                     }
                 },
                 update = { wv ->
-                    val loadKey = "$activeEmbedUrl#$reloadNonce"
+                    val loadKey = "$safeExternalEmbedUrl#$reloadNonce"
                     if (wv.tag != loadKey) {
                         wv.tag = loadKey
-                        wv.loadUrl(activeEmbedUrl, mapOf("Referer" to activeMovie.pageUrl))
+                        wv.loadUrl(safeExternalEmbedUrl)
                     }
                 },
                 modifier = Modifier
@@ -2877,10 +2950,10 @@ fun OmniBeatMovieCinemaPlayer(
                                 false
                             }
                             setOnErrorListener { _, _, _ ->
-                                // Seamless fallback: if stock MediaPlayer can't decode this HLS/codec, switch to Clean Embed!
                                 nativeFailedForServer = true
                                 isNativeBuffering = false
-                                if (activeEmbedUrl.isNotBlank() && !isCurrentUrlSourceWebPage) {
+                                if (safeExternalEmbedUrl.isNotBlank()) {
+                                    lastVerifiedEmbedUrl = safeExternalEmbedUrl
                                     stage = CinemaPlayerStage.CLEAN_EMBED
                                 } else {
                                     tryAutoAdvanceServer(
@@ -2967,7 +3040,7 @@ fun OmniBeatMovieCinemaPlayer(
         }
 
         // ------------------------------------------------------------------
-        // LAYER D: OPAQUE DARK CINEMA SPLASH DURING EXTRACTION (Hides 100% of Source Website!)
+        // LAYER D: OPAQUE DARK CINEMA SPLASH DURING EXTRACTION / CONNECTION
         // ------------------------------------------------------------------
         if (stage == CinemaPlayerStage.EXTRACTING) {
             Box(
@@ -3164,7 +3237,7 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Subtitle overlay (for both Native VideoView & Clean Embed!)
+        // Subtitle overlay
         if (displayedSubtitle.isNotBlank() && (stage == CinemaPlayerStage.NATIVE_VIDEO || stage == CinemaPlayerStage.CLEAN_EMBED)) {
             Box(
                 modifier = Modifier
@@ -3221,7 +3294,7 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Non-blocking compact floating top bar when interacting directly with CLEAN_EMBED (before <video> starts or in Source Touch mode)
+        // Non-blocking compact floating top bar when interacting directly with CLEAN_EMBED (before <video> starts or in Player Touch mode)
         if (stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || interactiveSourceMode)) {
             Row(
                 modifier = Modifier
@@ -3312,7 +3385,7 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        // Full OmniBeat Cinema HUD (for Native VideoView + Clean Embed when video is playing!)
+        // Full OmniBeat Cinema HUD
         AnimatedVisibility(
             visible = useFullCinemaHud && controlsVisible,
             enter = fadeIn(),
