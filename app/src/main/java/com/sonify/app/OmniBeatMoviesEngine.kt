@@ -40,7 +40,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.FormBody
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -240,23 +242,171 @@ object OmniBeatSecurityGuard {
     fun isPrivateOrLoopbackHost(rawHost: String): Boolean {
         val h = rawHost.trim().lowercase().trim('[', ']')
         if (h.isBlank()) return true
-        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
-        if (h == "::1" || h == "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") ||
-            h.startsWith("::ffff:127.") || h.startsWith("::ffff:10.") || h.startsWith("::ffff:192.168.")
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".home.arpa")) return true
+        // Reject obfuscated single-integer, hex (0x7f000001), or octal IPv4 literals (e.g. 0177.0.0.1)
+        if (h.all { it.isDigit() } || h.startsWith("0x")) return true
+        if (h.contains(':') && (
+                h == "::1" || h == "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") ||
+                    h.startsWith("::ffff:") || h.startsWith("0:0:0:0:0:ffff:")
+                )
         ) {
             return true
         }
         val ipv4 = h.split('.')
-        if (ipv4.size == 4 && ipv4.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) {
-            val a = ipv4[0].toInt()
-            val b = ipv4[1].toInt()
+        if (ipv4.size in 2..4 && ipv4.all { part ->
+                part.isNotEmpty() && (part.all { it.isDigit() } || part.startsWith("0x"))
+            }
+        ) {
+            // Reject octal / hex / shorthand IPv4 forms outright
+            if (ipv4.size != 4 || ipv4.any { (it.length > 1 && it.startsWith("0")) || it.startsWith("0x") }) return true
+            val nums = ipv4.map { it.toIntOrNull() ?: return true }
+            if (nums.any { it !in 0..255 }) return true
+            val a = nums[0]
+            val b = nums[1]
             if (a == 0 || a == 10 || a == 127) return true
             if (a == 169 && b == 254) return true
             if (a == 192 && b == 168) return true
             if (a == 172 && b in 16..31) return true
             if (a == 100 && b in 64..127) return true
+            if (a >= 224) return true
         }
         return false
+    }
+
+    fun isPrivateOrLoopbackAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) return true
+        val raw = addr.address ?: return true
+        if (raw.size == 4) {
+            val a = raw[0].toInt() and 0xFF
+            val b = raw[1].toInt() and 0xFF
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 100 && b in 64..127) return true // CGNAT
+            if (a == 192 && b == 0) return true
+            if (a == 198 && (b == 18 || b == 19)) return true
+            if (a >= 224) return true
+        } else if (raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // IPv6 Unique Local (fc00::/7) or Link-Local (fe80::/10)
+            if ((b0 and 0xFE) == 0xFC) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // IPv4-mapped IPv6 (::ffff:a.b.c.d)
+            val isV4Mapped = (0..9).all { raw[it] == 0.toByte() } && raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()
+            if (isV4Mapped) {
+                val a = raw[12].toInt() and 0xFF
+                val b = raw[13].toInt() and 0xFF
+                if (a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) || (a == 192 && b == 168) ||
+                    (a == 172 && b in 16..31) || (a == 100 && b in 64..127) || a >= 224
+                ) return true
+            }
+        }
+        return false
+    }
+
+    fun rootDomainOf(urlOrHost: String): String {
+        val raw = urlOrHost.trim()
+        if (raw.isBlank()) return ""
+        val host = if (raw.contains("://")) {
+            runCatching { Uri.parse(raw).host.orEmpty() }.getOrDefault("")
+        } else raw
+        val clean = host.lowercase().removePrefix("www.").trimEnd('.')
+        val parts = clean.split('.').filter { it.isNotBlank() }
+        if (parts.size < 2) return clean
+        val lastTwo = parts.takeLast(2).joinToString(".")
+        val twoLevelSuffixes = setOf("co.il", "org.il", "ac.il", "gov.il", "co.uk", "org.uk", "com.au", "com.br", "co.jp")
+        return if (parts.size >= 3 && lastTwo in twoLevelSuffixes) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            lastTwo
+        }
+    }
+
+    fun sameRootDomain(urlA: String, urlB: String): Boolean {
+        val a = rootDomainOf(urlA)
+        val b = rootDomainOf(urlB)
+        return a.isNotBlank() && b.isNotBlank() && a.equals(b, ignoreCase = true)
+    }
+
+    fun sanitizeHttpHeaderValue(raw: String, maxLen: Int = 512): String = raw
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace("\u0000", "")
+        .trim()
+        .take(maxLen)
+
+    fun readCappedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 32 * 1024))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val r = stream.read(buf)
+            if (r <= 0) break
+            total += r
+            if (total > maxBytes) {
+                recordBlocked()
+                return null
+            }
+            out.write(buf, 0, r)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Hardened DNS resolver blocking DNS rebinding & private/loopback/LAN IP resolution
+     * across ALL OkHttp requests and redirects.
+     */
+    val safePublicDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (isPrivateOrLoopbackHost(hostname)) {
+                recordBlocked()
+                throw java.net.UnknownHostException("Blocked private host: $hostname")
+            }
+            val resolved = Dns.SYSTEM.lookup(hostname)
+            val safe = resolved.filterNot { isPrivateOrLoopbackAddress(it) }
+            if (safe.isEmpty()) {
+                recordBlocked()
+                throw java.net.UnknownHostException("Blocked private IP for host: $hostname")
+            }
+            return safe
+        }
+    }
+
+    /**
+     * Network interceptor validating every HTTP hop (including 301/302 redirects):
+     * - Blocks SSRF / private IP redirects and known tracker/malware domains
+     * - Strips cross-root-domain Cookie/Authorization leaks on redirects
+     */
+    val safeNetworkInterceptor: Interceptor = Interceptor { chain ->
+        val req = chain.request()
+        val reqUrl = req.url.toString()
+        val host = req.url.host
+        if (isPrivateOrLoopbackHost(host) || !isSafePublicHttpUrl(reqUrl) || isBlockedTrackerOrAdUrl(reqUrl)) {
+            recordBlocked()
+            throw java.io.IOException("Blocked unsafe network request")
+        }
+        val remoteAddr = chain.connection()?.socket()?.inetAddress
+        if (remoteAddr != null && isPrivateOrLoopbackAddress(remoteAddr)) {
+            recordBlocked()
+            throw java.io.IOException("Blocked private socket destination")
+        }
+        val ref = req.header("Referer").orEmpty()
+        val finalReq = if (ref.isNotBlank() && !sameRootDomain(ref, reqUrl) &&
+            (req.header("Cookie") != null || req.header("Authorization") != null)
+        ) {
+            // Re-scope Cookie strictly to the actual destination URL (never leak Referer/prior-hop cookies!)
+            val ownCookie = runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull().orEmpty()
+            req.newBuilder()
+                .removeHeader("Cookie")
+                .removeHeader("Authorization")
+                .apply { if (ownCookie.isNotBlank()) header("Cookie", ownCookie) }
+                .build()
+        } else req
+        chain.proceed(finalReq)
     }
 
     fun hasDangerousMagicBytes(bytes: ByteArray, length: Int = bytes.size): Boolean {
@@ -901,6 +1051,7 @@ object OmniBeatDetectedStreamCache {
         val skipKeys = setOf(
             "host", "content-length", "connection", "range", "accept-encoding",
             "if-none-match", "if-modified-since", "cache-control", "pragma",
+            "cookie", "authorization", "proxy-authorization",
             "upgrade-insecure-requests", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"
         )
         requestHeaders.forEach { (hk, hv) ->
@@ -1395,6 +1546,10 @@ object OmniBeatMoviesStore {
             cleanUrl = "https://$cleanUrl"
         }
         cleanUrl = cleanUrl.trimEnd('/')
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(cleanUrl)) {
+            OmniBeatSecurityGuard.recordBlocked()
+            return null
+        }
         val host = runCatching { Uri.parse(cleanUrl).host.orEmpty() }.getOrDefault("")
         if (host.isBlank() || !host.contains(".")) return null
 
@@ -1777,6 +1932,8 @@ object OmniBeatSubtitleSourcesEngine {
             maxRequestsPerHost = 8
         }
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .dispatcher(disp)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(11, TimeUnit.SECONDS)
@@ -1928,7 +2085,8 @@ object OmniBeatSubtitleSourcesEngine {
                 u.contains("podnapisi.net", true) -> "https://www.podnapisi.net/"
                 u.contains("subsource.net", true) -> "https://subsource.net/"
                 u.contains("gestdown.info", true) -> "https://api.gestdown.info/"
-                else -> referer
+                referer.isNotBlank() && OmniBeatSecurityGuard.sameRootDomain(referer, u) -> referer
+                else -> ""
             }
             val bytes = httpGetBytes(u, referer = effRef) ?: continue
             val text = decodeSubtitlePayload(bytes)
@@ -2514,22 +2672,21 @@ object OmniBeatSubtitleSourcesEngine {
         return decodeTextWithHebrewDetection(payloadBytes)
     }
 
+    private const val MAX_SUBTITLE_BYTES = 3 * 1024 * 1024 // 3 MB anti-Zip/Gzip-bomb cap
+
     private fun extractSubtitleFromZip(zipBytes: ByteArray): ByteArray? = runCatching {
         var bestEntryBytes: ByteArray? = null
+        var entriesSeen = 0
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             var entry = zis.nextEntry
-            while (entry != null) {
-                val nameLow = entry.name.lowercase()
-                if (!entry.isDirectory && (nameLow.endsWith(".srt") || nameLow.endsWith(".vtt") || nameLow.endsWith(".sub"))) {
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val r = zis.read(buf)
-                        if (r <= 0) break
-                        out.write(buf, 0, r)
-                    }
-                    val candidate = out.toByteArray()
-                    if (bestEntryBytes == null || candidate.size > bestEntryBytes!!.size) {
+            while (entry != null && entriesSeen < 40) {
+                entriesSeen++
+                val nameLow = entry.name.orEmpty().lowercase()
+                if (!entry.isDirectory && !nameLow.contains("..") &&
+                    (nameLow.endsWith(".srt") || nameLow.endsWith(".vtt") || nameLow.endsWith(".sub"))
+                ) {
+                    val candidate = OmniBeatSecurityGuard.readCappedBytes(zis, MAX_SUBTITLE_BYTES)
+                    if (candidate != null && (bestEntryBytes == null || candidate.size > bestEntryBytes!!.size)) {
                         bestEntryBytes = candidate
                     }
                 }
@@ -2541,14 +2698,7 @@ object OmniBeatSubtitleSourcesEngine {
 
     private fun gunzipBytes(gzBytes: ByteArray): ByteArray? = runCatching {
         GZIPInputStream(ByteArrayInputStream(gzBytes)).use { gis ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            while (true) {
-                val r = gis.read(buf)
-                if (r <= 0) break
-                out.write(buf, 0, r)
-            }
-            out.toByteArray()
+            OmniBeatSecurityGuard.readCappedBytes(gis, MAX_SUBTITLE_BYTES)
         }
     }.getOrNull()
 
@@ -2588,21 +2738,24 @@ object OmniBeatSubtitleSourcesEngine {
     }
 
     private fun httpGetString(url: String, referer: String = "", extraHeaders: Map<String, String> = emptyMap()): String? {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         return runCatching {
             val rb = Request.Builder()
                 .url(url)
                 .header("User-Agent", extraHeaders["User-Agent"] ?: DooPlayMoviesRepository.MOBILE_UA)
                 .header("Accept", "application/json, text/html, text/plain, */*")
-            if (referer.isNotBlank()) rb.header("Referer", referer)
-            extraHeaders.forEach { (k, v) -> if (!k.equals("User-Agent", true)) rb.header(k, v) }
+            if (referer.isNotBlank()) rb.header("Referer", OmniBeatSecurityGuard.sanitizeHttpHeaderValue(referer))
+            extraHeaders.forEach { (k, v) -> if (!k.equals("User-Agent", true)) rb.header(k, OmniBeatSecurityGuard.sanitizeHttpHeaderValue(v)) }
             subHttp.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.string()
+                val bytes = resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, MAX_SUBTITLE_BYTES) } ?: return@use null
+                String(bytes, Charsets.UTF_8)
             }
         }.getOrNull()
     }
 
     private fun httpGetBytes(url: String, referer: String = ""): ByteArray? {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         return runCatching {
             val rb = Request.Builder()
                 .url(url)
@@ -2611,10 +2764,10 @@ object OmniBeatSubtitleSourcesEngine {
             if (url.contains("opensubtitles.org", true)) {
                 rb.header("X-User-Agent", "TemporaryUserAgent")
             }
-            if (referer.isNotBlank()) rb.header("Referer", referer)
+            if (referer.isNotBlank()) rb.header("Referer", OmniBeatSecurityGuard.sanitizeHttpHeaderValue(referer))
             subHttp.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.bytes()
+                resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, MAX_SUBTITLE_BYTES) }
             }
         }.getOrNull()
     }
@@ -2659,6 +2812,8 @@ object OmniBeatMovieDownloadManager {
             maxRequestsPerHost = 24
         }
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .dispatcher(disp)
             .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -2675,6 +2830,8 @@ object OmniBeatMovieDownloadManager {
             maxRequestsPerHost = 10
         }
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .dispatcher(disp)
             .connectionPool(ConnectionPool(16, 1, TimeUnit.MINUTES))
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -3201,15 +3358,17 @@ object OmniBeatMovieDownloadManager {
         val out = LinkedHashMap<String, String>()
         out["User-Agent"] = DooPlayMoviesRepository.MOBILE_UA
         if (referer.isNotBlank()) {
-            out["Referer"] = referer
-            runCatching { Uri.parse(referer) }.getOrNull()?.let { u ->
+            val cleanRef = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(referer, 1024)
+            out["Referer"] = cleanRef
+            runCatching { Uri.parse(cleanRef) }.getOrNull()?.let { u ->
                 if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) {
                     out["Origin"] = "${u.scheme}://${u.authority}"
                 }
             }
         }
+        // STRICT SAME-ORIGIN COOKIE SCOPING: Never copy Referer cookies across different root domains!
         val cookieForUrl = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
-        val cookieForRef = if (cookieForUrl.isBlank() && referer.isNotBlank()) {
+        val cookieForRef = if (cookieForUrl.isBlank() && referer.isNotBlank() && OmniBeatSecurityGuard.sameRootDomain(referer, url)) {
             runCatching { CookieManager.getInstance().getCookie(referer) }.getOrNull().orEmpty()
         } else ""
         val effCookie = cookieForUrl.ifBlank { cookieForRef }
@@ -3219,25 +3378,26 @@ object OmniBeatMovieDownloadManager {
 
     private fun applyDownloadHeaders(rb: Request.Builder, headers: Map<String, String>, url: String) {
         var hasUa = false
-        var hasCookie = false
         var refererVal = ""
         headers.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) {
-                rb.header(k, v)
-                if (k.equals("User-Agent", true)) hasUa = true
-                if (k.equals("Cookie", true)) hasCookie = true
-                if (k.equals("Referer", true)) refererVal = v
+            val ck = k.trim()
+            val cv = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(v, 2048)
+            if (ck.isNotBlank() && cv.isNotBlank()) {
+                // Never forward cached Cookie/Authorization across arbitrary segment/CDN domains
+                if (ck.equals("Cookie", true) || ck.equals("Authorization", true)) return@forEach
+                rb.header(ck, cv)
+                if (ck.equals("User-Agent", true)) hasUa = true
+                if (ck.equals("Referer", true)) refererVal = cv
             }
         }
         if (!hasUa) rb.header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-        if (!hasCookie) {
-            val cUrl = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
-            val cRef = if (cUrl.isBlank() && refererVal.isNotBlank()) {
-                runCatching { CookieManager.getInstance().getCookie(refererVal) }.getOrNull().orEmpty()
-            } else ""
-            val eff = cUrl.ifBlank { cRef }
-            if (eff.isNotBlank()) rb.header("Cookie", eff)
-        }
+        // Always attach ONLY the destination URL's own domain cookies (or same-root-domain referer cookies)
+        val cUrl = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+        val cRef = if (cUrl.isBlank() && refererVal.isNotBlank() && OmniBeatSecurityGuard.sameRootDomain(refererVal, url)) {
+            runCatching { CookieManager.getInstance().getCookie(refererVal) }.getOrNull().orEmpty()
+        } else ""
+        val eff = cUrl.ifBlank { cRef }
+        if (eff.isNotBlank()) rb.header("Cookie", eff)
     }
 
     private fun looksLikeSingleSegmentUrl(url: String): Boolean {
@@ -4360,6 +4520,8 @@ object OmniBeatServerHealthEngine {
             maxRequestsPerHost = 6
         }
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .dispatcher(disp)
             .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
             .connectTimeout(2_600, TimeUnit.MILLISECONDS)
@@ -4605,6 +4767,8 @@ object DooPlayMoviesRepository {
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
             .callTimeout(22, TimeUnit.SECONDS)
@@ -4617,7 +4781,7 @@ object DooPlayMoviesRepository {
 
     suspend fun loadPosterBitmap(url: String, referer: String = ""): Bitmap? {
         val clean = url.trim()
-        if (clean.isBlank()) return null
+        if (clean.isBlank() || !OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(clean)) return null
         posterCache.get(clean)?.takeIf { !it.isRecycled }?.let { return it }
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -4625,10 +4789,13 @@ object DooPlayMoviesRepository {
                     .url(clean)
                     .header("User-Agent", MOBILE_UA)
                     .header("Accept", "image/webp,image/avif,image/*,*/*;q=0.8")
-                if (referer.isNotBlank()) rb.header("Referer", referer)
+                // Only send Referer when the poster is hosted on the same root domain (prevents leaking source site to image CDNs!)
+                if (referer.isNotBlank() && OmniBeatSecurityGuard.sameRootDomain(referer, clean)) {
+                    rb.header("Referer", OmniBeatSecurityGuard.sanitizeHttpHeaderValue(referer, 512))
+                }
                 http.newCall(rb.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
+                    val bytes = resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, 6 * 1024 * 1024) } ?: return@use null
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                     val maxDim = maxOf(opts.outWidth, opts.outHeight)
@@ -5265,6 +5432,7 @@ object DooPlayMoviesRepository {
     }
 
     internal fun httpGetWithFinalUrl(url: String, referer: String = ""): Pair<String, String>? {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         return runCatching {
             val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val rb = Request.Builder()
@@ -5272,12 +5440,14 @@ object DooPlayMoviesRepository {
                 .header("User-Agent", MOBILE_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7")
-            if (referer.isNotBlank()) rb.header("Referer", referer)
+            if (referer.isNotBlank() && OmniBeatSecurityGuard.sameRootDomain(referer, url)) {
+                rb.header("Referer", OmniBeatSecurityGuard.sanitizeHttpHeaderValue(referer, 1024))
+            }
             if (cookieStr.isNotBlank()) rb.header("Cookie", cookieStr)
             http.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                resp.request.url.toString() to body
+                val bytes = resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, 4 * 1024 * 1024) } ?: return@use null
+                resp.request.url.toString() to String(bytes, Charsets.UTF_8)
             }
         }.getOrNull()
     }
@@ -6244,7 +6414,7 @@ object OmniBeatLocalStreamProxy {
     private val headCache = LruCache<String, ByteArray>(8)
     private val hlsSegmentCache = LruCache<String, ByteArray>(18)
     private val hlsInflight = ConcurrentHashMap<String, Boolean>()
-    private val executor = Executors.newCachedThreadPool { r ->
+    private val executor = Executors.newFixedThreadPool(16) { r ->
         Thread(r, "OmniStreamProxy").apply { isDaemon = true }
     }
     private val prefetchExecutor = Executors.newFixedThreadPool(4) { r ->
@@ -6257,6 +6427,8 @@ object OmniBeatLocalStreamProxy {
             maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .dispatcher(disp)
             .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -6353,17 +6525,21 @@ object OmniBeatLocalStreamProxy {
                 sock.soTimeout = 25_000
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.ISO_8859_1))
                 val reqLine = reader.readLine() ?: return
+                if (reqLine.length > 4096) return
                 val parts = reqLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0].uppercase()
                 val rawPath = parts[1]
                 var rangeHeader = ""
                 var hasOriginHeader = false
-                while (true) {
+                var headerCount = 0
+                while (headerCount < 48) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
+                    if (line.length > 4096) break
+                    headerCount++
                     if (line.startsWith("Range:", ignoreCase = true)) {
-                        rangeHeader = line.substringAfter(":").trim()
+                        rangeHeader = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(line.substringAfter(":"), 128)
                     } else if (line.startsWith("Origin:", ignoreCase = true)) {
                         hasOriginHeader = true
                     }
@@ -6459,11 +6635,17 @@ object OmniBeatLocalStreamProxy {
 
         proxyHttp.newCall(rb.build()).execute().use { resp ->
             val statusCode = resp.code
-            val statusText = resp.message.ifBlank { if (statusCode == 206) "Partial Content" else "OK" }
-            val ct = resp.header("Content-Type").orEmpty().ifBlank { "video/mp4" }
-            val cl = resp.header("Content-Length")
-            val cr = resp.header("Content-Range")
-            val ar = resp.header("Accept-Ranges").orEmpty().ifBlank { "bytes" }
+            val statusText = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(
+                resp.message.ifBlank { if (statusCode == 206) "Partial Content" else "OK" }, 64
+            )
+            val ct = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(
+                resp.header("Content-Type").orEmpty().ifBlank { "video/mp4" }, 128
+            )
+            val cl = resp.header("Content-Length")?.let { OmniBeatSecurityGuard.sanitizeHttpHeaderValue(it, 32) }
+            val cr = resp.header("Content-Range")?.let { OmniBeatSecurityGuard.sanitizeHttpHeaderValue(it, 96) }
+            val ar = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(
+                resp.header("Accept-Ranges").orEmpty().ifBlank { "bytes" }, 32
+            )
 
             val hdr = buildString {
                 append("HTTP/1.1 ").append(statusCode).append(" ").append(statusText).append("\r\n")
@@ -6574,7 +6756,7 @@ object OmniBeatLocalStreamProxy {
         nextEncodedCsv: String
     ) {
         if (nextEncodedCsv.isNotBlank()) {
-            nextEncodedCsv.split(",").forEach { b64 ->
+            nextEncodedCsv.split(",").take(3).forEach { b64 ->
                 val nu = decodeB64Url(b64)
                 if (nu.isNotBlank() && OmniBeatSecurityGuard.isSafePublicHttpUrl(nu) && !OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(nu)) {
                     scheduleHlsPrefetch(nu, entry.headers)
@@ -6647,19 +6829,19 @@ object OmniBeatLocalStreamProxy {
 
     private fun applyHeaders(rb: Request.Builder, headers: Map<String, String>, url: String) {
         var hasUa = false
-        var hasCookie = false
         headers.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) {
-                rb.header(k, v)
-                if (k.equals("User-Agent", true)) hasUa = true
-                if (k.equals("Cookie", true)) hasCookie = true
+            val ck = k.trim()
+            val cv = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(v, 2048)
+            if (ck.isNotBlank() && cv.isNotBlank()) {
+                // Strictly strip Cookie/Authorization from shared map so cross-domain HLS segments never receive foreign cookies
+                if (ck.equals("Cookie", true) || ck.equals("Authorization", true)) return@forEach
+                rb.header(ck, cv)
+                if (ck.equals("User-Agent", true)) hasUa = true
             }
         }
         if (!hasUa) rb.header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-        if (!hasCookie) {
-            runCatching { CookieManager.getInstance().getCookie(url) }
-                .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
-        }
+        runCatching { CookieManager.getInstance().getCookie(url) }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { rb.header("Cookie", it) }
     }
 
     private fun guessSegmentMime(url: String): String {
@@ -6704,6 +6886,8 @@ object OmniBeatAdaptiveStreamRouter {
 
     private val routerHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
@@ -6737,6 +6921,8 @@ object OmniBeatAdaptiveStreamRouter {
 
     private val preflightHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS)
@@ -7565,6 +7751,8 @@ object OmniBeatAiMovieEngine {
 
     private val aiHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(9, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
@@ -7672,8 +7860,6 @@ object OmniBeatAiMovieEngine {
                 "${m.title}$y$g"
             }
 
-        val likedPreview = likedMovies.take(8).joinToString(", ") { it.title }
-        val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
         val validGenreList = OmniBeatMovieGenres.filter { it.key != "all" }.joinToString(", ") { it.key }
 
         val systemPrompt = buildString {
@@ -7686,8 +7872,7 @@ object OmniBeatAiMovieEngine {
             append("Return ONLY valid raw JSON (no markdown fences, no extra text) in this exact schema: ")
             append("""{"reply":"short 1-2 sentence tailored response","genres":["genre_key"],"picks":[{"title":"Display Title","searchQuery":"exact title to search in source","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line why it fits the mood","vibeTag":"2-3 word vibe label"}]}""")
             append("\nValid genre keys: ").append(validGenreList)
-            if (likedPreview.isNotBlank()) append("\nUser liked movies: ").append(likedPreview)
-            if (savedPreview.isNotBlank()) append("\nUser watchlist: ").append(savedPreview)
+            // Privacy: personal likedMovies & watchlist stay strictly on-device and are NEVER sent to public third-party AI endpoints
             if (catalogPreview.isNotBlank()) append("\nCurrently loaded catalog sample: ").append(catalogPreview)
         }
 
