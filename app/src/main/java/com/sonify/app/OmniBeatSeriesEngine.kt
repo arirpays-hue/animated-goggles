@@ -2,7 +2,6 @@ package com.sonify.app
 
 import android.content.Context
 import android.net.Uri
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -460,8 +459,6 @@ object OmniBeatSeriesRepository {
 
     private val metaHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(OmniBeatSecurityGuard.safePublicDns)
-            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(9, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
@@ -476,7 +473,6 @@ object OmniBeatSeriesRepository {
         genre: MovieGenreOption = OmniBeatSeriesGenres.first(),
         page: Int = 1
     ): List<MovieItem> = withContext(Dispatchers.IO) {
-        try {
         val base = source.baseUrl.trimEnd('/')
         val results = mutableListOf<MovieItem>()
 
@@ -595,15 +591,9 @@ object OmniBeatSeriesRepository {
         }
 
         results.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            emptyList()
-        }
     }
 
     suspend fun searchSeries(source: MovieSourceSite, query: String): List<MovieItem> = withContext(Dispatchers.IO) {
-        try {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) return@withContext emptyList()
         val base = source.baseUrl.trimEnd('/')
@@ -640,15 +630,9 @@ object OmniBeatSeriesRepository {
         }
 
         collected.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            emptyList()
-        }
     }
 
     suspend fun fetchSeriesDetails(series: MovieItem, source: MovieSourceSite): SeriesDetailData = withContext(Dispatchers.IO) {
-        try {
         val base = source.baseUrl.trimEnd('/')
         val html = DooPlayMoviesRepository.httpGet(series.pageUrl, referer = "$base/")
 
@@ -753,11 +737,6 @@ object OmniBeatSeriesRepository {
             originalTitle = originalTitle,
             requiresSourceLogin = requiresLogin && !loggedIn
         )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            SeriesDetailData(series = series.copy(isSeries = true), synopsis = series.synopsis, genres = series.genres)
-        }
     }
 
     /**
@@ -770,7 +749,6 @@ object OmniBeatSeriesRepository {
         episode: SeriesEpisode,
         source: MovieSourceSite
     ): MovieDetailData = withContext(Dispatchers.IO) {
-        try {
         val base = source.baseUrl.trimEnd('/')
         val sNum = season.seasonNumber.coerceAtLeast(1)
         val eNum = episode.episodeNumber.coerceAtLeast(1)
@@ -919,23 +897,6 @@ object OmniBeatSeriesRepository {
             seasonNumber = sNum,
             episodeNumber = eNum
         )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            MovieDetailData(
-                movie = seriesDetail.series.copy(
-                    id = "${seriesDetail.series.id}_s${season.seasonNumber}e${episode.episodeNumber}",
-                    pageUrl = episode.pageUrl.ifBlank { seriesDetail.series.pageUrl },
-                    isSeries = true
-                ),
-                synopsis = episode.overview.ifBlank { seriesDetail.synopsis },
-                imdbId = seriesDetail.imdbId,
-                tmdbId = seriesDetail.tmdbId,
-                originalTitle = seriesDetail.originalTitle,
-                seasonNumber = season.seasonNumber.coerceAtLeast(1),
-                episodeNumber = episode.episodeNumber.coerceAtLeast(1)
-            )
-        }
     }
 
     private fun buildDirectEpisodeEmbedServers(
@@ -1064,7 +1025,7 @@ object OmniBeatSeriesRepository {
         base: String,
         seriesId: String,
         defaultPoster: String
-    ): List<SeriesSeason> = runCatching {
+    ): List<SeriesSeason> {
         val seasonsMap = LinkedHashMap<Int, SeriesSeason>()
 
         // Pattern A: Standard DooPlay <div class="se-c"> season blocks
@@ -1172,8 +1133,8 @@ object OmniBeatSeriesRepository {
             }
         }
 
-        seasonsMap.values.sortedBy { it.seasonNumber }
-    }.getOrDefault(emptyList())
+        return seasonsMap.values.sortedBy { it.seasonNumber }
+    }
 
     private suspend fun enrichSeasonsWithPostersAndMetadata(
         htmlSeasons: List<SeriesSeason>,
@@ -1379,7 +1340,6 @@ object OmniBeatSeriesRepository {
 
     private fun metaGet(url: String): String? {
         return runCatching {
-            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return@runCatching null
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
@@ -1387,8 +1347,7 @@ object OmniBeatSeriesRepository {
                 .build()
             metaHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val bytes = resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, 4 * 1024 * 1024) } ?: return@use null
-                String(bytes, Charsets.UTF_8)
+                resp.body?.string()
             }
         }.getOrNull()
     }
@@ -1613,8 +1572,6 @@ object OmniBeatAiSeriesEngine {
 
     private val aiHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(OmniBeatSecurityGuard.safePublicDns)
-            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(9, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
@@ -1648,7 +1605,6 @@ object OmniBeatAiSeriesEngine {
         watchlist: List<MovieItem>,
         isEn: Boolean
     ): AiMovieChatMessage = withContext(Dispatchers.IO) {
-        try {
         val cleanMsg = userMessage.trim()
         val effectivePrompt = when {
             cleanMsg.isNotBlank() && mood != null ->
@@ -1697,18 +1653,6 @@ object OmniBeatAiSeriesEngine {
             picks = resolved,
             usedCloudAi = plan.usedCloudAi
         )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            AiMovieChatMessage(
-                id = "ais_err_${System.currentTimeMillis()}",
-                isUser = false,
-                text = if (isEn) "Could not load recommendations right now. Please try again." else "לא הצלחנו לטעון המלצות כרגע. נסה שוב.",
-                moodKey = mood?.key.orEmpty(),
-                picks = emptyList(),
-                usedCloudAi = false
-            )
-        }
     }
 
     private fun queryCloudSeriesAi(
@@ -1726,6 +1670,8 @@ object OmniBeatAiSeriesEngine {
             val g = if (m.genres.isNotEmpty()) " [${m.genres.take(2).joinToString(",")}]" else ""
             "${m.title}$y$g"
         }
+        val likedPreview = likedSeries.take(8).joinToString(", ") { it.title }
+        val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
         val validGenreList = OmniBeatSeriesGenres.filter { it.key != "all" }.joinToString(", ") { it.key }
 
         val systemPrompt = buildString {
@@ -1738,7 +1684,8 @@ object OmniBeatAiSeriesEngine {
             append("Return ONLY valid raw JSON (no markdown fences) in this exact schema: ")
             append("""{"reply":"short 1-2 sentence response","genres":["genre_key"],"picks":[{"title":"Series Title","searchQuery":"exact title to search","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line reason","vibeTag":"2-3 word vibe"}]}""")
             append("\nValid genre keys: ").append(validGenreList)
-            // Privacy: personal likedSeries & watchlist stay strictly on-device and are NEVER sent to public third-party AI endpoints
+            if (likedPreview.isNotBlank()) append("\nUser liked series: ").append(likedPreview)
+            if (savedPreview.isNotBlank()) append("\nUser watchlist: ").append(savedPreview)
             if (catalogPreview.isNotBlank()) append("\nLoaded catalog sample: ").append(catalogPreview)
         }
 
