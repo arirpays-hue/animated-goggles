@@ -4,6 +4,8 @@ package com.sonify.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -90,6 +92,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,7 +135,7 @@ internal fun MoviePosterImage(
     var bmp by remember(url) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(url) {
         if (url.isNotBlank()) {
-            bmp = DooPlayMoviesRepository.loadPosterBitmap(url, referer = referer)
+            bmp = runCatching { DooPlayMoviesRepository.loadPosterBitmap(url, referer = referer) }.getOrNull()
         }
     }
     Box(
@@ -178,7 +181,9 @@ fun OmniBeatMoviesHubScreen(
     val onAccent = lgOnAccent()
 
     LaunchedEffect(Unit) {
-        OmniBeatMoviesStore.ensureLoaded(context)
+        withContext(Dispatchers.IO) {
+            runCatching { OmniBeatMoviesStore.ensureLoaded(context) }
+        }
     }
 
     val sources by OmniBeatMoviesStore.sources.collectAsState()
@@ -220,9 +225,13 @@ fun OmniBeatMoviesHubScreen(
     var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
     var aiMessages by remember { mutableStateOf<List<AiMovieChatMessage>>(emptyList()) }
     var aiIsThinking by remember { mutableStateOf(false) }
+    var diagnosticError by remember { mutableStateOf<String?>(null) }
     var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
-    val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
-        DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
+    var isLoggedIntoActiveSource by remember { mutableStateOf(false) }
+    LaunchedEffect(activeSource.id, sourceLoginRefreshTick) {
+        isLoggedIntoActiveSource = withContext(Dispatchers.IO) {
+            runCatching { DooPlayMoviesRepository.isLoggedIntoSource(activeSource) }.getOrDefault(false)
+        }
     }
 
     var previewMovie by remember { mutableStateOf<MovieItem?>(null) }
@@ -251,12 +260,25 @@ fun OmniBeatMoviesHubScreen(
         }
     }
 
+    fun recordDiagnosticError(where: String, t: Throwable) {
+        val trace = t.stackTrace.take(5).joinToString("\n") { "  at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+        diagnosticError = "[$where] ${t.javaClass.simpleName}: ${t.message.orEmpty()}\n$trace"
+    }
+
     fun loadInitialCatalog(source: MovieSourceSite, genre: MovieGenreOption) {
         scope.launch {
             isLoadingCatalog = true
             loadError = null
+            diagnosticError = null
             currentPage = 1
-            val list = DooPlayMoviesRepository.fetchCatalog(source, genre, page = 1)
+            val list = try {
+                DooPlayMoviesRepository.fetchCatalog(source, genre, page = 1)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                recordDiagnosticError("MoviesCatalog", t)
+                emptyList()
+            }
             catalogMovies = list
             isLoadingCatalog = false
             if (list.isEmpty()) {
@@ -280,7 +302,14 @@ fun OmniBeatMoviesHubScreen(
         previewDetail = null
         isLoadingDetail = true
         scope.launch {
-            val detail = DooPlayMoviesRepository.fetchMovieDetails(movie, activeSource)
+            val detail = try {
+                DooPlayMoviesRepository.fetchMovieDetails(movie, activeSource)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                recordDiagnosticError("MovieDetails", t)
+                MovieDetailData(movie = movie, synopsis = movie.synopsis, genres = movie.genres)
+            }
             if (previewMovie?.pageUrl == movie.pageUrl) {
                 previewDetail = detail
                 isLoadingDetail = false
@@ -313,7 +342,14 @@ fun OmniBeatMoviesHubScreen(
             activeSection = MoviesHubSection.DISCOVER
             isSearching = true
             hasSearched = true
-            searchResults = DooPlayMoviesRepository.searchMovies(activeSource, q)
+            searchResults = try {
+                DooPlayMoviesRepository.searchMovies(activeSource, q)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                recordDiagnosticError("MovieSearch", t)
+                emptyList()
+            }
             isSearching = false
         }
     }
@@ -338,16 +374,28 @@ fun OmniBeatMoviesHubScreen(
         aiMessages = historySnapshot + userMsg
         aiIsThinking = true
         scope.launch {
-            val replyMsg = OmniBeatAiMovieEngine.recommendMovies(
-                source = activeSource,
-                mood = activeMood,
-                userMessage = trimmed,
-                history = historySnapshot,
-                catalogMovies = catalogMovies,
-                likedMovies = likedMovies,
-                watchlist = watchlist,
-                isEn = isEn
-            )
+            val replyMsg = try {
+                OmniBeatAiMovieEngine.recommendMovies(
+                    source = activeSource,
+                    mood = activeMood,
+                    userMessage = trimmed,
+                    history = historySnapshot,
+                    catalogMovies = catalogMovies,
+                    likedMovies = likedMovies,
+                    watchlist = watchlist,
+                    isEn = isEn
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                recordDiagnosticError("MovieAI", t)
+                AiMovieChatMessage(
+                    id = "ai_err_${System.currentTimeMillis()}",
+                    isUser = false,
+                    text = if (isEn) "Could not load recommendations right now. Please try again." else "לא הצלחנו לטעון המלצות כרגע. נסה שוב.",
+                    moodKey = activeMood?.key.orEmpty()
+                )
+            }
             aiMessages = aiMessages + replyMsg
             aiIsThinking = false
         }
@@ -656,7 +704,7 @@ fun OmniBeatMoviesHubScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 if (activeDownloads.isNotEmpty()) {
-                    items(activeDownloads.values.toList(), key = { "actdl_${it.movieId}" }) { prog ->
+                    itemsIndexed(activeDownloads.values.toList(), key = { idx, prog -> "actdl_${idx}_${prog.movieId}" }) { _, prog ->
                         ActiveMovieDownloadCard(
                             progress = prog,
                             isEn = isEn,
@@ -724,7 +772,7 @@ fun OmniBeatMoviesHubScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
                         }
-                        items(downloadedMovies, key = { "dlrec_${it.movie.id}" }) { rec ->
+                        itemsIndexed(downloadedMovies, key = { idx, rec -> "dlrec_${idx}_${rec.movie.id}" }) { _, rec ->
                             DownloadedMovieRowCard(
                                 record = rec,
                                 referer = activeSource.baseUrl,
@@ -780,7 +828,7 @@ fun OmniBeatMoviesHubScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    items(continueWatching, key = { "cw_${it.movie.id}" }) { entry ->
+                                    itemsIndexed(continueWatching, key = { idx, entry -> "cw_${idx}_${entry.movie.id}" }) { _, entry ->
                                         ContinueWatchingMovieCard(
                                             entry = entry,
                                             referer = activeSource.baseUrl,
@@ -790,7 +838,14 @@ fun OmniBeatMoviesHubScreen(
                                                     launchOfflinePlayer(localRec)
                                                 } else {
                                                     scope.launch {
-                                                        val detail = DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
+                                                        val detail = try {
+                                                            DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
+                                                        } catch (ce: CancellationException) {
+                                                            throw ce
+                                                        } catch (t: Throwable) {
+                                                            recordDiagnosticError("ContinueMovie", t)
+                                                            MovieDetailData(movie = entry.movie)
+                                                        }
                                                         launchCinemaPlayer(detail, entry.serverIndex, entry.positionSec)
                                                     }
                                                 }
@@ -835,6 +890,34 @@ fun OmniBeatMoviesHubScreen(
                             ) {
                                 Icon(Icons.Rounded.WifiOff, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
                                 Text(loadError.orEmpty(), color = SpotifySubtle, fontSize = 13.sp, textAlign = TextAlign.Center)
+                                val diag = diagnosticError
+                                if (!diag.isNullOrBlank()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(SpotifyCard)
+                                            .border(1.dp, Color(0xFFFF8A80).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(diag, color = Color(0xFFFFB4AB), fontSize = 10.5.sp, lineHeight = 14.sp)
+                                        TextButton(
+                                            onClick = {
+                                                runCatching {
+                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cb?.setPrimaryClip(ClipData.newPlainText("OmniBeatError", diag))
+                                                    transientBanner = if (isEn) "Error copied" else "פרטי השגיאה הועתקו"
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, null, tint = accent, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isEn) "Copy Error" else "העתק פרטי שגיאה", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = { loadInitialCatalog(activeSource, selectedGenre) },
@@ -959,7 +1042,14 @@ fun OmniBeatMoviesHubScreen(
                                                 scope.launch {
                                                     isLoadingMore = true
                                                     val nextPage = currentPage + 1
-                                                    val more = DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
+                                                    val more = try {
+                                                        DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
+                                                    } catch (ce: CancellationException) {
+                                                        throw ce
+                                                    } catch (t: Throwable) {
+                                                        recordDiagnosticError("MoviesLoadMore", t)
+                                                        emptyList()
+                                                    }
                                                     if (more.isNotEmpty()) {
                                                         currentPage = nextPage
                                                         catalogMovies = (catalogMovies + more).distinctBy { it.pageUrl.trimEnd('/').lowercase() }
@@ -2151,7 +2241,7 @@ private fun MovieDetailBottomSheet(
             if (detail != null && detail.relatedMovies.isNotEmpty()) {
                 Text(if (isEn) "More Like This" else "סרטים דומים", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(detail.relatedMovies, key = { "rel_${it.id}" }) { rel ->
+                    itemsIndexed(detail.relatedMovies, key = { idx, rel -> "rel_${idx}_${rel.id}" }) { _, rel ->
                         Column(
                             modifier = Modifier
                                 .width(104.dp)
@@ -8269,7 +8359,7 @@ private fun OmniBeatAiMovieRecommenderOverlay(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    items(messages, key = { it.id }) { msg ->
+                    itemsIndexed(messages, key = { idx, msg -> "aimsg_${idx}_${msg.id}" }) { _, msg ->
                         if (msg.isUser) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
