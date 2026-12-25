@@ -459,6 +459,8 @@ object OmniBeatSeriesRepository {
 
     private val metaHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(9, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
@@ -1339,6 +1341,7 @@ object OmniBeatSeriesRepository {
     }
 
     private fun metaGet(url: String): String? {
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         return runCatching {
             val req = Request.Builder()
                 .url(url)
@@ -1347,7 +1350,8 @@ object OmniBeatSeriesRepository {
                 .build()
             metaHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.string()
+                val bytes = resp.body?.byteStream()?.use { OmniBeatSecurityGuard.readCappedBytes(it, 4 * 1024 * 1024) } ?: return@use null
+                String(bytes, Charsets.UTF_8)
             }
         }.getOrNull()
     }
@@ -1572,6 +1576,8 @@ object OmniBeatAiSeriesEngine {
 
     private val aiHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(OmniBeatSecurityGuard.safePublicDns)
+            .addNetworkInterceptor(OmniBeatSecurityGuard.safeNetworkInterceptor)
             .connectTimeout(9, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
@@ -1670,8 +1676,6 @@ object OmniBeatAiSeriesEngine {
             val g = if (m.genres.isNotEmpty()) " [${m.genres.take(2).joinToString(",")}]" else ""
             "${m.title}$y$g"
         }
-        val likedPreview = likedSeries.take(8).joinToString(", ") { it.title }
-        val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
         val validGenreList = OmniBeatSeriesGenres.filter { it.key != "all" }.joinToString(", ") { it.key }
 
         val systemPrompt = buildString {
@@ -1684,8 +1688,7 @@ object OmniBeatAiSeriesEngine {
             append("Return ONLY valid raw JSON (no markdown fences) in this exact schema: ")
             append("""{"reply":"short 1-2 sentence response","genres":["genre_key"],"picks":[{"title":"Series Title","searchQuery":"exact title to search","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line reason","vibeTag":"2-3 word vibe"}]}""")
             append("\nValid genre keys: ").append(validGenreList)
-            if (likedPreview.isNotBlank()) append("\nUser liked series: ").append(likedPreview)
-            if (savedPreview.isNotBlank()) append("\nUser watchlist: ").append(savedPreview)
+            // Privacy: personal likedSeries & watchlist stay strictly on-device and are NEVER sent to public third-party AI endpoints
             if (catalogPreview.isNotBlank()) append("\nLoaded catalog sample: ").append(catalogPreview)
         }
 
