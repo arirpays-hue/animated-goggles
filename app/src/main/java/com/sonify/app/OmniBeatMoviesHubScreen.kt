@@ -4,8 +4,6 @@ package com.sonify.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -92,7 +90,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -135,7 +132,7 @@ internal fun MoviePosterImage(
     var bmp by remember(url) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(url) {
         if (url.isNotBlank()) {
-            bmp = runCatching { DooPlayMoviesRepository.loadPosterBitmap(url, referer = referer) }.getOrNull()
+            bmp = DooPlayMoviesRepository.loadPosterBitmap(url, referer = referer)
         }
     }
     Box(
@@ -181,9 +178,7 @@ fun OmniBeatMoviesHubScreen(
     val onAccent = lgOnAccent()
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            runCatching { OmniBeatMoviesStore.ensureLoaded(context) }
-        }
+        OmniBeatMoviesStore.ensureLoaded(context)
     }
 
     val sources by OmniBeatMoviesStore.sources.collectAsState()
@@ -225,13 +220,9 @@ fun OmniBeatMoviesHubScreen(
     var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
     var aiMessages by remember { mutableStateOf<List<AiMovieChatMessage>>(emptyList()) }
     var aiIsThinking by remember { mutableStateOf(false) }
-    var diagnosticError by remember { mutableStateOf<String?>(null) }
     var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
-    var isLoggedIntoActiveSource by remember { mutableStateOf(false) }
-    LaunchedEffect(activeSource.id, sourceLoginRefreshTick) {
-        isLoggedIntoActiveSource = withContext(Dispatchers.IO) {
-            runCatching { DooPlayMoviesRepository.isLoggedIntoSource(activeSource) }.getOrDefault(false)
-        }
+    val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
+        DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
     }
 
     var previewMovie by remember { mutableStateOf<MovieItem?>(null) }
@@ -260,25 +251,12 @@ fun OmniBeatMoviesHubScreen(
         }
     }
 
-    fun recordDiagnosticError(where: String, t: Throwable) {
-        val trace = t.stackTrace.take(5).joinToString("\n") { "  at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-        diagnosticError = "[$where] ${t.javaClass.simpleName}: ${t.message.orEmpty()}\n$trace"
-    }
-
     fun loadInitialCatalog(source: MovieSourceSite, genre: MovieGenreOption) {
         scope.launch {
             isLoadingCatalog = true
             loadError = null
-            diagnosticError = null
             currentPage = 1
-            val list = try {
-                DooPlayMoviesRepository.fetchCatalog(source, genre, page = 1)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                recordDiagnosticError("MoviesCatalog", t)
-                emptyList()
-            }
+            val list = DooPlayMoviesRepository.fetchCatalog(source, genre, page = 1)
             catalogMovies = list
             isLoadingCatalog = false
             if (list.isEmpty()) {
@@ -302,14 +280,7 @@ fun OmniBeatMoviesHubScreen(
         previewDetail = null
         isLoadingDetail = true
         scope.launch {
-            val detail = try {
-                DooPlayMoviesRepository.fetchMovieDetails(movie, activeSource)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                recordDiagnosticError("MovieDetails", t)
-                MovieDetailData(movie = movie, synopsis = movie.synopsis, genres = movie.genres)
-            }
+            val detail = DooPlayMoviesRepository.fetchMovieDetails(movie, activeSource)
             if (previewMovie?.pageUrl == movie.pageUrl) {
                 previewDetail = detail
                 isLoadingDetail = false
@@ -342,14 +313,7 @@ fun OmniBeatMoviesHubScreen(
             activeSection = MoviesHubSection.DISCOVER
             isSearching = true
             hasSearched = true
-            searchResults = try {
-                DooPlayMoviesRepository.searchMovies(activeSource, q)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                recordDiagnosticError("MovieSearch", t)
-                emptyList()
-            }
+            searchResults = DooPlayMoviesRepository.searchMovies(activeSource, q)
             isSearching = false
         }
     }
@@ -374,28 +338,16 @@ fun OmniBeatMoviesHubScreen(
         aiMessages = historySnapshot + userMsg
         aiIsThinking = true
         scope.launch {
-            val replyMsg = try {
-                OmniBeatAiMovieEngine.recommendMovies(
-                    source = activeSource,
-                    mood = activeMood,
-                    userMessage = trimmed,
-                    history = historySnapshot,
-                    catalogMovies = catalogMovies,
-                    likedMovies = likedMovies,
-                    watchlist = watchlist,
-                    isEn = isEn
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                recordDiagnosticError("MovieAI", t)
-                AiMovieChatMessage(
-                    id = "ai_err_${System.currentTimeMillis()}",
-                    isUser = false,
-                    text = if (isEn) "Could not load recommendations right now. Please try again." else "לא הצלחנו לטעון המלצות כרגע. נסה שוב.",
-                    moodKey = activeMood?.key.orEmpty()
-                )
-            }
+            val replyMsg = OmniBeatAiMovieEngine.recommendMovies(
+                source = activeSource,
+                mood = activeMood,
+                userMessage = trimmed,
+                history = historySnapshot,
+                catalogMovies = catalogMovies,
+                likedMovies = likedMovies,
+                watchlist = watchlist,
+                isEn = isEn
+            )
             aiMessages = aiMessages + replyMsg
             aiIsThinking = false
         }
@@ -704,7 +656,7 @@ fun OmniBeatMoviesHubScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 if (activeDownloads.isNotEmpty()) {
-                    itemsIndexed(activeDownloads.values.toList(), key = { idx, prog -> "actdl_${idx}_${prog.movieId}" }) { _, prog ->
+                    items(activeDownloads.values.toList(), key = { "actdl_${it.movieId}" }) { prog ->
                         ActiveMovieDownloadCard(
                             progress = prog,
                             isEn = isEn,
@@ -772,7 +724,7 @@ fun OmniBeatMoviesHubScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
                         }
-                        itemsIndexed(downloadedMovies, key = { idx, rec -> "dlrec_${idx}_${rec.movie.id}" }) { _, rec ->
+                        items(downloadedMovies, key = { "dlrec_${it.movie.id}" }) { rec ->
                             DownloadedMovieRowCard(
                                 record = rec,
                                 referer = activeSource.baseUrl,
@@ -828,7 +780,7 @@ fun OmniBeatMoviesHubScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    itemsIndexed(continueWatching, key = { idx, entry -> "cw_${idx}_${entry.movie.id}" }) { _, entry ->
+                                    items(continueWatching, key = { "cw_${it.movie.id}" }) { entry ->
                                         ContinueWatchingMovieCard(
                                             entry = entry,
                                             referer = activeSource.baseUrl,
@@ -838,14 +790,7 @@ fun OmniBeatMoviesHubScreen(
                                                     launchOfflinePlayer(localRec)
                                                 } else {
                                                     scope.launch {
-                                                        val detail = try {
-                                                            DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
-                                                        } catch (ce: CancellationException) {
-                                                            throw ce
-                                                        } catch (t: Throwable) {
-                                                            recordDiagnosticError("ContinueMovie", t)
-                                                            MovieDetailData(movie = entry.movie)
-                                                        }
+                                                        val detail = DooPlayMoviesRepository.fetchMovieDetails(entry.movie, activeSource)
                                                         launchCinemaPlayer(detail, entry.serverIndex, entry.positionSec)
                                                     }
                                                 }
@@ -890,34 +835,6 @@ fun OmniBeatMoviesHubScreen(
                             ) {
                                 Icon(Icons.Rounded.WifiOff, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
                                 Text(loadError.orEmpty(), color = SpotifySubtle, fontSize = 13.sp, textAlign = TextAlign.Center)
-                                val diag = diagnosticError
-                                if (!diag.isNullOrBlank()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(SpotifyCard)
-                                            .border(1.dp, Color(0xFFFF8A80).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(diag, color = Color(0xFFFFB4AB), fontSize = 10.5.sp, lineHeight = 14.sp)
-                                        TextButton(
-                                            onClick = {
-                                                runCatching {
-                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    cb?.setPrimaryClip(ClipData.newPlainText("OmniBeatError", diag))
-                                                    transientBanner = if (isEn) "Error copied" else "פרטי השגיאה הועתקו"
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCopy, null, tint = accent, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(if (isEn) "Copy Error" else "העתק פרטי שגיאה", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = { loadInitialCatalog(activeSource, selectedGenre) },
@@ -1042,14 +959,7 @@ fun OmniBeatMoviesHubScreen(
                                                 scope.launch {
                                                     isLoadingMore = true
                                                     val nextPage = currentPage + 1
-                                                    val more = try {
-                                                        DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
-                                                    } catch (ce: CancellationException) {
-                                                        throw ce
-                                                    } catch (t: Throwable) {
-                                                        recordDiagnosticError("MoviesLoadMore", t)
-                                                        emptyList()
-                                                    }
+                                                    val more = DooPlayMoviesRepository.fetchCatalog(activeSource, selectedGenre, page = nextPage)
                                                     if (more.isNotEmpty()) {
                                                         currentPage = nextPage
                                                         catalogMovies = (catalogMovies + more).distinctBy { it.pageUrl.trimEnd('/').lowercase() }
@@ -1523,14 +1433,10 @@ internal fun DirectLinkStreamDialog(
             Button(
                 onClick = {
                     val u = linkInput.trim()
-                    val isSafeHttp = OmniBeatSecurityGuard.isSafePublicHttpUrl(u) && !OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(u)
-                    val isSafeTg = OmniBeatSecurityGuard.isSafeTelegramExternalUrl(u)
-                    if (isSafeHttp || isSafeTg) {
+                    if (u.startsWith("http://", true) || u.startsWith("https://", true) || u.startsWith("tg://", true)) {
                         onLaunchLink(u, titleInput)
                     } else {
-                        OmniBeatSecurityGuard.recordBlocked()
-                        errMsg = if (isEn) "Enter a valid public https:// or Telegram link (private/local & unsafe files blocked)"
-                        else "הזן קישור ציבורי תקין (כתובות מקומיות או קבצים מסוכנים נחסמים)"
+                        errMsg = if (isEn) "Enter a valid http/https/tg link" else "הזן קישור תקין המתחיל ב-http/https/tg"
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
@@ -2241,7 +2147,7 @@ private fun MovieDetailBottomSheet(
             if (detail != null && detail.relatedMovies.isNotEmpty()) {
                 Text(if (isEn) "More Like This" else "סרטים דומים", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(detail.relatedMovies, key = { idx, rel -> "rel_${idx}_${rel.id}" }) { _, rel ->
+                    items(detail.relatedMovies, key = { "rel_${it.id}" }) { rel ->
                         Column(
                             modifier = Modifier
                                 .width(104.dp)
@@ -2443,7 +2349,11 @@ private fun isBlockedAdUrl(url: String): Boolean {
     return false
 }
 
-private fun rootDomainOf(url: String): String = OmniBeatSecurityGuard.rootDomainOf(url)
+private fun rootDomainOf(url: String): String {
+    val host = runCatching { Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+    val parts = host.split('.').filter { it.isNotBlank() }
+    return if (parts.size >= 2) parts.takeLast(2).joinToString(".") else host
+}
 
 private fun isAllowedMainFrameTarget(targetUrl: String, currentEmbedUrl: String, sourceBaseUrl: String): Boolean {
     if (targetUrl.isBlank() || targetUrl == "about:blank") return false
@@ -2475,7 +2385,7 @@ private fun isJunkStreamUrl(url: String): Boolean {
 
 private fun isLikelyRealSubtitleUrl(url: String): Boolean {
     val clean = url.trim()
-    if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean)) return false
+    if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
     if (isBlockedAdUrl(clean)) return false
     if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(clean)) return false
     val pathOnly = clean.lowercase().substringBefore('?').substringBefore('#')
@@ -3016,15 +2926,13 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
     """.trimIndent()
 }
 
-private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: String): String {
+private fun buildOffscreenExtractorJs(sourceHost: String): String {
     val safeHost = sourceHost.replace("'", "").lowercase()
-    val safeSecret = offscreenSecret.replace("'", "")
     return """
     (function() {
         if (window.__omniOffscreenRunning) return;
         window.__omniOffscreenRunning = true;
         var srcHost = '$safeHost';
-        var SECRET = '$safeSecret';
         var done = false;
         var clickedOpt = false;
         var lastStatus = '';
@@ -3049,7 +2957,7 @@ private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: Strin
                 var msg = mNum ? ('מחפש קישור Google Drive (' + mNum[1] + ')...') : 'מחפש קישורי Google Drive...';
                 if (msg !== lastStatus) {
                     lastStatus = msg;
-                    window.OmniOffscreenBridge.onStatus(SECRET, msg);
+                    window.OmniOffscreenBridge.onStatus(msg);
                 }
             }
 
@@ -3067,7 +2975,7 @@ private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: Strin
                 var vs = vids[v].currentSrc || vids[v].src || vids[v].getAttribute('src') || '';
                 if (vs && vs.indexOf('http') === 0 && (vs.indexOf('.mp4') !== -1 || vs.indexOf('.m3u8') !== -1 || vs.indexOf('googlevideo.com') !== -1)) {
                     done = true;
-                    window.OmniOffscreenBridge.onDirectStreamFound(SECRET, vs);
+                    window.OmniOffscreenBridge.onDirectStreamFound(vs);
                     return;
                 }
             }
@@ -3079,7 +2987,7 @@ private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: Strin
                 var fSrc = fr.src || fr.getAttribute('data-src') || fr.getAttribute('data-lazy-src') || '';
                 if (isExternalPlayerUrl(fSrc)) {
                     done = true;
-                    window.OmniOffscreenBridge.onExternalEmbedFound(SECRET, fSrc);
+                    window.OmniOffscreenBridge.onExternalEmbedFound(fSrc);
                     return;
                 }
             }
@@ -3091,17 +2999,17 @@ private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: Strin
                 var gm = h.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{18,64})/i);
                 if (gm) {
                     done = true;
-                    window.OmniOffscreenBridge.onExternalEmbedFound(SECRET, 'https://drive.google.com/file/d/' + gm[1] + '/preview');
+                    window.OmniOffscreenBridge.onExternalEmbedFound('https://drive.google.com/file/d/' + gm[1] + '/preview');
                     return;
                 }
                 if (h.indexOf('t.me/') !== -1 || h.indexOf('telegram.me/') !== -1 || h.indexOf('telesco.pe') !== -1) {
                     done = true;
-                    window.OmniOffscreenBridge.onExternalEmbedFound(SECRET, h);
+                    window.OmniOffscreenBridge.onExternalEmbedFound(h);
                     return;
                 }
                 if (h.indexOf('.mp4') !== -1 || h.indexOf('.m3u8') !== -1) {
                     done = true;
-                    window.OmniOffscreenBridge.onDirectStreamFound(SECRET, h);
+                    window.OmniOffscreenBridge.onDirectStreamFound(h);
                     return;
                 }
             }
@@ -3110,7 +3018,7 @@ private fun buildOffscreenExtractorJs(sourceHost: String, offscreenSecret: Strin
             if (bodyTxt.indexOf('מחפש קישורים') === -1 &&
                 (bodyTxt.indexOf('לצפייה בסרט יש להתחבר') !== -1 || bodyTxt.indexOf('יש להתחבר כדי לצפות') !== -1)) {
                 done = true;
-                window.OmniOffscreenBridge.onLoginWall(SECRET);
+                window.OmniOffscreenBridge.onLoginWall();
             }
         }
 
@@ -3297,7 +3205,6 @@ fun OmniBeatMovieCinemaPlayer(
         activeEmbedUrl = ""
         lastVerifiedEmbedUrl = ""
         liveDomSubCue = ""
-        nativeMediaPlayerRef = null
         nativeHasPrepared = false
         nativeHasRenderedVideo = false
         seekGraceUntilMs = 0L
@@ -3383,11 +3290,7 @@ fun OmniBeatMovieCinemaPlayer(
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val raw = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        OmniBeatSecurityGuard.readCappedBytes(inp, 2 * 1024 * 1024)
-                    }?.let { bytes ->
-                        OmniBeatSubtitleSourcesEngine.decodeSubtitlePayload(bytes)
-                    }
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 }.getOrNull().orEmpty()
                 val cues = MovieSubtitleParser.parse(raw)
                 if (cues.isNotEmpty()) {
@@ -3440,21 +3343,6 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Preserve & unconditionally restore original window brightness on player exit (covers both preset & vertical drag gestures!)
-    DisposableEffect(activity) {
-        val win = activity?.window
-        val initialBrightness = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        onDispose {
-            if (win != null) {
-                runCatching {
-                    val lp = win.attributes
-                    lp.screenBrightness = initialBrightness
-                    win.attributes = lp
-                }
-            }
-        }
-    }
-
     DisposableEffect(activity, isLandscape) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -3489,9 +3377,6 @@ fun OmniBeatMovieCinemaPlayer(
             activity?.requestedOrientation = prevOrientation
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            } else {
-                @Suppress("DEPRECATION")
-                activity?.window?.decorView?.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_VISIBLE
             }
             if (currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
@@ -3511,8 +3396,7 @@ fun OmniBeatMovieCinemaPlayer(
             onDispose {}
         } else {
             val srcHost = runCatching { Uri.parse(source.baseUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("")
-            val offscreenSecret = OmniBeatSecurityGuard.generateSecureToken("off")
-            val extractorJs = buildOffscreenExtractorJs(srcHost, offscreenSecret)
+            val extractorJs = buildOffscreenExtractorJs(srcHost)
             val bgWebView = runCatching {
                 WebView(context).apply {
                     OmniBeatSecurityGuard.hardenWebView(
@@ -3555,8 +3439,7 @@ fun OmniBeatMovieCinemaPlayer(
                     }
                     addJavascriptInterface(object {
                         @JavascriptInterface
-                        fun onStatus(secret: String, msg: String) {
-                            if (secret != offscreenSecret) return
+                        fun onStatus(msg: String) {
                             val safeMsg = msg.take(120).trim()
                             post {
                                 if (stage == CinemaPlayerStage.EXTRACTING && safeMsg.isNotBlank()) {
@@ -3566,8 +3449,7 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         @JavascriptInterface
-                        fun onDirectStreamFound(secret: String, streamUrl: String) {
-                            if (secret != offscreenSecret) return
+                        fun onDirectStreamFound(streamUrl: String) {
                             val clean = streamUrl.trim()
                             if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                             post {
@@ -3588,8 +3470,7 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         @JavascriptInterface
-                        fun onExternalEmbedFound(secret: String, embedUrl: String) {
-                            if (secret != offscreenSecret) return
+                        fun onExternalEmbedFound(embedUrl: String) {
                             val clean = embedUrl.trim()
                             if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                             post {
@@ -3612,8 +3493,7 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         @JavascriptInterface
-                        fun onLoginWall(secret: String) {
-                            if (secret != offscreenSecret) return
+                        fun onLoginWall() {
                             post {
                                 if (offscreenExtractPageUrl == targetUrl && stage == CinemaPlayerStage.EXTRACTING) {
                                     tryAutoAdvanceServer(
@@ -3644,12 +3524,6 @@ fun OmniBeatMovieCinemaPlayer(
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             val u = request?.url?.toString().orEmpty()
                             if (u.isBlank()) return null
-                            if (u.startsWith("file://", true) || u.startsWith("content://", true) ||
-                                ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u))
-                            ) {
-                                OmniBeatSecurityGuard.recordBlocked()
-                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                            }
                             if (isBlockedAdUrl(u)) {
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
@@ -3743,7 +3617,6 @@ fun OmniBeatMovieCinemaPlayer(
         offscreenExtractPageUrl = ""
         nativeVideoUrl = ""
         nativeVideoReferer = ""
-        nativeMediaPlayerRef = null
         nativeFailedForServer = false
         nativeHasPrepared = false
         nativeHasRenderedVideo = false
@@ -4034,17 +3907,25 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Apply dedicated player brightness whenever preset/slider changes (original brightness is restored on player exit)
-    LaunchedEffect(activity, displayPrefs.playerBrightness) {
-        val win = activity?.window ?: return@LaunchedEffect
-        runCatching {
-            val lp = win.attributes
-            lp.screenBrightness = if (displayPrefs.playerBrightness >= 0f) {
-                displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
-            } else {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    // Apply dedicated player brightness (restores system brightness cleanly on exit)
+    DisposableEffect(activity, displayPrefs.playerBrightness) {
+        val win = activity?.window
+        val prevB = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (win != null && displayPrefs.playerBrightness >= 0f) {
+            runCatching {
+                val lp = win.attributes
+                lp.screenBrightness = displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
+                win.attributes = lp
             }
-            win.attributes = lp
+        }
+        onDispose {
+            if (win != null && displayPrefs.playerBrightness >= 0f) {
+                runCatching {
+                    val lp = win.attributes
+                    lp.screenBrightness = prevB
+                    win.attributes = lp
+                }
+            }
         }
     }
 
@@ -4780,25 +4661,20 @@ fun OmniBeatMovieCinemaPlayer(
                                     FrameLayout.LayoutParams.MATCH_PARENT,
                                     android.view.Gravity.CENTER
                                 )
-                                val isLocalProxy = nativeVideoUrl.startsWith("http://127.0.0.1:", ignoreCase = true)
                                 val headers = mutableMapOf(
                                     "User-Agent" to DooPlayMoviesRepository.MOBILE_UA
                                 )
-                                // NEVER send Origin/Referer/Cookie to the local 127.0.0.1 proxy (the proxy rejects Origin with 403 and injects upstream headers safely!)
-                                if (!isLocalProxy) {
-                                    if (nativeVideoReferer.isNotBlank()) {
-                                        val safeRef = OmniBeatSecurityGuard.sanitizeHttpHeaderValue(nativeVideoReferer, 1024)
-                                        headers["Referer"] = safeRef
-                                        runCatching {
-                                            val refUri = Uri.parse(safeRef)
-                                            if (!refUri.scheme.isNullOrBlank() && !refUri.authority.isNullOrBlank()) {
-                                                headers["Origin"] = "${refUri.scheme}://${refUri.authority}"
-                                            }
+                                if (nativeVideoReferer.isNotBlank()) {
+                                    headers["Referer"] = nativeVideoReferer
+                                    runCatching {
+                                        val refUri = Uri.parse(nativeVideoReferer)
+                                        if (!refUri.scheme.isNullOrBlank() && !refUri.authority.isNullOrBlank()) {
+                                            headers["Origin"] = "${refUri.scheme}://${refUri.authority}"
                                         }
                                     }
-                                    runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
-                                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
                                 }
+                                runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
+                                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
 
                                 setOnPreparedListener { mp ->
                                     nativeMediaPlayerRef = mp
@@ -4831,7 +4707,6 @@ fun OmniBeatMovieCinemaPlayer(
                                     false
                                 }
                                 setOnErrorListener { _, _, _ ->
-                                    nativeMediaPlayerRef = null
                                     nativeFailedForServer = true
                                     nativeHasPrepared = false
                                     nativeHasRenderedVideo = false
@@ -6075,11 +5950,7 @@ fun OmniBeatOfflineMoviePlayer(
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val raw = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        OmniBeatSecurityGuard.readCappedBytes(inp, 2 * 1024 * 1024)
-                    }?.let { bytes ->
-                        OmniBeatSubtitleSourcesEngine.decodeSubtitlePayload(bytes)
-                    }
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 }.getOrNull().orEmpty()
                 val cues = MovieSubtitleParser.parse(raw)
                 if (cues.isNotEmpty()) {
@@ -6125,21 +5996,6 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
-    // Preserve & unconditionally restore original window brightness on player exit (covers both preset & vertical drag gestures!)
-    DisposableEffect(activity) {
-        val win = activity?.window
-        val initialBrightness = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        onDispose {
-            if (win != null) {
-                runCatching {
-                    val lp = win.attributes
-                    lp.screenBrightness = initialBrightness
-                    win.attributes = lp
-                }
-            }
-        }
-    }
-
     DisposableEffect(activity, isLandscape) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -6164,9 +6020,6 @@ fun OmniBeatOfflineMoviePlayer(
             activity?.requestedOrientation = prevOrientation
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            } else {
-                @Suppress("DEPRECATION")
-                activity?.window?.decorView?.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_VISIBLE
             }
             if (currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
@@ -6200,16 +6053,24 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
-    LaunchedEffect(activity, displayPrefs.playerBrightness) {
-        val win = activity?.window ?: return@LaunchedEffect
-        runCatching {
-            val lp = win.attributes
-            lp.screenBrightness = if (displayPrefs.playerBrightness >= 0f) {
-                displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
-            } else {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    DisposableEffect(activity, displayPrefs.playerBrightness) {
+        val win = activity?.window
+        val prevB = win?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (win != null && displayPrefs.playerBrightness >= 0f) {
+            runCatching {
+                val lp = win.attributes
+                lp.screenBrightness = displayPrefs.playerBrightness.coerceIn(0.05f, 1.0f)
+                win.attributes = lp
             }
-            win.attributes = lp
+        }
+        onDispose {
+            if (win != null && displayPrefs.playerBrightness >= 0f) {
+                runCatching {
+                    val lp = win.attributes
+                    lp.screenBrightness = prevB
+                    win.attributes = lp
+                }
+            }
         }
     }
 
@@ -7815,20 +7676,6 @@ internal fun MovieSourceLoginDialog(
                                         // Redirect Google OAuth / social-login popups into the main WebView cleanly!
                                         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                         val popupTrap = WebView(ctx).apply {
-                                            OmniBeatSecurityGuard.hardenWebView(
-                                                webView = this,
-                                                allowFirstPartyCookies = false,
-                                                allowThirdPartyCookies = false,
-                                                strictHttpsOnly = true
-                                            )
-                                            settings.javaScriptEnabled = false
-                                            var destroyed = false
-                                            fun cleanupTrap() {
-                                                if (!destroyed) {
-                                                    destroyed = true
-                                                    runCatching { stopLoading(); loadUrl("about:blank"); destroy() }
-                                                }
-                                            }
                                             webViewClient = object : WebViewClient() {
                                                 override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                                                     val popUrl = req?.url?.toString().orEmpty()
@@ -7842,11 +7689,10 @@ internal fun MovieSourceLoginDialog(
                                                     } else {
                                                         OmniBeatSecurityGuard.recordBlocked()
                                                     }
-                                                    cleanupTrap()
+                                                    runCatching { v?.destroy() }
                                                     return true
                                                 }
                                             }
-                                            postDelayed({ cleanupTrap() }, 6_000L)
                                         }
                                         transport.webView = popupTrap
                                         resultMsg.sendToTarget()
@@ -7886,22 +7732,15 @@ internal fun MovieSourceLoginDialog(
                                         val h = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
                                         val allowed = (srcRootHost.isNotBlank() && (h == srcRootHost || h.endsWith(".$srcRootHost"))) ||
                                             isTrustedGoogleAuthHost(h) ||
-                                            h == "cloudflare.com" || h.endsWith(".cloudflare.com") ||
-                                            h == "hcaptcha.com" || h.endsWith(".hcaptcha.com") ||
-                                            h == "recaptcha.net" || h.endsWith(".recaptcha.net")
+                                            h.endsWith("cloudflare.com") ||
+                                            h.endsWith("hcaptcha.com") ||
+                                            h.endsWith("recaptcha.net")
                                         return !allowed
                                     }
 
                                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                         val u = request?.url?.toString().orEmpty()
-                                        if (u.isNotBlank() && (
-                                                u.startsWith("file://", true) ||
-                                                    u.startsWith("content://", true) ||
-                                                    isBlockedAdUrl(u) ||
-                                                    ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u))
-                                                )
-                                        ) {
-                                            OmniBeatSecurityGuard.recordBlocked()
+                                        if (u.isNotBlank() && (isBlockedAdUrl(u) || ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)))) {
                                             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                         }
                                         return super.shouldInterceptRequest(view, request)
@@ -8359,7 +8198,7 @@ private fun OmniBeatAiMovieRecommenderOverlay(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    itemsIndexed(messages, key = { idx, msg -> "aimsg_${idx}_${msg.id}" }) { _, msg ->
+                    items(messages, key = { it.id }) { msg ->
                         if (msg.isUser) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
