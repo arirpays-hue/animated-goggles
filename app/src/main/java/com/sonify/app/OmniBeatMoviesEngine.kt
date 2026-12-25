@@ -43,6 +43,7 @@ import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.Interceptor
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -226,31 +227,31 @@ object OmniBeatSecurityGuard {
         return false
     }
 
-    fun isSafePublicHttpUrl(url: String): Boolean {
+    fun isSafePublicHttpUrl(url: String): Boolean = runCatching {
         val clean = url.trim()
-        if (clean.length !in 10..6144) return false
-        if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
-        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
-        if (isDangerousPayloadUrl(clean)) return false
-        val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        if (clean.length !in 10..6144) return@runCatching false
+        if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return@runCatching false
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return@runCatching false
+        if (isDangerousPayloadUrl(clean)) return@runCatching false
+        val parsed = Uri.parse(clean) ?: return@runCatching false
         val host = parsed.host.orEmpty().trim().lowercase().trim('[', ']')
-        if (host.isBlank() || !host.contains('.')) return false
-        if (isPrivateOrLoopbackHost(host)) return false
-        return true
-    }
+        if (host.isBlank() || !host.contains('.')) return@runCatching false
+        if (isPrivateOrLoopbackHost(host)) return@runCatching false
+        true
+    }.getOrDefault(false)
 
-    fun isPrivateOrLoopbackHost(rawHost: String): Boolean {
+    fun isPrivateOrLoopbackHost(rawHost: String): Boolean = runCatching {
         val h = rawHost.trim().lowercase().trim('[', ']')
-        if (h.isBlank()) return true
-        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".home.arpa")) return true
+        if (h.isBlank()) return@runCatching true
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".home.arpa")) return@runCatching true
         // Reject obfuscated single-integer, hex (0x7f000001), or octal IPv4 literals (e.g. 0177.0.0.1)
-        if (h.all { it.isDigit() } || h.startsWith("0x")) return true
+        if (h.all { it.isDigit() } || h.startsWith("0x")) return@runCatching true
         if (h.contains(':') && (
                 h == "::1" || h == "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") ||
                     h.startsWith("::ffff:") || h.startsWith("0:0:0:0:0:ffff:")
                 )
         ) {
-            return true
+            return@runCatching true
         }
         val ipv4 = h.split('.')
         if (ipv4.size in 2..4 && ipv4.all { part ->
@@ -258,73 +259,69 @@ object OmniBeatSecurityGuard {
             }
         ) {
             // Reject octal / hex / shorthand IPv4 forms outright
-            if (ipv4.size != 4 || ipv4.any { (it.length > 1 && it.startsWith("0")) || it.startsWith("0x") }) return true
-            val nums = ipv4.map { it.toIntOrNull() ?: return true }
-            if (nums.any { it !in 0..255 }) return true
+            if (ipv4.size != 4 || ipv4.any { (it.length > 1 && it.startsWith("0")) || it.startsWith("0x") }) return@runCatching true
+            val nums = ipv4.map { it.toIntOrNull() ?: return@runCatching true }
+            if (nums.any { it !in 0..255 }) return@runCatching true
             val a = nums[0]
             val b = nums[1]
-            if (a == 0 || a == 10 || a == 127) return true
-            if (a == 169 && b == 254) return true
-            if (a == 192 && b == 168) return true
-            if (a == 172 && b in 16..31) return true
-            if (a == 100 && b in 64..127) return true
-            if (a >= 224) return true
+            if (a == 0 || a == 10 || a == 127) return@runCatching true
+            if (a == 169 && b == 254) return@runCatching true
+            if (a == 192 && b == 168) return@runCatching true
+            if (a == 172 && b in 16..31) return@runCatching true
+            if (a >= 224) return@runCatching true
         }
-        return false
-    }
+        false
+    }.getOrDefault(true)
 
-    fun isPrivateOrLoopbackAddress(addr: InetAddress): Boolean {
+    fun isPrivateOrLoopbackAddress(addr: InetAddress): Boolean = runCatching {
         if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress || addr.isMulticastAddress
-        ) return true
-        val raw = addr.address ?: return true
+        ) return@runCatching true
+        val raw = addr.address ?: return@runCatching true
         if (raw.size == 4) {
             val a = raw[0].toInt() and 0xFF
             val b = raw[1].toInt() and 0xFF
-            if (a == 0 || a == 10 || a == 127) return true
-            if (a == 169 && b == 254) return true
-            if (a == 192 && b == 168) return true
-            if (a == 172 && b in 16..31) return true
-            if (a == 100 && b in 64..127) return true // CGNAT
-            if (a == 192 && b == 0) return true
-            if (a == 198 && (b == 18 || b == 19)) return true
-            if (a >= 224) return true
+            if (a == 0 || a == 10 || a == 127) return@runCatching true
+            if (a == 169 && b == 254) return@runCatching true
+            if (a == 192 && b == 168) return@runCatching true
+            if (a == 172 && b in 16..31) return@runCatching true
+            if (a >= 224) return@runCatching true
         } else if (raw.size == 16) {
             val b0 = raw[0].toInt() and 0xFF
             val b1 = raw[1].toInt() and 0xFF
             // IPv6 Unique Local (fc00::/7) or Link-Local (fe80::/10)
-            if ((b0 and 0xFE) == 0xFC) return true
-            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            if ((b0 and 0xFE) == 0xFC) return@runCatching true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return@runCatching true
             // IPv4-mapped IPv6 (::ffff:a.b.c.d)
             val isV4Mapped = (0..9).all { raw[it] == 0.toByte() } && raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()
             if (isV4Mapped) {
                 val a = raw[12].toInt() and 0xFF
                 val b = raw[13].toInt() and 0xFF
                 if (a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) || (a == 192 && b == 168) ||
-                    (a == 172 && b in 16..31) || (a == 100 && b in 64..127) || a >= 224
-                ) return true
+                    (a == 172 && b in 16..31) || a >= 224
+                ) return@runCatching true
             }
         }
-        return false
-    }
+        false
+    }.getOrDefault(true)
 
-    fun rootDomainOf(urlOrHost: String): String {
+    fun rootDomainOf(urlOrHost: String): String = runCatching {
         val raw = urlOrHost.trim()
-        if (raw.isBlank()) return ""
+        if (raw.isBlank()) return@runCatching ""
         val host = if (raw.contains("://")) {
-            runCatching { Uri.parse(raw).host.orEmpty() }.getOrDefault("")
+            Uri.parse(raw).host.orEmpty()
         } else raw
         val clean = host.lowercase().removePrefix("www.").trimEnd('.')
         val parts = clean.split('.').filter { it.isNotBlank() }
-        if (parts.size < 2) return clean
+        if (parts.size < 2) return@runCatching clean
         val lastTwo = parts.takeLast(2).joinToString(".")
         val twoLevelSuffixes = setOf("co.il", "org.il", "ac.il", "gov.il", "co.uk", "org.uk", "com.au", "com.br", "co.jp")
-        return if (parts.size >= 3 && lastTwo in twoLevelSuffixes) {
+        if (parts.size >= 3 && lastTwo in twoLevelSuffixes) {
             parts.takeLast(3).joinToString(".")
         } else {
             lastTwo
         }
-    }
+    }.getOrDefault("")
 
     fun sameRootDomain(urlA: String, urlB: String): Boolean {
         val a = rootDomainOf(urlA)
@@ -339,7 +336,7 @@ object OmniBeatSecurityGuard {
         .trim()
         .take(maxLen)
 
-    fun readCappedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+    fun readCappedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? = runCatching {
         val out = ByteArrayOutputStream(minOf(maxBytes, 32 * 1024))
         val buf = ByteArray(16 * 1024)
         var total = 0
@@ -349,30 +346,32 @@ object OmniBeatSecurityGuard {
             total += r
             if (total > maxBytes) {
                 recordBlocked()
-                return null
+                return@runCatching null
             }
             out.write(buf, 0, r)
         }
-        return out.toByteArray()
-    }
+        out.toByteArray()
+    }.getOrNull()
 
     /**
      * Hardened DNS resolver blocking DNS rebinding & private/loopback/LAN IP resolution
      * across ALL OkHttp requests and redirects.
      */
-    val safePublicDns: Dns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            if (isPrivateOrLoopbackHost(hostname)) {
-                recordBlocked()
-                throw java.net.UnknownHostException("Blocked private host: $hostname")
+    val safePublicDns: Dns by lazy {
+        object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (isPrivateOrLoopbackHost(hostname)) {
+                    recordBlocked()
+                    throw java.net.UnknownHostException("Blocked private host: $hostname")
+                }
+                val resolved = Dns.SYSTEM.lookup(hostname)
+                val safe = resolved.filterNot { isPrivateOrLoopbackAddress(it) }
+                if (safe.isEmpty()) {
+                    recordBlocked()
+                    throw java.net.UnknownHostException("Blocked private IP for host: $hostname")
+                }
+                return safe
             }
-            val resolved = Dns.SYSTEM.lookup(hostname)
-            val safe = resolved.filterNot { isPrivateOrLoopbackAddress(it) }
-            if (safe.isEmpty()) {
-                recordBlocked()
-                throw java.net.UnknownHostException("Blocked private IP for host: $hostname")
-            }
-            return safe
         }
     }
 
@@ -381,32 +380,37 @@ object OmniBeatSecurityGuard {
      * - Blocks SSRF / private IP redirects and known tracker/malware domains
      * - Strips cross-root-domain Cookie/Authorization leaks on redirects
      */
-    val safeNetworkInterceptor: Interceptor = Interceptor { chain ->
-        val req = chain.request()
-        val reqUrl = req.url.toString()
-        val host = req.url.host
-        if (isPrivateOrLoopbackHost(host) || !isSafePublicHttpUrl(reqUrl) || isBlockedTrackerOrAdUrl(reqUrl)) {
-            recordBlocked()
-            throw java.io.IOException("Blocked unsafe network request")
+    val safeNetworkInterceptor: Interceptor by lazy {
+        object : Interceptor {
+            override fun intercept(chain: Interceptor.Chain): Response {
+                val req = chain.request()
+                val reqUrl = req.url.toString()
+                val host = req.url.host
+                if (isPrivateOrLoopbackHost(host) || !isSafePublicHttpUrl(reqUrl) || isBlockedTrackerOrAdUrl(reqUrl)) {
+                    recordBlocked()
+                    throw java.io.IOException("Blocked unsafe network request")
+                }
+                val remoteAddr = runCatching { chain.connection()?.socket()?.inetAddress }.getOrNull()
+                if (remoteAddr != null && isPrivateOrLoopbackAddress(remoteAddr)) {
+                    recordBlocked()
+                    throw java.io.IOException("Blocked private socket destination")
+                }
+                val finalReq = runCatching {
+                    val ref = req.header("Referer").orEmpty()
+                    if (ref.isNotBlank() && !sameRootDomain(ref, reqUrl) &&
+                        (req.header("Cookie") != null || req.header("Authorization") != null)
+                    ) {
+                        val ownCookie = runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull().orEmpty()
+                        req.newBuilder()
+                            .removeHeader("Cookie")
+                            .removeHeader("Authorization")
+                            .apply { if (ownCookie.isNotBlank()) header("Cookie", ownCookie) }
+                            .build()
+                    } else req
+                }.getOrDefault(req)
+                return chain.proceed(finalReq)
+            }
         }
-        val remoteAddr = chain.connection()?.socket()?.inetAddress
-        if (remoteAddr != null && isPrivateOrLoopbackAddress(remoteAddr)) {
-            recordBlocked()
-            throw java.io.IOException("Blocked private socket destination")
-        }
-        val ref = req.header("Referer").orEmpty()
-        val finalReq = if (ref.isNotBlank() && !sameRootDomain(ref, reqUrl) &&
-            (req.header("Cookie") != null || req.header("Authorization") != null)
-        ) {
-            // Re-scope Cookie strictly to the actual destination URL (never leak Referer/prior-hop cookies!)
-            val ownCookie = runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull().orEmpty()
-            req.newBuilder()
-                .removeHeader("Cookie")
-                .removeHeader("Authorization")
-                .apply { if (ownCookie.isNotBlank()) header("Cookie", ownCookie) }
-                .build()
-        } else req
-        chain.proceed(finalReq)
     }
 
     fun hasDangerousMagicBytes(bytes: ByteArray, length: Int = bytes.size): Boolean {
@@ -4781,9 +4785,10 @@ object DooPlayMoviesRepository {
 
     suspend fun loadPosterBitmap(url: String, referer: String = ""): Bitmap? {
         val clean = url.trim()
-        if (clean.isBlank() || !OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(clean)) return null
+        if (clean.isBlank()) return null
         posterCache.get(clean)?.takeIf { !it.isRecycled }?.let { return it }
         return withContext(Dispatchers.IO) {
+            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(clean)) return@withContext null
             runCatching {
                 val rb = Request.Builder()
                     .url(clean)
@@ -4845,6 +4850,7 @@ object DooPlayMoviesRepository {
         genre: MovieGenreOption = OmniBeatMovieGenres.first(),
         page: Int = 1
     ): List<MovieItem> = withContext(Dispatchers.IO) {
+        try {
         val base = source.baseUrl.trimEnd('/')
         val results = mutableListOf<MovieItem>()
 
@@ -4957,9 +4963,15 @@ object DooPlayMoviesRepository {
         }
 
         results.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     suspend fun searchMovies(source: MovieSourceSite, query: String): List<MovieItem> = withContext(Dispatchers.IO) {
+        try {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) return@withContext emptyList()
         val base = source.baseUrl.trimEnd('/')
@@ -4986,6 +4998,11 @@ object DooPlayMoviesRepository {
         }
 
         collected.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     fun isLoggedIntoSource(source: MovieSourceSite): Boolean {
@@ -5432,8 +5449,8 @@ object DooPlayMoviesRepository {
     }
 
     internal fun httpGetWithFinalUrl(url: String, referer: String = ""): Pair<String, String>? {
-        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         return runCatching {
+            if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return@runCatching null
             val cookieStr = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val rb = Request.Builder()
                 .url(url)
@@ -5466,13 +5483,45 @@ object DooPlayMoviesRepository {
             cleanFinal.contains("cat=")
     }
 
-    private fun extractMainArchiveHtml(html: String): String {
-        // Strip <aside>, <footer>, <nav>, and DooPlay sidebar/widget containers so random sidebar cards
-        // (e.g. w_item_a / w_item_b / "סדרות אקראיות") NEVER contaminate genre archives or search pages!
+    private fun stripHtmlTagBlocksIterative(html: String, tagName: String): String {
+        val openNeedle = "<$tagName"
+        val closeNeedle = "</$tagName>"
+        val sb = StringBuilder(html.length)
+        var cursor = 0
+        val len = html.length
+        while (cursor < len) {
+            val start = html.indexOf(openNeedle, cursor, ignoreCase = true)
+            if (start < 0) {
+                sb.append(html, cursor, len)
+                break
+            }
+            val afterIdx = start + openNeedle.length
+            val isWordBoundary = afterIdx >= len || html[afterIdx].isWhitespace() || html[afterIdx] == '>' || html[afterIdx] == '/'
+            if (!isWordBoundary) {
+                sb.append(html, cursor, afterIdx)
+                cursor = afterIdx
+                continue
+            }
+            sb.append(html, cursor, start)
+            val end = html.indexOf(closeNeedle, afterIdx, ignoreCase = true)
+            if (end < 0) {
+                // Unclosed tag: drop just the opening tag marker to stay safe
+                val gt = html.indexOf('>', afterIdx)
+                cursor = if (gt >= 0) gt + 1 else len
+            } else {
+                sb.append(' ')
+                cursor = end + closeNeedle.length
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun extractMainArchiveHtml(html: String): String = runCatching {
+        // Strip <aside>, <footer>, <nav>, and DooPlay sidebar/widget containers iteratively (O(n), zero regex recursion!)
         var scope = html
         val archiveStart = Regex("""<div[^>]*id=["']archive-content["'][^>]*>""", RegexOption.IGNORE_CASE).find(scope)
             ?: Regex("""<div[^>]*class=["'][^"']*\b(?:content\s+(?:normal|right|left)|search-page)\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE).find(scope)
-        if (archiveStart != null) {
+        if (archiveStart != null && archiveStart.range.first in 0 until scope.length) {
             scope = scope.substring(archiveStart.range.first)
         }
         val cutMarkers = listOf(
@@ -5488,19 +5537,18 @@ object DooPlayMoviesRepository {
             }
         }
         scope = scope.substring(0, cutIdx)
-        scope = scope
-            .replace(Regex("""<aside\b[\s\S]*?</aside>""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""<footer\b[\s\S]*?</footer>""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""<nav\b[\s\S]*?</nav>""", RegexOption.IGNORE_CASE), " ")
-        return scope
-    }
+        scope = stripHtmlTagBlocksIterative(scope, "aside")
+        scope = stripHtmlTagBlocksIterative(scope, "footer")
+        scope = stripHtmlTagBlocksIterative(scope, "nav")
+        scope
+    }.getOrDefault(html)
 
     internal fun parseDooPlayMovieCards(
         html: String,
         base: String,
         sourceId: String,
         mainArchiveOnly: Boolean = false
-    ): List<MovieItem> {
+    ): List<MovieItem> = runCatching {
         val targetHtml = if (mainArchiveOnly) extractMainArchiveHtml(html) else html
         if (mainArchiveOnly) {
             val lowTarget = targetHtml.lowercase()
@@ -5510,19 +5558,37 @@ object DooPlayMoviesRepository {
                 lowTarget.contains("העמוד לא נמצא")
             ) {
                 val hasRealItem = Regex("""<article\b[^>]*class=["'][^"']*\bitem\b""", RegexOption.IGNORE_CASE).containsMatchIn(targetHtml)
-                if (!hasRealItem) return emptyList()
+                if (!hasRealItem) return@runCatching emptyList()
             }
         }
 
         val out = mutableListOf<MovieItem>()
-        val articleRegex = Regex("""<article\b([^>]*)>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
-        for (m in articleRegex.findAll(targetHtml)) {
-            val openAttrs = m.groupValues[1].lowercase()
+        // Iterative O(n) <article> scanner — completely immune to Android regex StackOverflowError!
+        var pos = 0
+        val totalLen = targetHtml.length
+        var guardCount = 0
+        while (pos < totalLen && guardCount < 400) {
+            val start = targetHtml.indexOf("<article", pos, ignoreCase = true)
+            if (start < 0) break
+            val afterTag = start + 8
+            if (afterTag < totalLen && !targetHtml[afterTag].isWhitespace() && targetHtml[afterTag] != '>') {
+                pos = afterTag
+                continue
+            }
+            val openEnd = targetHtml.indexOf('>', afterTag)
+            if (openEnd < 0) break
+            val closeStart = targetHtml.indexOf("</article>", openEnd + 1, ignoreCase = true)
+            if (closeStart < 0) break
+            val blockEnd = closeStart + 10
+            pos = blockEnd
+            guardCount++
+
+            val openAttrs = targetHtml.substring(afterTag, openEnd).lowercase()
             if (mainArchiveOnly) {
                 // Reject DooPlay sidebar/widget/carousel articles (w_item_a, w_item_b, w_item_c, widget, slider)
                 if (openAttrs.contains("w_item") || openAttrs.contains("widget") || openAttrs.contains("slider")) continue
             }
-            val block = m.value
+            val block = targetHtml.substring(start, blockEnd)
             val linkM = Regex("""<a[^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block) ?: continue
             val href = resolveUrl(linkM.groupValues[1], base)
             if (href.isBlank() || href == "$base/" || href.contains("/genre/") || href.contains("/tag/")) continue
@@ -5552,8 +5618,8 @@ object DooPlayMoviesRepository {
                 )
             )
         }
-        return out
-    }
+        out
+    }.getOrDefault(emptyList())
 
     internal fun parseDooPlaySearchHtml(html: String, base: String, sourceId: String): List<MovieItem> {
         val out = mutableListOf<MovieItem>()
