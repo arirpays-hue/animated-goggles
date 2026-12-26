@@ -32,10 +32,10 @@
             android:clipToPadding="false"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="5dp"
-            android:paddingBottom="3dp">
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="6dp">
 
             <!-- LEFT SIDE: Controls + Title/Artist (Compact 4x1 OR Expanded 4x2 layout) -->
             <LinearLayout
@@ -192,13 +192,13 @@
         <LinearLayout
             android:id="@+id/widget_shelf"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
+            android:layout_height="62dp"
             android:orientation="horizontal"
             android:gravity="center"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="5dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="7dp"
+            android:paddingBottom="11dp"
             android:visibility="gone">
 
             <ImageView
