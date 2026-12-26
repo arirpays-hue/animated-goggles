@@ -1855,9 +1855,9 @@ object OmniBeatAiSeriesEngine {
 
         val reply = when {
             intent.likeTitle.isNotBlank() -> if (isEn) {
-                "Picked series in the style of "${intent.likeTitle}". Tap any series to explore seasons:"
+                "Picked series in the style of \"${intent.likeTitle}\". Tap any series to explore seasons:"
             } else {
-                "בחרתי לך סדרות בסגנון של "${intent.likeTitle}". לחץ על כל סדרה כדי לראות עונות ופרקים:"
+                "בחרתי לך סדרות בסגנון של \"${intent.likeTitle}\". לחץ על כל סדרה כדי לראות עונות ופרקים:"
             }
             inferred != null -> if (isEn) {
                 "Picked these series for ${inferred.labelEn}. Tap any series to browse seasons and episodes:"
