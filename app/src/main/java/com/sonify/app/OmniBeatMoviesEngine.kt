@@ -708,6 +708,33 @@ enum class CinemaLightingPreset(
     fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
 }
 
+enum class HeadphoneDoubleTapAction(val labelHe: String, val labelEn: String) {
+    SKIP_FORWARD("דילוג קדימה", "Skip Forward"),
+    SKIP_30S("דילוג +30s", "Skip +30s"),
+    SKIP_INTRO("דלג פתיח (+85s)", "Skip Intro (+85s)"),
+    NEXT_SERVER("החלף שרת", "Next Server"),
+    NONE("כבוי", "Off");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+enum class HeadphoneTripleTapAction(val labelHe: String, val labelEn: String) {
+    SKIP_BACKWARD("חזרה אחורה", "Rewind"),
+    REPLAY_15S("חזרה -15s", "Replay -15s"),
+    TOGGLE_SUBTITLES("הפעל/כבה כתוביות", "Toggle Subtitles"),
+    TOGGLE_MUTE("השתק / שמע", "Mute / Unmute"),
+    NONE("כבוי", "Off");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+data class MovieSceneBookmark(
+    val id: String,
+    val positionSec: Long,
+    val label: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class CinemaDisplayPrefs(
     val preset: CinemaLightingPreset = CinemaLightingPreset.STANDARD,
     val autoNightSchedule: Boolean = false,
@@ -717,7 +744,14 @@ data class CinemaDisplayPrefs(
     val saturation: Float = 1.0f,
     val playerBrightness: Float = -1f,
     val audioBoostPercent: Int = 100,
-    val seekStepSec: Long = 10L
+    val seekStepSec: Long = 10L,
+    val headphoneGesturesEnabled: Boolean = true,
+    val pauseOnHeadphoneDisconnect: Boolean = true,
+    val resumeOnHeadphoneReconnect: Boolean = false,
+    val headphoneDoubleTapAction: HeadphoneDoubleTapAction = HeadphoneDoubleTapAction.SKIP_FORWARD,
+    val headphoneTripleTapAction: HeadphoneTripleTapAction = HeadphoneTripleTapAction.SKIP_BACKWARD,
+    val holdTo2xEnabled: Boolean = true,
+    val horizontalSwipeSeekEnabled: Boolean = true
 ) {
     fun isNightHoursNow(): Boolean {
         val hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -1425,6 +1459,9 @@ object OmniBeatMoviesStore {
     private val _displayPrefs = MutableStateFlow(CinemaDisplayPrefs())
     val displayPrefs: StateFlow<CinemaDisplayPrefs> = _displayPrefs.asStateFlow()
 
+    private val _sceneBookmarks = MutableStateFlow<Map<String, List<MovieSceneBookmark>>>(emptyMap())
+    val sceneBookmarks: StateFlow<Map<String, List<MovieSceneBookmark>>> = _sceneBookmarks.asStateFlow()
+
     @Volatile private var loaded = false
 
     fun activeSource(): MovieSourceSite {
@@ -1492,6 +1529,16 @@ object OmniBeatMoviesStore {
                 val savedPresetName = p.getString("disp_preset", CinemaLightingPreset.STANDARD.name).orEmpty()
                 val parsedPreset = runCatching { CinemaLightingPreset.valueOf(savedPresetName) }
                     .getOrDefault(CinemaLightingPreset.STANDARD)
+                val parsedDoubleTap = runCatching {
+                    HeadphoneDoubleTapAction.valueOf(
+                        p.getString("disp_hp_double", HeadphoneDoubleTapAction.SKIP_FORWARD.name).orEmpty()
+                    )
+                }.getOrDefault(HeadphoneDoubleTapAction.SKIP_FORWARD)
+                val parsedTripleTap = runCatching {
+                    HeadphoneTripleTapAction.valueOf(
+                        p.getString("disp_hp_triple", HeadphoneTripleTapAction.SKIP_BACKWARD.name).orEmpty()
+                    )
+                }.getOrDefault(HeadphoneTripleTapAction.SKIP_BACKWARD)
                 _displayPrefs.value = CinemaDisplayPrefs(
                     preset = parsedPreset,
                     autoNightSchedule = p.getBoolean("disp_auto_night", false),
@@ -1501,8 +1548,16 @@ object OmniBeatMoviesStore {
                     saturation = p.getFloat("disp_saturation", 1.0f).coerceIn(0.50f, 1.55f),
                     playerBrightness = p.getFloat("disp_brightness", -1f),
                     audioBoostPercent = p.getInt("disp_audio_boost", 100).coerceIn(100, 200),
-                    seekStepSec = p.getLong("disp_seek_step", 10L).coerceIn(5L, 30L)
+                    seekStepSec = p.getLong("disp_seek_step", 10L).coerceIn(5L, 30L),
+                    headphoneGesturesEnabled = p.getBoolean("disp_hp_enabled", true),
+                    pauseOnHeadphoneDisconnect = p.getBoolean("disp_hp_pause_disc", true),
+                    resumeOnHeadphoneReconnect = p.getBoolean("disp_hp_resume_reconn", false),
+                    headphoneDoubleTapAction = parsedDoubleTap,
+                    headphoneTripleTapAction = parsedTripleTap,
+                    holdTo2xEnabled = p.getBoolean("disp_hold_2x", true),
+                    horizontalSwipeSeekEnabled = p.getBoolean("disp_horiz_seek", true)
                 )
+                _sceneBookmarks.value = decodeSceneBookmarks(p.getString("scene_bookmarks_json", "{}").orEmpty())
             }
             loaded = true
         }
@@ -1718,8 +1773,86 @@ object OmniBeatMoviesStore {
             .putFloat("disp_brightness", next.playerBrightness)
             .putInt("disp_audio_boost", next.audioBoostPercent)
             .putLong("disp_seek_step", next.seekStepSec)
+            .putBoolean("disp_hp_enabled", next.headphoneGesturesEnabled)
+            .putBoolean("disp_hp_pause_disc", next.pauseOnHeadphoneDisconnect)
+            .putBoolean("disp_hp_resume_reconn", next.resumeOnHeadphoneReconnect)
+            .putString("disp_hp_double", next.headphoneDoubleTapAction.name)
+            .putString("disp_hp_triple", next.headphoneTripleTapAction.name)
+            .putBoolean("disp_hold_2x", next.holdTo2xEnabled)
+            .putBoolean("disp_horiz_seek", next.horizontalSwipeSeekEnabled)
             .apply()
     }
+
+    fun addSceneBookmark(context: Context, movieKey: String, positionSec: Long, label: String = ""): MovieSceneBookmark {
+        ensureLoaded(context)
+        val cleanKey = movieKey.trim().trimEnd('/').lowercase()
+        val safeSec = positionSec.coerceAtLeast(0L)
+        val curMap = _sceneBookmarks.value.toMutableMap()
+        val existing = curMap[cleanKey].orEmpty()
+        val bm = MovieSceneBookmark(
+            id = "bm_${System.currentTimeMillis()}_$safeSec",
+            positionSec = safeSec,
+            label = label.trim()
+        )
+        val updatedList = (existing.filterNot { kotlin.math.abs(it.positionSec - safeSec) <= 2L } + bm)
+            .sortedBy { it.positionSec }
+            .takeLast(20)
+        curMap[cleanKey] = updatedList
+        _sceneBookmarks.value = curMap
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("scene_bookmarks_json", encodeSceneBookmarks(curMap)).apply()
+        return bm
+    }
+
+    fun removeSceneBookmark(context: Context, movieKey: String, bookmarkId: String) {
+        ensureLoaded(context)
+        val cleanKey = movieKey.trim().trimEnd('/').lowercase()
+        val curMap = _sceneBookmarks.value.toMutableMap()
+        val nextList = curMap[cleanKey].orEmpty().filterNot { it.id == bookmarkId }
+        if (nextList.isEmpty()) curMap.remove(cleanKey) else curMap[cleanKey] = nextList
+        _sceneBookmarks.value = curMap
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("scene_bookmarks_json", encodeSceneBookmarks(curMap)).apply()
+    }
+
+    private fun encodeSceneBookmarks(map: Map<String, List<MovieSceneBookmark>>): String {
+        val root = JSONObject()
+        map.entries.take(40).forEach { (k, list) ->
+            val arr = JSONArray()
+            list.forEach { bm ->
+                arr.put(JSONObject().apply {
+                    put("id", bm.id)
+                    put("pos", bm.positionSec)
+                    put("lbl", bm.label)
+                    put("ts", bm.createdAtMs)
+                })
+            }
+            root.put(k, arr)
+        }
+        return root.toString()
+    }
+
+    private fun decodeSceneBookmarks(raw: String): Map<String, List<MovieSceneBookmark>> = runCatching {
+        val root = JSONObject(raw)
+        val out = LinkedHashMap<String, List<MovieSceneBookmark>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val arr = root.optJSONArray(k) ?: continue
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    val pos = o.optLong("pos", -1L)
+                    if (id.isNotBlank() && pos >= 0L) {
+                        add(MovieSceneBookmark(id, pos, o.optString("lbl"), o.optLong("ts", 0L)))
+                    }
+                }
+            }
+            if (list.isNotEmpty()) out[k] = list.sortedBy { it.positionSec }
+        }
+        out
+    }.getOrDefault(emptyMap())
 
     fun applyLightingPreset(context: Context, preset: CinemaLightingPreset) {
         updateDisplayPrefs(context) { cur ->
