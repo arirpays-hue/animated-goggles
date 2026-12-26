@@ -789,11 +789,21 @@ object OmniBeatSeriesRepository {
 
         val resolvedServers = mutableListOf<MovieServerOption>()
         var epSubs: List<MovieSubtitleTrack> = emptyList()
+        var epHasLoginWall = false
+        var epHasVisibleDrive = false
+        var epHasSourcePlayerShell = false
 
         // 1. Scrape episode page on the active source if we have an episode URL
         if (episode.pageUrl.isNotBlank() && OmniBeatSecurityGuard.isSafePublicHttpUrl(episode.pageUrl)) {
             val epHtml = DooPlayMoviesRepository.httpGet(episode.pageUrl, referer = series.pageUrl)
             if (epHtml != null) {
+                epHasLoginWall = DooPlayMoviesRepository.hasPageLoginWall(epHtml)
+                epHasVisibleDrive = epHtml.contains("מחפש קישורים ב") ||
+                    epHtml.contains("drive.google.com/file/d/", true) ||
+                    epHtml.contains("drive.usercontent.google.com", true)
+                epHasSourcePlayerShell = epHasVisibleDrive ||
+                    epHtml.contains("dooplay_player_option", true) ||
+                    epHtml.contains("<video", true)
 
                 DooPlayMoviesRepository.extractDirectDriveAndStreamLinks(epHtml, base).forEach { srv ->
                     if (resolvedServers.none {
@@ -852,6 +862,23 @@ object OmniBeatSeriesRepository {
         directTvEmbeds.forEach { srv ->
             if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, true) }) {
                 resolvedServers.add(srv)
+            }
+        }
+
+        // 3. Keep source-site offscreen Drive/direct extractor active whenever the episode page is NOT behind a login wall
+        if (!hasDirectHebrewSource && !epHasLoginWall && episode.pageUrl.isNotBlank() && (epHasSourcePlayerShell || resolvedServers.isEmpty())) {
+            val headlessOpt = MovieServerOption(
+                id = "headless_tv_extractor_s${sNum}e${eNum}",
+                label = "שרת מקור / Google Drive (עברית)",
+                quality = "HD",
+                langLabel = "עברית",
+                embedUrl = episode.pageUrl,
+                isHeadlessPageExtractor = true
+            )
+            if (epHasVisibleDrive) {
+                resolvedServers.add(0, headlessOpt)
+            } else {
+                resolvedServers.add(headlessOpt)
             }
         }
 
