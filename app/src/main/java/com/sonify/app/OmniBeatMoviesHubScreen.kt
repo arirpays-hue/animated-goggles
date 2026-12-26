@@ -4,17 +4,29 @@ package com.sonify.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -50,6 +62,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -111,6 +124,439 @@ internal fun formatCinemaTime(sec: Long): String {
     val m = (s % 3600L) / 60L
     val rem = s % 60L
     return if (h > 0L) "%d:%02d:%02d".format(h, m, rem) else "%02d:%02d".format(m, rem)
+}
+
+internal fun formatEstimatedEndTime(remainingSec: Long, speed: Float): String {
+    if (remainingSec <= 15L) return ""
+    val effSec = (remainingSec / speed.coerceIn(0.5f, 2.5f)).toLong()
+    val cal = java.util.Calendar.getInstance()
+    cal.add(java.util.Calendar.SECOND, effSec.coerceAtMost(86_400L).toInt())
+    return "%02d:%02d".format(
+        cal.get(java.util.Calendar.HOUR_OF_DAY),
+        cal.get(java.util.Calendar.MINUTE)
+    )
+}
+
+private fun isHeadphoneAudioDeviceType(type: Int): Boolean {
+    if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    ) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) return true
+    return false
+}
+
+private fun detectConnectedHeadphoneLabel(am: AudioManager?): String? {
+    if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+    val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return null
+    val hp = outputs.firstOrNull { isHeadphoneAudioDeviceType(it.type) } ?: return null
+    val rawName = hp.productName?.toString()?.trim().orEmpty()
+    return rawName.takeIf { it.isNotBlank() && !it.equals("android", true) } ?: "Headphones"
+}
+
+/**
+ * Full Headphone Gestures & Smart Audio Controller (Bluetooth TWS + Wired Inline Headsets):
+ * - MediaSession interception: 1x tap (Play/Pause), 2x tap / Next (customizable), 3x tap / Prev (customizable)
+ * - ACTION_AUDIO_BECOMING_NOISY: auto-pause immediately when headphones disconnect
+ * - AudioDeviceCallback (API 23+): live headphone connection indicator + optional auto-resume on reconnect
+ * - AudioFocus management: cleanly pauses on incoming calls / competing audio
+ */
+@Composable
+private fun CinemaHeadphoneMediaSessionEffect(
+    title: String,
+    isPlaying: Boolean,
+    currentPosSec: Long,
+    durationSec: Long,
+    playbackSpeed: Float,
+    displayPrefs: CinemaDisplayPrefs,
+    isEn: Boolean,
+    onPlay: () -> Unit,
+    onPause: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onNextServer: (() -> Unit)?,
+    onToggleSubtitles: () -> Unit,
+    onToggleMute: () -> Unit,
+    onHeadphoneHudMessage: (String, ImageVector) -> Unit,
+    onConnectedHeadphoneChanged: (String?) -> Unit
+) {
+    val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext }
+
+    val latestTitle by rememberUpdatedState(title)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestPosSec by rememberUpdatedState(currentPosSec)
+    val latestDurSec by rememberUpdatedState(durationSec)
+    val latestSpeed by rememberUpdatedState(playbackSpeed)
+    val latestPrefs by rememberUpdatedState(displayPrefs)
+    val latestIsEn by rememberUpdatedState(isEn)
+    val latestOnPlay by rememberUpdatedState(onPlay)
+    val latestOnPause by rememberUpdatedState(onPause)
+    val latestOnToggle by rememberUpdatedState(onTogglePlayPause)
+    val latestOnSeekBy by rememberUpdatedState(onSeekBy)
+    val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+    val latestOnNextServer by rememberUpdatedState(onNextServer)
+    val latestOnToggleSubs by rememberUpdatedState(onToggleSubtitles)
+    val latestOnToggleMute by rememberUpdatedState(onToggleMute)
+    val latestOnHud by rememberUpdatedState(onHeadphoneHudMessage)
+    val latestOnDeviceChanged by rememberUpdatedState(onConnectedHeadphoneChanged)
+
+    val mediaSessionRef = remember { mutableStateOf<MediaSession?>(null) }
+
+    fun executeDoubleTapAction() {
+        val prefs = latestPrefs
+        if (!prefs.headphoneGesturesEnabled) return
+        val en = latestIsEn
+        when (prefs.headphoneDoubleTapAction) {
+            HeadphoneDoubleTapAction.SKIP_FORWARD -> {
+                latestOnSeekBy(prefs.seekStepSec)
+                latestOnHud(if (en) "Headset • +${prefs.seekStepSec}s" else "אוזניות • +${prefs.seekStepSec}s", Icons.Rounded.FastForward)
+            }
+            HeadphoneDoubleTapAction.SKIP_30S -> {
+                latestOnSeekBy(30L)
+                latestOnHud(if (en) "Headset • +30s" else "אוזניות • +30s", Icons.Rounded.FastForward)
+            }
+            HeadphoneDoubleTapAction.SKIP_INTRO -> {
+                latestOnSeekBy(85L)
+                latestOnHud(if (en) "Headset • Skip Intro (+85s)" else "אוזניות • דילוג פתיח (+85s)", Icons.Rounded.SkipNext)
+            }
+            HeadphoneDoubleTapAction.NEXT_SERVER -> {
+                val switcher = latestOnNextServer
+                if (switcher != null) {
+                    switcher()
+                    latestOnHud(if (en) "Headset • Switching Server" else "אוזניות • מחליף שרת", Icons.Rounded.Dns)
+                } else {
+                    latestOnSeekBy(prefs.seekStepSec)
+                    latestOnHud(if (en) "Headset • +${prefs.seekStepSec}s" else "אוזניות • +${prefs.seekStepSec}s", Icons.Rounded.FastForward)
+                }
+            }
+            HeadphoneDoubleTapAction.NONE -> Unit
+        }
+    }
+
+    fun executeTripleTapAction() {
+        val prefs = latestPrefs
+        if (!prefs.headphoneGesturesEnabled) return
+        val en = latestIsEn
+        when (prefs.headphoneTripleTapAction) {
+            HeadphoneTripleTapAction.SKIP_BACKWARD -> {
+                latestOnSeekBy(-prefs.seekStepSec)
+                latestOnHud(if (en) "Headset • -${prefs.seekStepSec}s" else "אוזניות • -${prefs.seekStepSec}s", Icons.Rounded.FastRewind)
+            }
+            HeadphoneTripleTapAction.REPLAY_15S -> {
+                latestOnSeekBy(-15L)
+                latestOnHud(if (en) "Headset • -15s" else "אוזניות • -15s", Icons.Rounded.FastRewind)
+            }
+            HeadphoneTripleTapAction.TOGGLE_SUBTITLES -> {
+                latestOnToggleSubs()
+                latestOnHud(if (en) "Headset • Subtitles Toggled" else "אוזניות • כתוביות הוחלפו", Icons.Rounded.Subtitles)
+            }
+            HeadphoneTripleTapAction.TOGGLE_MUTE -> {
+                latestOnToggleMute()
+                latestOnHud(if (en) "Headset • Mute Toggled" else "אוזניות • השתקת שמע", Icons.Rounded.VolumeOff)
+            }
+            HeadphoneTripleTapAction.NONE -> Unit
+        }
+    }
+
+    // 1. MediaSession + Multi-Click Headset Button Handler + AudioFocus
+    DisposableEffect(appCtx) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        var pendingClickCount = 0
+        val flushClicksRunnable = Runnable {
+            val count = pendingClickCount
+            pendingClickCount = 0
+            if (!latestPrefs.headphoneGesturesEnabled) return@Runnable
+            when {
+                count == 1 -> {
+                    latestOnToggle()
+                    latestOnHud(
+                        if (latestIsEn) "Headset • Play / Pause" else "אוזניות • ניגון / השהיה",
+                        Icons.Rounded.Headphones
+                    )
+                }
+                count == 2 -> executeDoubleTapAction()
+                count >= 3 -> executeTripleTapAction()
+            }
+        }
+
+        val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                if (latestIsPlaying) latestOnPause()
+            }
+        }
+        var focusReqObj: AudioFocusRequest? = null
+        if (audioManager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusListener, mainHandler)
+                    .build()
+                focusReqObj = req
+                runCatching { audioManager.requestAudioFocus(req) }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                }
+            }
+        }
+
+        val session = runCatching {
+            MediaSession(appCtx, "OmniBeatCinemaPlayer").apply {
+                @Suppress("DEPRECATION")
+                setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
+                setCallback(object : MediaSession.Callback() {
+                    override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        if (!latestPrefs.headphoneGesturesEnabled) return super.onMediaButtonEvent(mediaButtonIntent)
+                        val keyEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                        } ?: return super.onMediaButtonEvent(mediaButtonIntent)
+
+                        if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount != 0) {
+                            return true
+                        }
+                        when (keyEvent.keyCode) {
+                            KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                pendingClickCount++
+                                mainHandler.removeCallbacks(flushClicksRunnable)
+                                if (pendingClickCount >= 3) {
+                                    mainHandler.post(flushClicksRunnable)
+                                } else {
+                                    mainHandler.postDelayed(flushClicksRunnable, 380L)
+                                }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                mainHandler.post {
+                                    latestOnPlay()
+                                    latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
+                                }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                mainHandler.post {
+                                    latestOnPause()
+                                    latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
+                                }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                mainHandler.post { executeDoubleTapAction() }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                mainHandler.post { executeTripleTapAction() }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                mainHandler.post {
+                                    val step = latestPrefs.seekStepSec
+                                    latestOnSeekBy(step)
+                                    latestOnHud(if (latestIsEn) "Headset • +${step}s" else "אוזניות • +${step}s", Icons.Rounded.FastForward)
+                                }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                mainHandler.post {
+                                    val step = latestPrefs.seekStepSec
+                                    latestOnSeekBy(-step)
+                                    latestOnHud(if (latestIsEn) "Headset • -${step}s" else "אוזניות • -${step}s", Icons.Rounded.FastRewind)
+                                }
+                                return true
+                            }
+                        }
+                        return super.onMediaButtonEvent(mediaButtonIntent)
+                    }
+
+                    override fun onPlay() {
+                        if (!latestPrefs.headphoneGesturesEnabled) return
+                        mainHandler.post {
+                            latestOnPlay()
+                            latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
+                        }
+                    }
+
+                    override fun onPause() {
+                        if (!latestPrefs.headphoneGesturesEnabled) return
+                        mainHandler.post {
+                            latestOnPause()
+                            latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
+                        }
+                    }
+
+                    override fun onSkipToNext() {
+                        mainHandler.post { executeDoubleTapAction() }
+                    }
+
+                    override fun onSkipToPrevious() {
+                        mainHandler.post { executeTripleTapAction() }
+                    }
+
+                    override fun onFastForward() {
+                        if (!latestPrefs.headphoneGesturesEnabled) return
+                        mainHandler.post {
+                            val step = latestPrefs.seekStepSec
+                            latestOnSeekBy(step)
+                            latestOnHud(if (latestIsEn) "Headset • +${step}s" else "אוזניות • +${step}s", Icons.Rounded.FastForward)
+                        }
+                    }
+
+                    override fun onRewind() {
+                        if (!latestPrefs.headphoneGesturesEnabled) return
+                        mainHandler.post {
+                            val step = latestPrefs.seekStepSec
+                            latestOnSeekBy(-step)
+                            latestOnHud(if (latestIsEn) "Headset • -${step}s" else "אוזניות • -${step}s", Icons.Rounded.FastRewind)
+                        }
+                    }
+
+                    override fun onSeekTo(pos: Long) {
+                        if (!latestPrefs.headphoneGesturesEnabled) return
+                        mainHandler.post { latestOnSeekTo((pos / 1000L).coerceAtLeast(0L)) }
+                    }
+                }, mainHandler)
+                isActive = true
+            }
+        }.getOrNull()
+        mediaSessionRef.value = session
+
+        // 2. Auto-Pause on Headphone Disconnect + Live AudioDeviceCallback
+        var pausedByDisconnectAtMs = 0L
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    latestOnDeviceChanged(detectConnectedHeadphoneLabel(audioManager))
+                    if (latestPrefs.pauseOnHeadphoneDisconnect && latestIsPlaying) {
+                        pausedByDisconnectAtMs = System.currentTimeMillis()
+                        latestOnPause()
+                        latestOnHud(
+                            if (latestIsEn) "Headphones disconnected • Paused" else "האוזניות נותקו • הושהה אוטומטית",
+                            Icons.Rounded.Headphones
+                        )
+                    }
+                }
+            }
+        }
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appCtx.registerReceiver(noisyReceiver, noisyFilter)
+            }
+        }
+
+        var audioDeviceCb: AudioDeviceCallback? = null
+        if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            latestOnDeviceChanged(detectConnectedHeadphoneLabel(audioManager))
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    val hpAdded = addedDevices?.firstOrNull { isHeadphoneAudioDeviceType(it.type) }
+                    val activeLabel = detectConnectedHeadphoneLabel(audioManager)
+                    latestOnDeviceChanged(activeLabel)
+                    if (hpAdded != null) {
+                        val elapsed = System.currentTimeMillis() - pausedByDisconnectAtMs
+                        if (latestPrefs.resumeOnHeadphoneReconnect && !latestIsPlaying && pausedByDisconnectAtMs > 0L && elapsed < 5 * 60 * 1000L) {
+                            pausedByDisconnectAtMs = 0L
+                            latestOnPlay()
+                            latestOnHud(
+                                if (latestIsEn) "Headphones reconnected • Resumed" else "אוזניות התחברו • ממשיך ניגון",
+                                Icons.Rounded.Headphones
+                            )
+                        } else if (activeLabel != null) {
+                            latestOnHud(
+                                if (latestIsEn) "Connected: $activeLabel" else "אוזניות מחוברות: $activeLabel",
+                                Icons.Rounded.Headphones
+                            )
+                        }
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    val hpRemoved = removedDevices?.any { isHeadphoneAudioDeviceType(it.type) } == true
+                    val remaining = detectConnectedHeadphoneLabel(audioManager)
+                    latestOnDeviceChanged(remaining)
+                    if (hpRemoved && remaining == null && latestPrefs.pauseOnHeadphoneDisconnect && latestIsPlaying) {
+                        pausedByDisconnectAtMs = System.currentTimeMillis()
+                        latestOnPause()
+                        latestOnHud(
+                            if (latestIsEn) "Headphones disconnected • Paused" else "האוזניות נותקו • הושהה אוטומטית",
+                            Icons.Rounded.Headphones
+                        )
+                    }
+                }
+            }
+            audioDeviceCb = cb
+            runCatching { audioManager.registerAudioDeviceCallback(cb, mainHandler) }
+        }
+
+        onDispose {
+            mainHandler.removeCallbacks(flushClicksRunnable)
+            runCatching { appCtx.unregisterReceiver(noisyReceiver) }
+            if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCb != null) {
+                runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCb) }
+            }
+            if (audioManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReqObj != null) {
+                    runCatching { audioManager.abandonAudioFocusRequest(focusReqObj) }
+                } else {
+                    @Suppress("DEPRECATION")
+                    runCatching { audioManager.abandonAudioFocus(focusListener) }
+                }
+            }
+            runCatching {
+                session?.isActive = false
+                session?.release()
+            }
+            mediaSessionRef.value = null
+            latestOnDeviceChanged(null)
+        }
+    }
+
+    // Keep MediaSession metadata & playback state synchronized for Bluetooth/OS controls
+    LaunchedEffect(mediaSessionRef.value, title, durationSec) {
+        val sess = mediaSessionRef.value ?: return@LaunchedEffect
+        runCatching {
+            val meta = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "OmniBeat Cinema")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, (durationSec * 1000L).coerceAtLeast(0L))
+                .build()
+            sess.setMetadata(meta)
+        }
+    }
+
+    LaunchedEffect(mediaSessionRef.value, isPlaying, playbackSpeed, currentPosSec / 3L) {
+        val sess = mediaSessionRef.value ?: return@LaunchedEffect
+        runCatching {
+            val actions = PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_FAST_FORWARD or
+                PlaybackState.ACTION_REWIND or
+                PlaybackState.ACTION_SEEK_TO
+            val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            val pbState = PlaybackState.Builder()
+                .setActions(actions)
+                .setState(stateCode, (currentPosSec * 1000L).coerceAtLeast(0L), if (isPlaying) playbackSpeed else 0f)
+                .build()
+            sess.setPlaybackState(pbState)
+        }
+    }
 }
 
 private enum class MoviesHubSection(val labelHe: String, val labelEn: String) {
@@ -2701,7 +3147,12 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                     v.pause();
                 }
             },
+            play: function() {
+                var v = findVideo();
+                if (v) { try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {} }
+            },
             pause: function() { var v = findVideo(); if (v) v.pause(); },
+            setMuted: function(m) { var v = findVideo(); if (v) v.muted = !!m; },
             seekBy: function(d) {
                 var v = findVideo();
                 if (!v) return;
@@ -3025,6 +3476,7 @@ fun OmniBeatMovieCinemaPlayer(
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
     val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
+    val allSceneBookmarks by OmniBeatMoviesStore.sceneBookmarks.collectAsState()
     val downloadedMovies by OmniBeatMoviesStore.downloadedMovies.collectAsState()
     val activeDownloads by OmniBeatMovieDownloadManager.activeDownloads.collectAsState()
     val cinemaDownloadNotice by OmniBeatMovieDownloadManager.lastNotice.collectAsState()
@@ -3140,6 +3592,14 @@ fun OmniBeatMovieCinemaPlayer(
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var connectedHeadphoneName by remember { mutableStateOf<String?>(null) }
+    var isMuted by remember(detail.movie.pageUrl) { mutableStateOf(false) }
+    var isHold2xActive by remember { mutableStateOf(false) }
+    var preHoldSpeed by remember { mutableFloatStateOf(1.0f) }
+    var loopPointASec by remember(detail.movie.pageUrl) { mutableLongStateOf(-1L) }
+    var loopPointBSec by remember(detail.movie.pageUrl) { mutableLongStateOf(-1L) }
+    val movieBookmarkKey = remember(activeMovie.pageUrl) { activeMovie.pageUrl.trim().trimEnd('/').lowercase() }
+    val movieBookmarks = allSceneBookmarks[movieBookmarkKey].orEmpty()
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var nativeVideoViewRef by remember { mutableStateOf<VideoView?>(null) }
@@ -3962,6 +4422,38 @@ fun OmniBeatMovieCinemaPlayer(
         webViewRef?.post { webViewRef?.evaluateJavascript(js, null) }
     }
 
+    fun playOnly() {
+        if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
+            val vv = nativeVideoViewRef ?: return
+            if (!nativeHasPrepared) return
+            runCatching {
+                if (!vv.isPlaying) vv.start()
+                isPlaying = true
+            }
+        } else {
+            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.play();")
+            isPlaying = true
+        }
+    }
+
+    fun pauseOnly() {
+        if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
+            val vv = nativeVideoViewRef ?: return
+            if (!nativeHasPrepared) return
+            runCatching {
+                if (vv.isPlaying) vv.pause()
+                isPlaying = false
+                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+            }
+        } else {
+            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();")
+            isPlaying = false
+            if (currentPosSec > 5L) {
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+            }
+        }
+    }
+
     fun togglePlayPause() {
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
@@ -3983,6 +4475,58 @@ fun OmniBeatMovieCinemaPlayer(
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
             }
         }
+    }
+
+    fun toggleMute() {
+        val nextMuted = !isMuted
+        isMuted = nextMuted
+        if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
+            val vol = if (nextMuted) 0f else 1f
+            runCatching { nativeMediaPlayerRef?.setVolume(vol, vol) }
+        } else {
+            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.setMuted($nextMuted);")
+        }
+        gestureHudIcon = if (nextMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
+        gestureHudLabel = if (nextMuted) (if (isEn) "Muted" else "מושתק") else (if (isEn) "Unmuted" else "שמע פעיל")
+    }
+
+    fun cycleAbLoop() {
+        when {
+            loopPointASec < 0L -> {
+                loopPointASec = currentPosSec
+                loopPointBSec = -1L
+                cinemaBannerText = if (isEn) "Loop Point A set (${formatCinemaTime(currentPosSec)})" else "נקודת לופ A נשמרה (${formatCinemaTime(currentPosSec)})"
+            }
+            loopPointBSec < 0L -> {
+                if (currentPosSec > loopPointASec + 2L) {
+                    loopPointBSec = currentPosSec
+                    cinemaBannerText = if (isEn) {
+                        "A-B Loop Active (${formatCinemaTime(loopPointASec)} - ${formatCinemaTime(loopPointBSec)})"
+                    } else {
+                        "לופ A-B פעיל (${formatCinemaTime(loopPointASec)} - ${formatCinemaTime(loopPointBSec)})"
+                    }
+                } else {
+                    loopPointASec = -1L
+                    cinemaBannerText = if (isEn) "Loop cancelled (B must be after A)" else "הלופ בוטל (יש לבחור נקודה B אחרי A)"
+                }
+            }
+            else -> {
+                loopPointASec = -1L
+                loopPointBSec = -1L
+                cinemaBannerText = if (isEn) "A-B Loop Cleared" else "לופ A-B בוטל"
+            }
+        }
+    }
+
+    fun bookmarkCurrentScene() {
+        val pos = currentPosSec.coerceAtLeast(0L)
+        OmniBeatMoviesStore.addSceneBookmark(
+            context = context,
+            movieKey = activeMovie.pageUrl,
+            positionSec = pos,
+            label = if (isEn) "Scene ${formatCinemaTime(pos)}" else "סצנה ${formatCinemaTime(pos)}"
+        )
+        cinemaBannerText = if (isEn) "Bookmarked at ${formatCinemaTime(pos)}" else "סימניית סצנה נשמרה ב-${formatCinemaTime(pos)}"
     }
 
     fun seekBy(deltaSec: Long) {
@@ -4090,6 +4634,54 @@ fun OmniBeatMovieCinemaPlayer(
     } else ""
 
     val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken, bridgeSecret) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken, bridgeSecret) }
+
+    // A-B Scene Loop enforcement
+    LaunchedEffect(currentPosSec, loopPointASec, loopPointBSec, isPlaying) {
+        if (isPlaying && loopPointASec >= 0L && loopPointBSec > loopPointASec + 1L && currentPosSec >= loopPointBSec) {
+            seekTo(loopPointASec)
+        }
+    }
+
+    // Periodic progress auto-save heartbeat every 15s
+    LaunchedEffect(isPlaying, activeMovie.pageUrl) {
+        while (isPlaying) {
+            delay(15_000L)
+            if (currentPosSec > 5L) {
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+            }
+        }
+    }
+
+    CinemaHeadphoneMediaSessionEffect(
+        title = activeMovie.title,
+        isPlaying = isPlaying,
+        currentPosSec = currentPosSec,
+        durationSec = durationSec,
+        playbackSpeed = playbackSpeed,
+        displayPrefs = displayPrefs,
+        isEn = isEn,
+        onPlay = { playOnly() },
+        onPause = { pauseOnly() },
+        onTogglePlayPause = { togglePlayPause() },
+        onSeekBy = { d -> seekBy(d) },
+        onSeekTo = { s -> seekTo(s) },
+        onNextServer = if (resolvedDetail.servers.size > 1) {
+            {
+                userPickedServerManually = true
+                val nextIdx = (serverIdx + 1) % resolvedDetail.servers.size
+                triedServers = triedServers - nextIdx
+                serverIdx = nextIdx
+                reloadNonce++
+            }
+        } else null,
+        onToggleSubtitles = { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = !it.enabled) } },
+        onToggleMute = { toggleMute() },
+        onHeadphoneHudMessage = { msg, icon ->
+            gestureHudIcon = icon
+            gestureHudLabel = msg
+        },
+        onConnectedHeadphoneChanged = { dev -> connectedHeadphoneName = dev }
+    )
 
     BackHandler {
         when {
@@ -4721,19 +5313,67 @@ fun OmniBeatMovieCinemaPlayer(
         CinemaLightingAndDimOverlay(displayPrefs = displayPrefs)
 
         // ------------------------------------------------------------------
-        // LAYER C: GESTURE OVERLAY (Active ONLY when video is playing natively or in HUD mode)
+        // LAYER C: GESTURE OVERLAY (Tap, Double-Tap, Hold-for-2x, Vertical Volume/Brightness, Horizontal Swipe-Seek)
         // ------------------------------------------------------------------
         if (useFullCinemaHud) {
+            var horizDragAccumPx by remember { mutableFloatStateOf(0f) }
+            var horizSeekDeltaSec by remember { mutableLongStateOf(0L) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isLocked) {
+                    .pointerInput(isLocked, displayPrefs.holdTo2xEnabled, displayPrefs.seekStepSec) {
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
                                 if (!isLocked) {
                                     if (offset.x < size.width / 2f) seekBy(-displayPrefs.seekStepSec) else seekBy(displayPrefs.seekStepSec)
                                 }
+                            },
+                            onLongPress = {
+                                if (!isLocked && displayPrefs.holdTo2xEnabled && !isHold2xActive) {
+                                    preHoldSpeed = playbackSpeed
+                                    isHold2xActive = true
+                                    applySpeed(2.0f)
+                                }
+                            },
+                            onPress = {
+                                tryAwaitRelease()
+                                if (isHold2xActive) {
+                                    isHold2xActive = false
+                                    applySpeed(preHoldSpeed)
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(isLocked, displayPrefs.horizontalSwipeSeekEnabled, durationSec) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                horizDragAccumPx = 0f
+                                horizSeekDeltaSec = 0L
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (isLocked || !displayPrefs.horizontalSwipeSeekEnabled) return@detectHorizontalDragGestures
+                                horizDragAccumPx += dragAmount
+                                val delta = (horizDragAccumPx / 12f).toLong()
+                                horizSeekDeltaSec = delta
+                                if (kotlin.math.abs(delta) >= 2L) {
+                                    val maxSec = if (durationSec > 0L) durationSec else Long.MAX_VALUE
+                                    val target = (currentPosSec + delta).coerceIn(0L, maxSec)
+                                    gestureHudIcon = if (delta > 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind
+                                    val sign = if (delta > 0L) "+" else ""
+                                    gestureHudLabel = "${sign}${delta}s • ${formatCinemaTime(target)}"
+                                }
+                            },
+                            onDragEnd = {
+                                if (!isLocked && displayPrefs.horizontalSwipeSeekEnabled && kotlin.math.abs(horizSeekDeltaSec) >= 2L) {
+                                    seekBy(horizSeekDeltaSec)
+                                }
+                                horizDragAccumPx = 0f
+                                horizSeekDeltaSec = 0L
+                            },
+                            onDragCancel = {
+                                horizDragAccumPx = 0f
+                                horizSeekDeltaSec = 0L
                             }
                         )
                     }
@@ -5020,6 +5660,22 @@ fun OmniBeatMovieCinemaPlayer(
             ) {
                 Icon(gestureHudIcon, null, tint = accent, modifier = Modifier.size(22.dp))
                 Text(lbl, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+        if (isHold2xActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accent)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Rounded.FastForward, null, tint = onAccent, modifier = Modifier.size(16.dp))
+                Text("2.0x", color = onAccent, fontSize = 13.sp, fontWeight = FontWeight.Black)
             }
         }
         seekFeedbackText?.let { txt ->
@@ -5326,6 +5982,26 @@ fun OmniBeatMovieCinemaPlayer(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (connectedHeadphoneName != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent.copy(alpha = 0.22f))
+                                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .clickable { showToolsSheet = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (displayPrefs.headphoneGesturesEnabled) (if (isEn) "Gestures" else "מחוות") else (if (isEn) "Off" else "כבוי"),
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             if (!OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeMovie)) {
                                 IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeMovie) }) {
                                     Icon(
@@ -5398,6 +6074,31 @@ fun OmniBeatMovieCinemaPlayer(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (durationSec > 0L) {
+                            val remainingSec = (durationSec - currentPosSec).coerceAtLeast(0L)
+                            val endClock = formatEstimatedEndTime(remainingSec, playbackSpeed)
+                            if (endClock.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (loopPointASec >= 0L && loopPointBSec > loopPointASec) {
+                                            "A-B: ${formatCinemaTime(loopPointASec)} – ${formatCinemaTime(loopPointBSec)}"
+                                        } else "",
+                                        color = accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (isEn) "-${formatCinemaTime(remainingSec)} • Ends $endClock"
+                                        else "נותרו ${formatCinemaTime(remainingSec)} • מסתיים ב-$endClock",
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -5423,10 +6124,51 @@ fun OmniBeatMovieCinemaPlayer(
                         ) {
                             item {
                                 CinemaToolChip(
+                                    icon = Icons.Rounded.SkipNext,
+                                    label = if (isEn) "Skip +85s" else "דלג פתיח",
+                                    active = false,
+                                    onClick = { seekBy(85L) }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
                                     icon = Icons.Rounded.Subtitles,
                                     label = if (isEn) "Subtitles (${subtitleTracks.size})" else "כתוביות (${subtitleTracks.size})",
                                     active = subStyle.enabled && (subtitleTracks.isNotEmpty() || liveDomSubCue.isNotBlank()),
                                     onClick = { showSubtitlesSheet = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    label = if (isMuted) (if (isEn) "Muted" else "מושתק") else (if (isEn) "Mute" else "השתקה"),
+                                    active = isMuted,
+                                    onClick = { toggleMute() }
+                                )
+                            }
+                            item {
+                                val loopLbl = when {
+                                    loopPointASec < 0L -> if (isEn) "A-B Loop" else "לופ A-B"
+                                    loopPointBSec < 0L -> if (isEn) "Set B" else "קבע B"
+                                    else -> if (isEn) "Loop On" else "לופ פעיל"
+                                }
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Repeat,
+                                    label = loopLbl,
+                                    active = loopPointASec >= 0L,
+                                    onClick = { cycleAbLoop() }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.BookmarkAdd,
+                                    label = if (movieBookmarks.isNotEmpty()) {
+                                        if (isEn) "Bookmark (${movieBookmarks.size})" else "סצנה (${movieBookmarks.size})"
+                                    } else {
+                                        if (isEn) "Bookmark" else "שמור סצנה"
+                                    },
+                                    active = movieBookmarks.isNotEmpty(),
+                                    onClick = { bookmarkCurrentScene() }
                                 )
                             }
                             item {
@@ -5796,6 +6538,16 @@ fun OmniBeatMovieCinemaPlayer(
             displayPrefs = displayPrefs,
             sleepRemainingMin = sleepRemainingMin,
             showReload = true,
+            connectedHeadphoneName = connectedHeadphoneName,
+            sceneBookmarks = movieBookmarks,
+            onAddBookmarkHere = { bookmarkCurrentScene() },
+            onJumpToBookmark = { sec ->
+                seekTo(sec)
+                showToolsSheet = false
+            },
+            onDeleteBookmark = { bmId ->
+                OmniBeatMoviesStore.removeSceneBookmark(context, activeMovie.pageUrl, bmId)
+            },
             activePlan = activeStreamPlan,
             engineOverride = streamEngineOverride,
             blockedThreatsCount = blockedThreatsCount,
@@ -5842,6 +6594,7 @@ fun OmniBeatOfflineMoviePlayer(
     val subStyle by OmniBeatMoviesStore.subtitleStyle.collectAsState()
     val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     val likedMovies by OmniBeatMoviesStore.likedMovies.collectAsState()
+    val allSceneBookmarks by OmniBeatMoviesStore.sceneBookmarks.collectAsState()
 
     var activeRecord by remember(record.videoFilePath) { mutableStateOf(record) }
     var isCheckingOrRepairing by remember(record.videoFilePath) { mutableStateOf(true) }
@@ -5876,6 +6629,14 @@ fun OmniBeatOfflineMoviePlayer(
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var connectedHeadphoneName by remember { mutableStateOf<String?>(null) }
+    var isMuted by remember(record.videoFilePath) { mutableStateOf(false) }
+    var isHold2xActive by remember { mutableStateOf(false) }
+    var preHoldSpeed by remember { mutableFloatStateOf(1.0f) }
+    var loopPointASec by remember(record.videoFilePath) { mutableLongStateOf(-1L) }
+    var loopPointBSec by remember(record.videoFilePath) { mutableLongStateOf(-1L) }
+    val movieBookmarkKey = remember(activeRecord.movie.pageUrl) { activeRecord.movie.pageUrl.trim().trimEnd('/').lowercase() }
+    val movieBookmarks = allSceneBookmarks[movieBookmarkKey].orEmpty()
 
     // One-time automatic lossless seek-index repair for previously downloaded .ts / fragmented .mp4 files
     LaunchedEffect(record.videoFilePath) {
@@ -6087,6 +6848,25 @@ fun OmniBeatOfflineMoviePlayer(
         if (seekFeedbackText != null) { delay(900L); seekFeedbackText = null }
     }
 
+    fun playOnly() {
+        val vv = videoViewRef ?: return
+        if (!hasPrepared) return
+        runCatching {
+            if (!vv.isPlaying) vv.start()
+            isPlaying = true
+        }
+    }
+
+    fun pauseOnly() {
+        val vv = videoViewRef ?: return
+        if (!hasPrepared) return
+        runCatching {
+            if (vv.isPlaying) vv.pause()
+            isPlaying = false
+            if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
+        }
+    }
+
     fun togglePlayPause() {
         val vv = videoViewRef ?: return
         if (!hasPrepared) return
@@ -6100,6 +6880,53 @@ fun OmniBeatOfflineMoviePlayer(
                 isPlaying = true
             }
         }
+    }
+
+    fun toggleMute() {
+        val nextMuted = !isMuted
+        isMuted = nextMuted
+        val vol = if (nextMuted) 0f else 1f
+        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+        gestureHudIcon = if (nextMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
+        gestureHudLabel = if (nextMuted) (if (isEn) "Muted" else "מושתק") else (if (isEn) "Unmuted" else "שמע פעיל")
+    }
+
+    fun cycleAbLoop() {
+        when {
+            loopPointASec < 0L -> {
+                loopPointASec = currentPosSec
+                loopPointBSec = -1L
+                gestureHudIcon = Icons.Rounded.Repeat
+                gestureHudLabel = "A: ${formatCinemaTime(currentPosSec)}"
+            }
+            loopPointBSec < 0L -> {
+                if (currentPosSec > loopPointASec + 2L) {
+                    loopPointBSec = currentPosSec
+                    gestureHudIcon = Icons.Rounded.Repeat
+                    gestureHudLabel = "A-B: ${formatCinemaTime(loopPointASec)}-${formatCinemaTime(loopPointBSec)}"
+                } else {
+                    loopPointASec = -1L
+                }
+            }
+            else -> {
+                loopPointASec = -1L
+                loopPointBSec = -1L
+                gestureHudIcon = Icons.Rounded.Repeat
+                gestureHudLabel = if (isEn) "Loop Off" else "לופ כבוי"
+            }
+        }
+    }
+
+    fun bookmarkCurrentScene() {
+        val pos = currentPosSec.coerceAtLeast(0L)
+        OmniBeatMoviesStore.addSceneBookmark(
+            context = context,
+            movieKey = activeRecord.movie.pageUrl,
+            positionSec = pos,
+            label = if (isEn) "Scene ${formatCinemaTime(pos)}" else "סצנה ${formatCinemaTime(pos)}"
+        )
+        gestureHudIcon = Icons.Rounded.BookmarkAdd
+        gestureHudLabel = if (isEn) "Saved ${formatCinemaTime(pos)}" else "נשמרה סצנה ${formatCinemaTime(pos)}"
     }
 
     fun performAccurateSeek(targetMs: Long) {
@@ -6152,6 +6979,44 @@ fun OmniBeatOfflineMoviePlayer(
                 .takeUnless { MovieSubtitleParser.isThumbnailSpriteCueText(it) }
         }.orEmpty()
     }
+
+    LaunchedEffect(currentPosSec, loopPointASec, loopPointBSec, isPlaying) {
+        if (isPlaying && loopPointASec >= 0L && loopPointBSec > loopPointASec + 1L && currentPosSec >= loopPointBSec) {
+            seekToSec(loopPointASec)
+        }
+    }
+
+    LaunchedEffect(isPlaying, activeRecord.movie.pageUrl) {
+        while (isPlaying) {
+            delay(15_000L)
+            if (currentPosSec > 5L) {
+                OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
+            }
+        }
+    }
+
+    CinemaHeadphoneMediaSessionEffect(
+        title = activeRecord.movie.title,
+        isPlaying = isPlaying,
+        currentPosSec = currentPosSec,
+        durationSec = durationSec,
+        playbackSpeed = playbackSpeed,
+        displayPrefs = displayPrefs,
+        isEn = isEn,
+        onPlay = { playOnly() },
+        onPause = { pauseOnly() },
+        onTogglePlayPause = { togglePlayPause() },
+        onSeekBy = { d -> seekBy(d) },
+        onSeekTo = { s -> seekToSec(s) },
+        onNextServer = null,
+        onToggleSubtitles = { OmniBeatMoviesStore.updateSubtitleStyle(context) { it.copy(enabled = !it.enabled) } },
+        onToggleMute = { toggleMute() },
+        onHeadphoneHudMessage = { msg, icon ->
+            gestureHudIcon = icon
+            gestureHudLabel = msg
+        },
+        onConnectedHeadphoneChanged = { dev -> connectedHeadphoneName = dev }
+    )
 
     BackHandler {
         when {
@@ -6253,16 +7118,64 @@ fun OmniBeatOfflineMoviePlayer(
 
         CinemaLightingAndDimOverlay(displayPrefs = displayPrefs)
 
+        var offHorizAccumPx by remember { mutableFloatStateOf(0f) }
+        var offHorizDeltaSec by remember { mutableLongStateOf(0L) }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(isLocked, isCleanScreen) {
+                .pointerInput(isLocked, isCleanScreen, displayPrefs.holdTo2xEnabled, displayPrefs.seekStepSec) {
                     detectTapGestures(
                         onTap = { if (!isCleanScreen) controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (!isLocked) {
                                 if (offset.x < size.width / 2f) seekBy(-displayPrefs.seekStepSec) else seekBy(displayPrefs.seekStepSec)
                             }
+                        },
+                        onLongPress = {
+                            if (!isLocked && displayPrefs.holdTo2xEnabled && !isHold2xActive) {
+                                preHoldSpeed = playbackSpeed
+                                isHold2xActive = true
+                                applySpeed(2.0f)
+                            }
+                        },
+                        onPress = {
+                            tryAwaitRelease()
+                            if (isHold2xActive) {
+                                isHold2xActive = false
+                                applySpeed(preHoldSpeed)
+                            }
+                        }
+                    )
+                }
+                .pointerInput(isLocked, displayPrefs.horizontalSwipeSeekEnabled, durationSec) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            offHorizAccumPx = 0f
+                            offHorizDeltaSec = 0L
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (isLocked || !displayPrefs.horizontalSwipeSeekEnabled) return@detectHorizontalDragGestures
+                            offHorizAccumPx += dragAmount
+                            val delta = (offHorizAccumPx / 12f).toLong()
+                            offHorizDeltaSec = delta
+                            if (kotlin.math.abs(delta) >= 2L) {
+                                val maxSec = if (durationSec > 0L) durationSec else Long.MAX_VALUE
+                                val target = (currentPosSec + delta).coerceIn(0L, maxSec)
+                                gestureHudIcon = if (delta > 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind
+                                val sign = if (delta > 0L) "+" else ""
+                                gestureHudLabel = "${sign}${delta}s • ${formatCinemaTime(target)}"
+                            }
+                        },
+                        onDragEnd = {
+                            if (!isLocked && displayPrefs.horizontalSwipeSeekEnabled && kotlin.math.abs(offHorizDeltaSec) >= 2L) {
+                                seekBy(offHorizDeltaSec)
+                            }
+                            offHorizAccumPx = 0f
+                            offHorizDeltaSec = 0L
+                        },
+                        onDragCancel = {
+                            offHorizAccumPx = 0f
+                            offHorizDeltaSec = 0L
                         }
                     )
                 }
@@ -6331,6 +7244,22 @@ fun OmniBeatOfflineMoviePlayer(
             ) {
                 Icon(gestureHudIcon, null, tint = accent, modifier = Modifier.size(22.dp))
                 Text(lbl, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+        if (isHold2xActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accent)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Rounded.FastForward, null, tint = onAccent, modifier = Modifier.size(16.dp))
+                Text("2.0x", color = onAccent, fontSize = 13.sp, fontWeight = FontWeight.Black)
             }
         }
         seekFeedbackText?.let { txt ->
@@ -6410,7 +7339,27 @@ fun OmniBeatOfflineMoviePlayer(
                                 )
                             }
                         }
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (connectedHeadphoneName != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent.copy(alpha = 0.22f))
+                                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .clickable { showToolsSheet = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (displayPrefs.headphoneGesturesEnabled) (if (isEn) "Gestures" else "מחוות") else (if (isEn) "Off" else "כבוי"),
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             if (!OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeRecord.movie)) {
                                 IconButton(onClick = { OmniBeatMoviesStore.toggleLikedMovie(context, activeRecord.movie) }) {
                                     Icon(
@@ -6478,10 +7427,51 @@ fun OmniBeatOfflineMoviePlayer(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             item {
                                 CinemaToolChip(
+                                    icon = Icons.Rounded.SkipNext,
+                                    label = if (isEn) "Skip +85s" else "דלג פתיח",
+                                    active = false,
+                                    onClick = { seekBy(85L) }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
                                     icon = Icons.Rounded.Subtitles,
                                     label = if (isEn) "Subtitles (${subtitleTracks.size})" else "כתוביות (${subtitleTracks.size})",
                                     active = subStyle.enabled && subtitleTracks.isNotEmpty(),
                                     onClick = { showSubtitlesSheet = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    label = if (isMuted) (if (isEn) "Muted" else "מושתק") else (if (isEn) "Mute" else "השתקה"),
+                                    active = isMuted,
+                                    onClick = { toggleMute() }
+                                )
+                            }
+                            item {
+                                val loopLbl = when {
+                                    loopPointASec < 0L -> if (isEn) "A-B Loop" else "לופ A-B"
+                                    loopPointBSec < 0L -> if (isEn) "Set B" else "קבע B"
+                                    else -> if (isEn) "Loop On" else "לופ פעיל"
+                                }
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Repeat,
+                                    label = loopLbl,
+                                    active = loopPointASec >= 0L,
+                                    onClick = { cycleAbLoop() }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.BookmarkAdd,
+                                    label = if (movieBookmarks.isNotEmpty()) {
+                                        if (isEn) "Bookmark (${movieBookmarks.size})" else "סצנה (${movieBookmarks.size})"
+                                    } else {
+                                        if (isEn) "Bookmark" else "שמור סצנה"
+                                    },
+                                    active = movieBookmarks.isNotEmpty(),
+                                    onClick = { bookmarkCurrentScene() }
                                 )
                             }
                             item {
@@ -6583,6 +7573,16 @@ fun OmniBeatOfflineMoviePlayer(
             displayPrefs = displayPrefs,
             sleepRemainingMin = sleepRemainingMin,
             showReload = false,
+            connectedHeadphoneName = connectedHeadphoneName,
+            sceneBookmarks = movieBookmarks,
+            onAddBookmarkHere = { bookmarkCurrentScene() },
+            onJumpToBookmark = { sec ->
+                seekToSec(sec)
+                showToolsSheet = false
+            },
+            onDeleteBookmark = { bmId ->
+                OmniBeatMoviesStore.removeSceneBookmark(context, activeRecord.movie.pageUrl, bmId)
+            },
             isEn = isEn,
             onApplyPreset = { preset -> OmniBeatMoviesStore.applyLightingPreset(context, preset) },
             onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
@@ -6968,6 +7968,11 @@ private fun MovieProToolsSheet(
     displayPrefs: CinemaDisplayPrefs,
     sleepRemainingMin: Int,
     showReload: Boolean,
+    connectedHeadphoneName: String? = null,
+    sceneBookmarks: List<MovieSceneBookmark> = emptyList(),
+    onAddBookmarkHere: (() -> Unit)? = null,
+    onJumpToBookmark: ((Long) -> Unit)? = null,
+    onDeleteBookmark: ((String) -> Unit)? = null,
     activePlan: AdaptiveStreamPlan? = null,
     engineOverride: StreamEngineOverride = StreamEngineOverride.AUTO,
     blockedThreatsCount: Int = -1,
@@ -7170,6 +8175,256 @@ private fun MovieProToolsSheet(
                     valueRange = 100f..200f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
+            }
+
+            // 4B. Headphone Gestures & Smart Audio Controls
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text(
+                                if (isEn) "Headphone Gestures & Smart Audio" else "מחוות אוזניות ושמע חכם",
+                                color = SpotifyWhite,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = if (connectedHeadphoneName != null) {
+                                    if (isEn) "Connected: $connectedHeadphoneName" else "מחובר: $connectedHeadphoneName"
+                                } else {
+                                    if (isEn) "Supports Bluetooth TWS & wired headsets" else "תומך באוזניות Bluetooth ואוזניות חוטיות"
+                                },
+                                color = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else SpotifySubtle,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = displayPrefs.headphoneGesturesEnabled,
+                        onCheckedChange = { en -> onUpdateDisplayPrefs { it.copy(headphoneGesturesEnabled = en) } }
+                    )
+                }
+
+                if (displayPrefs.headphoneGesturesEnabled) {
+                    Text(
+                        if (isEn) "1x Tap: Play/Pause • Double-Tap / Next Button:" else "לחיצה 1: ניגון/השהיה • לחיצה כפולה / הבא:",
+                        color = SpotifySubtle,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val doubleActions = remember { HeadphoneDoubleTapAction.values().toList() }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(doubleActions, key = { "hp2_${it.name}" }) { act ->
+                            FilterChip(
+                                selected = displayPrefs.headphoneDoubleTapAction == act,
+                                onClick = { onUpdateDisplayPrefs { it.copy(headphoneDoubleTapAction = act) } },
+                                label = { Text(act.label(isEn), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        if (isEn) "Triple-Tap / Previous Button:" else "לחיצה משולשת / קודם:",
+                        color = SpotifySubtle,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val tripleActions = remember { HeadphoneTripleTapAction.values().toList() }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(tripleActions, key = { "hp3_${it.name}" }) { act ->
+                            FilterChip(
+                                selected = displayPrefs.headphoneTripleTapAction == act,
+                                onClick = { onUpdateDisplayPrefs { it.copy(headphoneTripleTapAction = act) } },
+                                label = { Text(act.label(isEn), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Auto-Pause on Disconnect" else "השהה אוטומטית בניתוק אוזניות",
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Prevents sound from blasting through speakers" else "מונע מהשמע להתנגן ברמקול כשהאוזניות מתנתקות",
+                            color = SpotifySubtle,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.pauseOnHeadphoneDisconnect,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(pauseOnHeadphoneDisconnect = on) } }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Auto-Resume on Reconnect" else "המשך ניגון אוטומטית בחיבור חוזר",
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Resumes playback when headphones reconnect" else "ממשיך אוטומטית מהמקום שבו הושהה",
+                            color = SpotifySubtle,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.resumeOnHeadphoneReconnect,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(resumeOnHeadphoneReconnect = on) } }
+                    )
+                }
+            }
+
+            // 4C. Screen Touch Gestures (Hold-for-2x & Horizontal Swipe-Seek)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    if (isEn) "Touch Gestures" else "מחוות מגע בנגן",
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(if (isEn) "Hold Screen for 2.0x Speed" else "לחיצה ארוכה על המסך למהירות 2.0x", color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isEn) "Release to return to normal speed" else "שחרור האצבע מחזיר למהירות הרגילה", color = SpotifySubtle, fontSize = 10.5.sp)
+                    }
+                    Switch(
+                        checked = displayPrefs.holdTo2xEnabled,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(holdTo2xEnabled = on) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(if (isEn) "Horizontal Swipe to Seek" else "החלקה ימינה/שמאלה לדילוג זמן", color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isEn) "Drag sideways to scrub smoothly" else "גרירה אופקית על הווידאו להרצה מדויקת", color = SpotifySubtle, fontSize = 10.5.sp)
+                    }
+                    Switch(
+                        checked = displayPrefs.horizontalSwipeSeekEnabled,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(horizontalSwipeSeekEnabled = on) } }
+                    )
+                }
+            }
+
+            // 4D. Saved Scene Bookmarks
+            if (onAddBookmarkHere != null || sceneBookmarks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyCard)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (isEn) "Scene Bookmarks (${sceneBookmarks.size})" else "סימניות סצנות (${sceneBookmarks.size})",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp
+                        )
+                        if (onAddBookmarkHere != null) {
+                            TextButton(
+                                onClick = onAddBookmarkHere,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, null, tint = accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isEn) "Save Now" else "שמור עכשיו", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (sceneBookmarks.isEmpty()) {
+                        Text(
+                            if (isEn) "No saved scenes yet. Tap Save Now to bookmark this moment."
+                            else "אין עדיין סימניות לסרט זה. לחץ שמור עכשיו כדי לשמור את הרגע הנוכחי.",
+                            color = SpotifySubtle,
+                            fontSize = 11.5.sp
+                        )
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(sceneBookmarks, key = { it.id }) { bm ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent.copy(alpha = 0.18f))
+                                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                                        .clickable { onJumpToBookmark?.invoke(bm.positionSec) }
+                                        .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, null, tint = accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        formatCinemaTime(bm.positionSec),
+                                        color = SpotifyWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    if (onDeleteBookmark != null) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Delete bookmark",
+                                            tint = Color(0xFFFF8A80),
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { onDeleteBookmark(bm.id) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 5. Custom Quick-Seek Step & Sleep Timer
