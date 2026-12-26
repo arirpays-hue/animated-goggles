@@ -4602,11 +4602,14 @@ object OmniBeatServerHealthEngine {
     }
 
     fun isIrrelevantOrJunkServer(srv: MovieServerOption, sourceBaseUrl: String): Boolean {
-        if (srv.isHeadlessPageExtractor) return true
         val target = srv.directStreamUrl.ifBlank { srv.embedUrl }.trim()
         if (target.isBlank()) return true
         if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(target)) return true
         if (OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(target)) return true
+        if (srv.isHeadlessPageExtractor) {
+            val lowTarget = target.lowercase()
+            return IRRELEVANT_LABEL_OR_URL_TOKENS.any { lowTarget.contains(it) }
+        }
         if (sourceBaseUrl.isNotBlank() && DooPlayMoviesRepository.isSourceWebsiteUrl(target, sourceBaseUrl)) return true
 
         val lowUrl = target.lowercase()
@@ -4723,12 +4726,19 @@ object OmniBeatServerHealthEngine {
         if (servers.isEmpty()) return@withContext ServerFilterResult(emptyList(), 0, 0)
 
         // Stage 1: Static irrelevance pre-filter & canonical deduplication
-        val preFiltered = servers
+        val validAll = servers
             .filterNot { isIrrelevantOrJunkServer(it, sourceBaseUrl) }
             .distinctBy { canonicalServerKey(it) }
 
+        val headlessServers = validAll.filter { it.isHeadlessPageExtractor }
+        val preFiltered = validAll.filterNot { it.isHeadlessPageExtractor }
+
         if (preFiltered.isEmpty()) {
-            return@withContext ServerFilterResult(emptyList(), totalInput, totalInput)
+            return@withContext ServerFilterResult(
+                servers = headlessServers,
+                totalChecked = totalInput,
+                filteredOutCount = (totalInput - headlessServers.size).coerceAtLeast(0)
+            )
         }
 
         // Stage 2: Deep parallel health & relevance probing across all candidate servers
@@ -4803,11 +4813,13 @@ object OmniBeatServerHealthEngine {
                 .ifEmpty { preFiltered.take(2) }
         }
 
-        val cleanedList = cleanRelabelServers(finalList)
+        val cleanedDirect = cleanRelabelServers(finalList)
+        val keepHeadlessFirst = headlessServers.isNotEmpty() && servers.firstOrNull()?.isHeadlessPageExtractor == true
+        val mergedList = if (keepHeadlessFirst) headlessServers + cleanedDirect else cleanedDirect + headlessServers
         ServerFilterResult(
-            servers = cleanedList,
+            servers = mergedList,
             totalChecked = totalInput,
-            filteredOutCount = (totalInput - cleanedList.size).coerceAtLeast(0)
+            filteredOutCount = (totalInput - mergedList.size).coerceAtLeast(0)
         )
     }
 
@@ -5219,8 +5231,22 @@ object DooPlayMoviesRepository {
                 existingTmdb = ""
             )
             val fallbackEmbeds = buildDirectEmbedServers(fallbackImdb, fallbackTmdb, movie.isSeries)
+            val fallbackCandidates = if (fallbackEmbeds.isNotEmpty()) {
+                fallbackEmbeds
+            } else {
+                listOf(
+                    MovieServerOption(
+                        id = "headless_dooplay_extractor",
+                        label = "שרת מקור / Google Drive (עברית)",
+                        quality = movie.quality.ifBlank { "HD" },
+                        langLabel = "עברית",
+                        embedUrl = movie.pageUrl,
+                        isHeadlessPageExtractor = true
+                    )
+                )
+            }
             val filterRes = OmniBeatServerHealthEngine.filterAndRankServersDetailed(
-                servers = fallbackEmbeds,
+                servers = fallbackCandidates,
                 referer = movie.pageUrl,
                 sourceBaseUrl = base
             )
@@ -5318,6 +5344,30 @@ object DooPlayMoviesRepository {
         directEmbeds.forEach { srv ->
             if (resolvedServers.none { it.embedUrl.equals(srv.embedUrl, true) }) {
                 resolvedServers.add(srv)
+            }
+        }
+
+        // 6. Keep source-site offscreen Drive/direct extractor active whenever the page is NOT behind a login wall
+        val pageHasLoginWall = hasPageLoginWall(html)
+        val hasVisibleDriveBlock = html.contains("מחפש קישורים ב") ||
+            html.contains("drive.google.com/file/d/", true) ||
+            html.contains("drive.usercontent.google.com", true)
+        val hasSourcePlayerShell = hasVisibleDriveBlock ||
+            html.contains("dooplay_player_option", true) ||
+            html.contains("<video", true)
+        if (!hasDirectHebrewSource && !pageHasLoginWall && (hasSourcePlayerShell || resolvedServers.isEmpty())) {
+            val headlessOpt = MovieServerOption(
+                id = "headless_dooplay_extractor",
+                label = "שרת מקור / Google Drive (עברית)",
+                quality = movie.quality.ifBlank { "HD" },
+                langLabel = "עברית",
+                embedUrl = movie.pageUrl,
+                isHeadlessPageExtractor = true
+            )
+            if (hasVisibleDriveBlock) {
+                resolvedServers.add(0, headlessOpt)
+            } else {
+                resolvedServers.add(headlessOpt)
             }
         }
 
@@ -5721,24 +5771,40 @@ object DooPlayMoviesRepository {
         return ""
     }
 
+    internal fun hasPageLoginWall(html: String): Boolean {
+        return html.contains("לצפייה בסרט יש להתחבר") ||
+            html.contains("יש להתחבר כדי לצפות") ||
+            html.contains("must be logged in", ignoreCase = true) ||
+            html.contains("class=\"login_box\"", ignoreCase = true) ||
+            html.contains("class='login_box'", ignoreCase = true)
+    }
+
     internal fun extractDirectDriveAndStreamLinks(html: String, base: String): List<MovieServerOption> {
         val out = mutableListOf<MovieServerOption>()
         val normalized = html.replace("\\/", "/")
 
-        val driveRegex = Regex("""https?://drive\.google\.com/file/d/([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE)
-        for ((idx, m) in driveRegex.findAll(normalized).withIndex()) {
-            val fileId = m.groupValues[1]
-            val previewUrl = "https://drive.google.com/file/d/$fileId/preview"
-            if (out.none { it.embedUrl.equals(previewUrl, true) }) {
-                out.add(
-                    MovieServerOption(
-                        id = "gdrive_$fileId",
-                        label = "Google Drive ${idx + 1} (עברית)",
-                        quality = "HD",
-                        langLabel = "Google Drive",
-                        embedUrl = previewUrl
+        val drivePatterns = listOf(
+            Regex("""https?://drive\.google\.com/file/d/([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE),
+            Regex("""https?://drive\.google\.com/(?:uc|open)\?[^"'<>\s]*\bid=([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE),
+            Regex("""https?://drive\.usercontent\.google\.com/download\?[^"'<>\s]*\bid=([A-Za-z0-9_-]{18,64})""", RegexOption.IGNORE_CASE)
+        )
+        var driveIdx = 0
+        for (re in drivePatterns) {
+            for (m in re.findAll(normalized)) {
+                val fileId = m.groupValues[1]
+                val previewUrl = "https://drive.google.com/file/d/$fileId/preview"
+                if (out.none { it.embedUrl.equals(previewUrl, true) }) {
+                    driveIdx++
+                    out.add(
+                        MovieServerOption(
+                            id = "gdrive_$fileId",
+                            label = "Google Drive $driveIdx (עברית)",
+                            quality = "HD",
+                            langLabel = "Google Drive",
+                            embedUrl = previewUrl
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -5777,7 +5843,7 @@ object DooPlayMoviesRepository {
             if (idx >= 2) break
         }
 
-        val streamRegex = Regex("""https?://[^\s"'<>\\]+\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+        val streamRegex = Regex("""https?://[^\s"'<>\\]+\.(?:mp4|m3u8|webm|mkv)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
         for ((idx, m) in streamRegex.findAll(normalized).withIndex()) {
             val u = m.value
             val low = u.lowercase()
