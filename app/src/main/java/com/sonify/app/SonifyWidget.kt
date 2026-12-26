@@ -612,15 +612,15 @@ object WidgetActionBridge {
         shelfHeightPx: Float,
         rimStrokePx: Float
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
         val w = widthPx.toFloat()
         val h = heightPx.toFloat()
         val rect = RectF(0f, 0f, w, h)
         val glowRadius = maxOf(w, h) * 0.55f
 
-        // Render card fills inside an offscreen layer and mask with an anti-aliased rounded rect (zero jagged/clipped corners)
-        val layerId = canvas.saveLayer(rect, null)
+        // Render card fills into a temporary bitmap, then draw via BitmapShader inside drawRoundRect
+        // so pixels outside the rounded corners remain 100% transparent with smooth anti-aliasing.
+        val contentBmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val contentCanvas = Canvas(contentBmp)
 
         // 1. Rich 3-stop diagonal base gradient matching the active palette
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -631,7 +631,7 @@ object WidgetActionBridge {
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(rect, basePaint)
+        contentCanvas.drawRect(rect, basePaint)
 
         // 2. Soft ambient dual-corner Liquid-Glass glow pools (start top-left, end bottom-right)
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -641,7 +641,7 @@ object WidgetActionBridge {
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(rect, glowPaint)
+        contentCanvas.drawRect(rect, glowPaint)
 
         glowPaint.shader = RadialGradient(
             w * 0.88f, h * 0.78f, glowRadius,
@@ -649,7 +649,7 @@ object WidgetActionBridge {
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(rect, glowPaint)
+        contentCanvas.drawRect(rect, glowPaint)
 
         // 3. Harmonized translucent bottom quick-shortcuts shelf aligned exactly to widget_shelf height
         if (shelfHeightPx > 0f) {
@@ -657,7 +657,7 @@ object WidgetActionBridge {
             val shelfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = withAlpha(blendColors(colors.cardMid, Color.BLACK, 0.72f), 112)
             }
-            canvas.drawRect(0f, shelfTop, w, h, shelfPaint)
+            contentCanvas.drawRect(0f, shelfTop, w, h, shelfPaint)
 
             val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
@@ -668,15 +668,17 @@ object WidgetActionBridge {
                 )
                 strokeWidth = (rimStrokePx * 0.8f).coerceAtLeast(1.2f)
             }
-            canvas.drawLine(0f, shelfTop, w, shelfTop, dividerPaint)
+            contentCanvas.drawLine(0f, shelfTop, w, shelfTop, dividerPaint)
         }
 
-        // Smooth anti-aliased rounded corner mask
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        // Composite into final transparent bitmap with clean anti-aliased rounded corners (zero dark corner triangles)
+        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val roundedPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            shader = BitmapShader(contentBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
-        canvas.drawRoundRect(rect, cornerPx, cornerPx, maskPaint)
-        canvas.restoreToCount(layerId)
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, roundedPaint)
+        contentBmp.recycle()
 
         // 4. Subtle Liquid-Glass outer bevel rim drawn cleanly inside bounds (never clipped at edges or corners)
         val rimInset = rimStrokePx / 2f + 0.5f
@@ -702,21 +704,26 @@ object WidgetActionBridge {
 
     private fun renderRoundedSquareBitmap(src: Bitmap, sizePx: Int, cornerPx: Float): Bitmap {
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        if (src.width <= 0 || src.height <= 0) return out
+
         val canvas = Canvas(out)
         val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
-        val layerId = canvas.saveLayer(rect, null)
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val minSide = minOf(src.width, src.height)
-        val left = (src.width - minSide) / 2
-        val top = (src.height - minSide) / 2
-        canvas.drawBitmap(src, Rect(left, top, left + minSide, top + minSide), rect, paint)
+        val left = (src.width - minSide) / 2f
+        val top = (src.height - minSide) / 2f
+        val scale = sizePx.toFloat() / minSide.toFloat()
 
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        val shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val matrix = Matrix().apply {
+            setTranslate(-left, -top)
+            postScale(scale, scale)
         }
-        canvas.drawRoundRect(rect, cornerPx, cornerPx, maskPaint)
-        canvas.restoreToCount(layerId)
+        shader.setLocalMatrix(matrix)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.shader = shader
+        }
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, paint)
         return out
     }
 
