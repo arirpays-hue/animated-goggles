@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -120,7 +121,7 @@ class AppUpdateInstalledReceiver : BroadcastReceiver() {
 
 /**
  * Internal App Auto-Updater:
- * - Repository coordinates are strictly internal and never shown in UI or status text.
+ * - Stable update feed coordinates are strictly internal and never shown in UI or status text.
  * - Compares base semantic version, build number (-bNNN vs versionCode), release publish time,
  *   and verified APK PackageInfo so already-installed builds are never falsely flagged as updates.
  * - Accelerates APK downloads silently via parallel HTTP Range segments with automatic fallback.
@@ -128,8 +129,8 @@ class AppUpdateInstalledReceiver : BroadcastReceiver() {
  */
 object AppAutoUpdaterEngine {
     private const val PREF_NAME = "sonify_auto_updater_v1"
-    private const val REPO_OWNER = "arirpays-hue"
-    private const val REPO_NAME = "animated-goggles"
+    private const val UPDATES_BASE_URL = "https://arirpays-hue.github.io/omnibeat-updates"
+    private const val LATEST_MANIFEST_URL = "$UPDATES_BASE_URL/latest.json"
     private const val PARALLEL_PARTS = 12
     private const val MAX_CONCURRENT_PARTS_FG = 6
     private const val MAX_CONCURRENT_PARTS_BG = 4
@@ -1438,25 +1439,44 @@ object AppAutoUpdaterEngine {
 
     private fun parseReleaseJson(obj: JSONObject): AppReleaseUpdateInfo? {
         if (obj.optBoolean("draft", false)) return null
-        val tag = obj.optString("tag_name").trim()
+        val tag = obj.optString("tag_name").trim().ifBlank { obj.optString("tagName").trim() }
         if (tag.isBlank()) return null
-        val title = obj.optString("name").trim().ifBlank { tag }
-        val notes = SonifyWhatsNewManager.sanitizeReleaseNotes(obj.optString("body")).take(240)
-        val publishedMs = parseIsoUtcMillis(obj.optString("published_at").ifBlank { obj.optString("created_at") })
+        val title = obj.optString("name").trim()
+            .ifBlank { obj.optString("title").trim() }
+            .ifBlank { tag }
+        val notes = SonifyWhatsNewManager.sanitizeReleaseNotes(
+            obj.optString("body").ifBlank { obj.optString("releaseNotes") }
+        ).take(240)
+        val publishedRaw = obj.optString("published_at").trim()
+            .ifBlank { obj.optString("promoted_at").trim() }
+            .ifBlank { obj.optString("created_at").trim() }
+        val publishedMs = parseIsoUtcMillis(publishedRaw)
 
-        val assets = obj.optJSONArray("assets") ?: JSONArray()
-        var apkUrl = ""
-        var apkSize = 0L
-        for (i in 0 until assets.length()) {
-            val a = assets.optJSONObject(i) ?: continue
-            val name = a.optString("name").lowercase()
-            val dlUrl = a.optString("browser_download_url").trim()
-            if (name.endsWith(".apk") && dlUrl.startsWith("https://")) {
-                apkUrl = dlUrl
-                apkSize = a.optLong("size", 0L)
-                if (!name.contains("unsigned")) break
+        var apkUrl = obj.optString("apkUrl").trim()
+            .ifBlank { obj.optString("apk_url").trim() }
+            .ifBlank { obj.optString("apkDownloadUrl").trim() }
+        var apkSize = obj.optLong("apkSize", 0L).let { sz ->
+            if (sz > 0L) sz else obj.optLong("apk_size", 0L)
+        }
+        if (!apkUrl.startsWith("https://")) {
+            apkUrl = ""
+        }
+
+        if (apkUrl.isBlank()) {
+            val assets = obj.optJSONArray("assets") ?: JSONArray()
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val name = a.optString("name").lowercase()
+                val dlUrl = a.optString("browser_download_url").trim()
+                if (name.endsWith(".apk") && dlUrl.startsWith("https://")) {
+                    apkUrl = dlUrl
+                    if (apkSize <= 0L) apkSize = a.optLong("size", 0L)
+                    if (!name.contains("unsigned")) break
+                }
             }
         }
+
+        if (apkUrl.isBlank()) return null
 
         return AppReleaseUpdateInfo(
             tagName = tag,
@@ -1469,36 +1489,22 @@ object AppAutoUpdaterEngine {
     }
 
     private fun fetchLatestReleaseInternal(): AppReleaseUpdateInfo? {
-        fun buildReq(url: String): Request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
+        val manifestUrl = "$LATEST_MANIFEST_URL?t=${System.currentTimeMillis()}"
+        val req = Request.Builder()
+            .url(manifestUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache, no-store, max-age=0")
+            .header("Pragma", "no-cache")
             .header("User-Agent", "OmniBeat-Updater/$CURRENT_APP_VERSION")
             .build()
 
-        val latest = runCatching {
-            httpClient.newCall(buildReq("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest")).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                parseReleaseJson(JSONObject(resp.body?.string() ?: return@use null))
-            }
-        }.getOrNull()
-        if (latest != null) return latest
-
         return runCatching {
-            httpClient.newCall(buildReq("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5")).execute().use { resp ->
+            httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val arr = JSONArray(resp.body?.string() ?: return@use null)
-                var bestWithApk: AppReleaseUpdateInfo? = null
-                var firstValid: AppReleaseUpdateInfo? = null
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val parsed = parseReleaseJson(item) ?: continue
-                    if (firstValid == null) firstValid = parsed
-                    if (parsed.apkDownloadUrl.isNotBlank()) {
-                        bestWithApk = parsed
-                        break
-                    }
-                }
-                bestWithApk ?: firstValid
+                val bodyStr = resp.body?.string()?.trim() ?: return@use null
+                if (bodyStr.isBlank()) return@use null
+                parseReleaseJson(JSONObject(bodyStr))
             }
         }.getOrNull()
     }
