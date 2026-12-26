@@ -8456,9 +8456,9 @@ object OmniBeatAiMovieEngine {
 
         val reply = when {
             intent.likeTitle.isNotBlank() -> if (isEn) {
-                "Picked movies in the spirit of "${intent.likeTitle}". Tap any pick to watch:"
+                "Picked movies in the spirit of \"${intent.likeTitle}\". Tap any pick to watch:"
             } else {
-                "אספתי לך סרטים בסגנון של "${intent.likeTitle}". לחץ על כל סרט לצפייה מיידית:"
+                "אספתי לך סרטים בסגנון של \"${intent.likeTitle}\". לחץ על כל סרט לצפייה מיידית:"
             }
             userMessage.isNotBlank() && inferredMood != null -> if (isEn) {
                 "Got your vibe (${inferredMood.labelEn}). Here are tailored picks matched to your request:"
