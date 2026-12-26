@@ -215,15 +215,11 @@ fun OmniBeatMoviesHubScreen(
     var hasSearched by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
-    var showSourceLoginDialog by remember { mutableStateOf(false) }
+    var catalogFilter by remember { mutableStateOf(CatalogFilterState()) }
     var showAiRecommender by remember { mutableStateOf(false) }
     var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
     var aiMessages by remember { mutableStateOf<List<AiMovieChatMessage>>(emptyList()) }
     var aiIsThinking by remember { mutableStateOf(false) }
-    var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
-    val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
-        DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
-    }
 
     var previewMovie by remember { mutableStateOf<MovieItem?>(null) }
     var previewDetail by remember { mutableStateOf<MovieDetailData?>(null) }
@@ -382,24 +378,24 @@ fun OmniBeatMoviesHubScreen(
             initialServerIndex = activePlayerServerIdx,
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
-            onRequestSourceLogin = {
-                activePlayerData = null
-                previewMovie = playingDetail.movie
-                showSourceLoginDialog = true
-            },
             onClose = { activePlayerData = null }
         )
         return
     }
 
-    val displayedMovies = when {
+    val rawDisplayedMovies = when {
         activeSection == MoviesHubSection.LIKED -> likedMovies
         activeSection == MoviesHubSection.WATCHLIST -> watchlist
         showSearchBar && hasSearched -> searchResults
         else -> catalogMovies
     }
-    val heroMovie = remember(catalogMovies, activeSection, hasSearched) {
-        if (activeSection == MoviesHubSection.DISCOVER && !hasSearched) catalogMovies.firstOrNull() else null
+    val displayedMovies = remember(rawDisplayedMovies, catalogFilter) {
+        OmniBeatCatalogFilterEngine.applyFiltersAndSort(rawDisplayedMovies, catalogFilter)
+    }
+    val heroMovie = remember(displayedMovies, activeSection, hasSearched, catalogFilter) {
+        if (activeSection == MoviesHubSection.DISCOVER && !hasSearched && !catalogFilter.hasActiveFilters) {
+            displayedMovies.firstOrNull()
+        } else null
     }
     val gridMovies = remember(displayedMovies, heroMovie) {
         if (heroMovie != null && displayedMovies.size > 1) displayedMovies.drop(1) else displayedMovies
@@ -499,13 +495,6 @@ fun OmniBeatMoviesHubScreen(
                             Icons.Rounded.Link,
                             contentDescription = if (isEn) "Stream Link" else "הזרם קישור ישיר",
                             tint = accent
-                        )
-                    }
-                    IconButton(onClick = { showSourceLoginDialog = true }) {
-                        Icon(
-                            if (isLoggedIntoActiveSource) Icons.Rounded.VerifiedUser else Icons.Rounded.PersonOutline,
-                            contentDescription = "Login",
-                            tint = if (isLoggedIntoActiveSource) accent else SpotifyWhite
                         )
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
@@ -647,6 +636,14 @@ fun OmniBeatMoviesHubScreen(
                         }
                     }
                 }
+            }
+
+            if (activeSection != MoviesHubSection.DOWNLOADS) {
+                OmniBeatCatalogFilterBar(
+                    filter = catalogFilter,
+                    isEn = isEn,
+                    onFilterChange = { catalogFilter = it }
+                )
             }
 
             // Main Scrollable Feed
@@ -1041,7 +1038,6 @@ fun OmniBeatMoviesHubScreen(
             onDismiss = { previewMovie = null },
             onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, currentMovie) },
             onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, currentMovie) },
-            onRequestSourceLogin = { showSourceLoginDialog = true },
             onSelectRelated = { rel -> openMovieDetails(rel) },
             onPlayOffline = { if (dlRecord != null) launchOfflinePlayer(dlRecord) },
             onDownloadClick = { srvIdx ->
@@ -1236,23 +1232,6 @@ fun OmniBeatMoviesHubScreen(
         )
     }
 
-    if (showSourceLoginDialog) {
-        MovieSourceLoginDialog(
-            source = activeSource,
-            isEn = isEn,
-            onLoginFinished = {
-                showSourceLoginDialog = false
-                sourceLoginRefreshTick++
-                transientBanner = if (activeSource.isBuiltIn) {
-                    if (isEn) "Google account connected!" else "התחברת בהצלחה עם Google!"
-                } else {
-                    if (isEn) "Connected to ${activeSource.name}" else "החיבור אל ${activeSource.name} נשמר!"
-                }
-                previewMovie?.let { openMovieDetails(it) }
-            },
-            onDismiss = { showSourceLoginDialog = false }
-        )
-    }
 }
 
 @Composable
@@ -1917,7 +1896,6 @@ private fun MovieDetailBottomSheet(
     onDismiss: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
-    onRequestSourceLogin: () -> Unit,
     onSelectRelated: (MovieItem) -> Unit,
     onPlayOffline: () -> Unit,
     onDownloadClick: (Int) -> Unit,
@@ -2084,48 +2062,47 @@ private fun MovieDetailBottomSheet(
                 }
             }
 
-            if (detail != null && detail.requiresSourceLogin) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accent.copy(alpha = 0.14f))
-                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (detail.isFallbackWebPageOnly) {
-                            if (isEn) "Sign in with Google to watch from this source." else "נדרשת התחברות עם Google לצפייה מהמקור."
-                        } else {
-                            if (isEn) "Direct servers ready! Or sign in with Google for Hebrew servers."
-                            else "שרתים ישירים מוכנים! או התחבר עם Google לשרתים בעברית."
-                        },
-                        color = SpotifyWhite,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Button(
-                        onClick = onRequestSourceLogin,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Text(if (isEn) "Sign In" else "התחבר", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-
             if (isLoading) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                    Text(if (isEn) "Finding streaming servers & subtitles..." else "מאתר שרתי הזרמה וכתוביות...", color = SpotifySubtle, fontSize = 12.5.sp)
+                    Text(
+                        if (isEn) "Filtering & verifying best servers..." else "מסנן שרתים לא תקינים ומאתר הזרמה מהירה...",
+                        color = SpotifySubtle,
+                        fontSize = 12.5.sp
+                    )
                 }
             } else if (detail != null && detail.servers.isNotEmpty()) {
-                Text(if (isEn) "Streaming Servers" else "שרתי הזרמה זמינים", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (isEn) "Verified Servers (${detail.servers.size})" else "שרתים מאומתים (${detail.servers.size})",
+                        color = SpotifyWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp
+                    )
+                    if (detail.filteredServersCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF13241B))
+                                .border(1.dp, Color(0xFF2ED573).copy(alpha = 0.45f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFF2ED573), modifier = Modifier.size(12.dp))
+                            Text(
+                                text = if (isEn) "Filtered ${detail.filteredServersCount} dead" else "סוננו ${detail.filteredServersCount} לא רלוונטיים",
+                                color = Color(0xFF8BE9B2),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(detail.servers) { idx, srv ->
                         FilterChip(
@@ -2331,8 +2308,9 @@ private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
     "vidsrc.to", "vidsrc.icu", "vidsrc.cc", "vidsrc.pm", "vidsrc.sh", "vidsrc.me", "vidsrc.xyz", "vidsrc.net", "vidsrc.vip", "vidsrc.in", "vidsrc.su", "vidsrc.win", "vidsrc.stream",
     "pstream.org", "autoembed.cc", "cloudnestra.com", "cloudorchestranova.com", "nextgencloudfabric.com",
     "vidfast.pro", "vidfast.vc", "vidfast.in", "vidfast.io", "vidfast.xyz", "vixsrc.to",
-    "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "cineby.homes",
-    "vidlink.pro", "moviesapi.club", "videasy.net", "multiembed.mov", "smashystream.com",
+    "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "vidrock.net", "cineby.homes",
+    "vidlink.pro", "moviesapi.club", "videasy.net", "multiembed.mov", "smashystream.com", "smashy.stream",
+    "111movies.com", "vidjoy.pro", "vidbinge.dev", "vidbinge.com",
     "drive.google.com", "docs.google.com"
 )
 
@@ -3084,7 +3062,6 @@ fun OmniBeatMovieCinemaPlayer(
         mutableStateOf(if (isEn) "Loading..." else "טוען סרט...")
     }
     var errorMessage by remember { mutableStateOf("") }
-    var loginRequiredError by remember { mutableStateOf(false) }
     var activeStreamPlan by remember { mutableStateOf<AdaptiveStreamPlan?>(null) }
     var streamEngineOverride by remember(detail.movie.pageUrl) { mutableStateOf(StreamEngineOverride.AUTO) }
     var externalOpenUrl by remember { mutableStateOf("") }
@@ -3227,7 +3204,6 @@ fun OmniBeatMovieCinemaPlayer(
             }
             serverIdx = nextAnyIdx
         } else {
-            loginRequiredError = dueToLogin || resolvedDetail.requiresSourceLogin
             errorMessage = if (isEn) reasonEn else reasonHe
             stage = CinemaPlayerStage.ERROR_OR_LOGIN
         }
@@ -3497,9 +3473,8 @@ fun OmniBeatMovieCinemaPlayer(
                             post {
                                 if (offscreenExtractPageUrl == targetUrl && stage == CinemaPlayerStage.EXTRACTING) {
                                     tryAutoAdvanceServer(
-                                        reasonHe = "נדרשת התחברות עם Google כדי לצפות בשרת המקור.",
-                                        reasonEn = "Google Sign-In is required for this source server.",
-                                        dueToLogin = true
+                                        reasonHe = "השרת אינו זמין ישירות. עובר לשרת ישיר אחר...",
+                                        reasonEn = "Source server unavailable directly. Switching server..."
                                     )
                                 }
                             }
@@ -3581,14 +3556,12 @@ fun OmniBeatMovieCinemaPlayer(
         if (isFetchingDetails) return@LaunchedEffect
         val srv = resolvedDetail.servers.getOrNull(serverIdx)
         if (srv == null) {
-            loginRequiredError = resolvedDetail.requiresSourceLogin
             errorMessage = if (isEn) "No streaming server available for this movie." else "לא נמצא שרת הזרמה זמין לסרט זה."
             stage = CinemaPlayerStage.ERROR_OR_LOGIN
             return@LaunchedEffect
         }
 
         stage = CinemaPlayerStage.EXTRACTING
-        loginRequiredError = false
         errorMessage = ""
         activeStreamPlan = null
         externalOpenUrl = ""
@@ -3662,9 +3635,8 @@ fun OmniBeatMovieCinemaPlayer(
             delay(10_000L)
             if (stage == CinemaPlayerStage.EXTRACTING && serverIdx == watchedIdx && embedSessionToken == watchedSession && offscreenExtractPageUrl.isNotBlank()) {
                 tryAutoAdvanceServer(
-                    reasonHe = "לא נמצא קישור וידאו ישיר במקור (ייתכן שנדרשת התחברות עם Google).",
-                    reasonEn = "No direct video link found on source (login may be required).",
-                    dueToLogin = resolvedDetail.requiresSourceLogin,
+                    reasonHe = "לא נמצא קישור וידאו ישיר בשרת זה. עובר לשרת הבא...",
+                    reasonEn = "No direct video link found on this server. Switching...",
                     fromServerIdx = watchedIdx
                 )
             }
@@ -4932,7 +4904,7 @@ fun OmniBeatMovieCinemaPlayer(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        if (loginRequiredError) Icons.Rounded.Lock else Icons.Rounded.Movie,
+                        Icons.Rounded.Movie,
                         null,
                         tint = accent,
                         modifier = Modifier.size(38.dp)
@@ -4983,20 +4955,6 @@ fun OmniBeatMovieCinemaPlayer(
                                 Icon(Icons.Rounded.Dns, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (isEn) "Switch Server" else "החלף שרת", fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                        if (loginRequiredError) {
-                            Button(
-                                onClick = onRequestSourceLogin,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (resolvedDetail.servers.size > 1) SpotifyCard else accent,
-                                    contentColor = if (resolvedDetail.servers.size > 1) Color.White else onAccent
-                                ),
-                                shape = RoundedCornerShape(50)
-                            ) {
-                                Icon(Icons.Rounded.Login, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (isEn) "Sign in with Google" else "התחבר עם Google", fontWeight = FontWeight.Bold)
                             }
                         }
                         OutlinedButton(
@@ -5772,11 +5730,30 @@ fun OmniBeatMovieCinemaPlayer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(if (isEn) "Switch Streaming Server" else "החלפת שרת הזרמה", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (isEn) "Switch Server (${resolvedDetail.servers.size})" else "החלפת שרת (${resolvedDetail.servers.size})",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    if (resolvedDetail.filteredServersCount > 0) {
+                        Text(
+                            text = if (isEn) "${resolvedDetail.filteredServersCount} filtered" else "סוננו ${resolvedDetail.filteredServersCount}",
+                            color = Color(0xFF8BE9B2),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 resolvedDetail.servers.forEachIndexed { idx, srv ->
                     val sel = idx == serverIdx
                     Row(
@@ -7347,472 +7324,148 @@ private fun CinemaToolChip(
 
 
 // =====================================================================
-// 4. BUILT-IN DIRECT GOOGLE SIGN-IN DIALOG (Jumps straight to Google OAuth & Persists Session!)
+// 4. SMART CATALOG FILTER & SORT BAR (Shared by Movies & Series Hubs)
 // =====================================================================
-private const val OMNI_AUTO_GOOGLE_LOGIN_JS = """
-(function() {
-    var hostLow = (location.hostname || '').toLowerCase();
-    if (hostLow.indexOf('google.com') !== -1 || hostLow.indexOf('google.co.') !== -1 || hostLow.indexOf('youtube.com') !== -1) {
-        return 'ON_GOOGLE';
-    }
-    var urlLow = (location.href || '').toLowerCase();
-    if (urlLow.indexOf('lostpassword') !== -1 || urlLow.indexOf('resetpass') !== -1 ||
-        urlLow.indexOf('action=rp') !== -1 || urlLow.indexOf('action=register') !== -1) {
-        return 'LOGIN_FORM_READY';
-    }
-    if (window.__omniAutoGoogleDone) return 'DONE';
-
-    // Intercept popup window.open() used by WordPress social login plugins (e.g. Nextend) and navigate in-place
-    try {
-        window.open = function(url) {
-            if (url && typeof url === 'string') {
-                var uLow = url.toLowerCase();
-                if (uLow.indexOf('google') !== -1 || uLow.indexOf('oauth') !== -1 || uLow.indexOf('loginsocial') !== -1) {
-                    window.location.href = url;
-                }
-            }
-            return null;
-        };
-    } catch(e) {}
-
-    function isGoodGoogleHref(href) {
-        if (!href) return false;
-        var l = href.toLowerCase();
-        if (l.indexOf('javascript:') === 0 || l === '#') return false;
-        if (l.indexOf('drive.google.com') !== -1 || l.indexOf('play.google.com') !== -1 || l.indexOf('fonts.google') !== -1) return false;
-        if (l.indexOf('lostpassword') !== -1 || l.indexOf('resetpass') !== -1 || l.indexOf('logout') !== -1) return false;
-        return l.indexOf('accounts.google.com') !== -1 ||
-            l.indexOf('loginsocial=google') !== -1 ||
-            l.indexOf('provider=google') !== -1 ||
-            l.indexOf('social_login=google') !== -1 ||
-            l.indexOf('oauthredirect') !== -1 ||
-            l.indexOf('google_oauth') !== -1 ||
-            l.indexOf('google-login') !== -1 ||
-            l.indexOf('/auth/google') !== -1 ||
-            l.indexOf('/login/google') !== -1 ||
-            l.indexOf('heateor_sss') !== -1;
-    }
-
-    // 1. Direct selector match for WordPress / Nextend / Social Login Google buttons
-    var selectors = [
-        'a[href*="loginSocial=google" i]',
-        'a[href*="accounts.google.com" i]',
-        'a[href*="provider=google" i]',
-        'a[href*="social_login=google" i]',
-        'a[href*="oauthredirect" i][href*="google" i]',
-        '[data-provider="google" i]',
-        '.nsl-button-google',
-        'a.nsl-button[data-provider="google" i]',
-        '.the_champ_google_login',
-        '.heateor_sss_google_login',
-        '.wp-social-login-provider-google',
-        'button[class*="google" i]',
-        'a[class*="google" i][class*="login" i]',
-        'a[class*="google" i][class*="btn" i]',
-        'a[class*="google" i][class*="social" i]',
-        '[id*="google-login" i]',
-        '[id*="google_login" i]'
-    ];
-    for (var s = 0; s < selectors.length; s++) {
-        var el = document.querySelector(selectors[s]);
-        if (el) {
-            var href = el.getAttribute && el.getAttribute('href');
-            if (href && isGoodGoogleHref(href)) {
-                window.__omniAutoGoogleDone = true;
-                window.location.href = href;
-                return 'GOOGLE_TRIGGERED';
-            }
-            if (typeof el.click === 'function') {
-                window.__omniAutoGoogleDone = true;
-                el.click();
-                return 'GOOGLE_TRIGGERED';
-            }
-        }
-    }
-
-    // 2. Text & aria-label scan on visible links/buttons
-    var clickables = document.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"]');
-    for (var i = 0; i < clickables.length; i++) {
-        var c = clickables[i];
-        var hrefC = (c.getAttribute && c.getAttribute('href')) || '';
-        if (isGoodGoogleHref(hrefC)) {
-            window.__omniAutoGoogleDone = true;
-            window.location.href = hrefC;
-            return 'GOOGLE_TRIGGERED';
-        }
-        var txt = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || '') + '').trim();
-        var lowTxt = txt.toLowerCase();
-        if (txt.length > 0 && txt.length < 70 && (lowTxt.indexOf('google') !== -1 || txt.indexOf('גוגל') !== -1)) {
-            var lowHref = hrefC.toLowerCase();
-            if (lowHref.indexOf('drive.google.com') === -1 && lowHref.indexOf('play.google.com') === -1 &&
-                lowHref.indexOf('lostpassword') === -1) {
-                window.__omniAutoGoogleDone = true;
-                if (hrefC && hrefC.indexOf('http') === 0) {
-                    window.location.href = hrefC;
-                } else if (typeof c.click === 'function') {
-                    c.click();
-                }
-                return 'GOOGLE_TRIGGERED';
-            }
-        }
-    }
-
-    // 3. If a login form is already visible on this page, stop here and let the user sign in cleanly
-    //    (NEVER click lostpassword / register / wp-login links in a loop!)
-    var onLoginForm = urlLow.indexOf('wp-login.php') !== -1 ||
-        !!document.querySelector('#loginform, form[name="loginform"], input[name="log"], input[type="password"]');
-    if (onLoginForm) {
-        window.__omniAutoGoogleDone = true;
-        return 'LOGIN_FORM_READY';
-    }
-
-    // 4. Otherwise open the site's login modal/page ONCE, strictly excluding lostpassword/register/logout
-    var loginTriggers = ['.clicklogin', '.dt_user a', 'a[href*="action=login"]', 'a.login', 'button.login'];
-    for (var k = 0; k < loginTriggers.length; k++) {
-        var trig = document.querySelector(loginTriggers[k]);
-        if (trig) {
-            var hTrig = ((trig.getAttribute && trig.getAttribute('href')) || '').toLowerCase();
-            if (hTrig.indexOf('lostpassword') !== -1 || hTrig.indexOf('register') !== -1 ||
-                hTrig.indexOf('logout') !== -1 || hTrig.indexOf('resetpass') !== -1) {
-                continue;
-            }
-            window.__omniAutoGoogleDone = true;
-            try { trig.click(); } catch(e) {}
-            return 'MODAL_OPENED';
-        }
-    }
-    return 'LOGIN_FORM_READY';
-})();
-"""
-
-private fun isTrustedGoogleAuthHost(host: String): Boolean {
-    val h = host.trim().lowercase().removePrefix("www.")
-    if (h.isBlank()) return false
-    return h == "accounts.google.com" ||
-        h == "accounts.google.co.il" ||
-        h == "accounts.youtube.com" ||
-        h == "myaccount.google.com" ||
-        h == "gds.google.com" ||
-        h == "consent.google.com" ||
-        h == "apis.google.com" ||
-        h == "oauth2.googleapis.com" ||
-        h == "ssl.gstatic.com" ||
-        h == "google.com" ||
-        h == "google.co.il" ||
-        h.endsWith(".google.com") ||
-        h.endsWith(".google.co.il") ||
-        h.endsWith(".gstatic.com") ||
-        h.endsWith(".googleusercontent.com")
-}
-
-private fun isGoogleInteractiveAuthUrl(url: String): Boolean {
-    val h = runCatching { Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
-    return h == "accounts.google.com" ||
-        h == "accounts.google.co.il" ||
-        h == "myaccount.google.com" ||
-        h == "gds.google.com" ||
-        h == "consent.google.com" ||
-        h == "challenges.cloudflare.com"
-}
-
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun MovieSourceLoginDialog(
-    source: MovieSourceSite,
+internal fun OmniBeatCatalogFilterBar(
+    filter: CatalogFilterState,
     isEn: Boolean,
-    onLoginFinished: () -> Unit,
-    onDismiss: () -> Unit
+    onFilterChange: (CatalogFilterState) -> Unit
 ) {
     val accent = lgAccent()
     val onAccent = lgOnAccent()
-    var resolvedStartUrl by remember(source.baseUrl) { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(true) }
-    var isRedirectingToGoogle by remember(source.baseUrl) { mutableStateOf(true) }
-    var autoTriggerCount by remember(source.baseUrl) { mutableIntStateOf(0) }
-    var loginDetected by remember { mutableStateOf(false) }
-    var loginWebViewRef by remember { mutableStateOf<WebView?>(null) }
+    val lg = LocalLiquidGlass.current
 
-    // 1. Discover the site's direct Google OAuth / Social Login URL in the background
-    LaunchedEffect(source.baseUrl) {
-        isRedirectingToGoogle = true
-        autoTriggerCount = 0
-        val directUrl = DooPlayMoviesRepository.resolveDirectGoogleLoginUrl(source)
-        resolvedStartUrl = directUrl.ifBlank { "${source.baseUrl.trimEnd('/')}/wp-login.php" }
-    }
-
-    // 2. Safety timeout: if a site has no Google login or shows a manual challenge, lift the curtain cleanly
-    LaunchedEffect(resolvedStartUrl, isRedirectingToGoogle) {
-        if (resolvedStartUrl.isNotBlank() && isRedirectingToGoogle) {
-            delay(3_200L)
-            isRedirectingToGoogle = false
-        }
-    }
-
-    // 3. Auto-close immediately once login cookies are persisted
-    LaunchedEffect(source.baseUrl) {
-        while (!loginDetected) {
-            delay(1_000L)
-            if (DooPlayMoviesRepository.isLoggedIntoSource(source)) {
-                runCatching { CookieManager.getInstance().flush() }
-                loginDetected = true
-                onLoginFinished()
-                break
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                loginWebViewRef?.apply {
-                    loadUrl("about:blank")
-                    stopLoading()
-                    destroy()
-                }
-            }
-            loginWebViewRef = null
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SpotifyBlack)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // 1. Sort Mode Cycle Chip
+        item(key = "flt_sort") {
+            val active = filter.sortMode != CatalogSortMode.DEFAULT
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SpotifyCard)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(50))
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassPill(selected = active)
+                        else Modifier
+                            .background(if (active) accent.copy(alpha = 0.24f) else SpotifyCard)
+                            .border(1.dp, if (active) accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    )
+                    .clickable {
+                        val modes = CatalogSortMode.values()
+                        val next = modes[(filter.sortMode.ordinal + 1) % modes.size]
+                        onFilterChange(filter.copy(sortMode = next))
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, "Close", tint = SpotifyWhite)
-                    }
-                    Column {
-                        Text(
-                            text = if (source.isBuiltIn) {
-                                if (isEn) "Sign in with Google" else "התחברות עם Google"
-                            } else {
-                                if (isEn) "Sign In • ${source.name}" else "התחברות • ${source.name}"
-                            },
-                            color = SpotifyWhite,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            maxLines = 1
-                        )
-                        Text(
-                            if (isEn) "Session saves automatically" else "ההתחברות נשמרת אוטומטית",
-                            color = SpotifySubtle,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        runCatching { CookieManager.getInstance().flush() }
-                        onLoginFinished()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Text(if (isEn) "Done" else "סיימתי", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                }
-            }
-
-            if (isLoading) {
-                LinearProgressIndicator(
-                    color = accent,
-                    trackColor = SpotifyCard,
-                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                Icon(Icons.Rounded.Sort, null, tint = if (active) accent else SpotifySubtle, modifier = Modifier.size(14.dp))
+                Text(
+                    text = "${if (isEn) "Sort" else "מיון"}: ${filter.sortMode.label(isEn)}",
+                    color = SpotifyWhite,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
                 )
             }
+        }
 
-            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                if (resolvedStartUrl.isNotBlank()) {
-                    val srcRootHost = remember(source.baseUrl) { rootDomainOf(source.baseUrl) }
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                val mainLoginWebView = this
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                // Allow third-party cookies ONLY inside the login dialog so Google OAuth SetSID handshakes succeed
-                                OmniBeatSecurityGuard.hardenWebView(
-                                    webView = this,
-                                    allowFirstPartyCookies = true,
-                                    allowThirdPartyCookies = true,
-                                    strictHttpsOnly = true
-                                )
-                                settings.apply {
-                                    javaScriptEnabled = true
-                                    domStorageEnabled = true
-                                    useWideViewPort = true
-                                    loadWithOverviewMode = true
-                                    cacheMode = WebSettings.LOAD_DEFAULT
-                                    userAgentString = DooPlayMoviesRepository.MOBILE_UA
-                                    setSupportMultipleWindows(true)
-                                    javaScriptCanOpenWindowsAutomatically = true
-                                }
-                                setDownloadListener { _, _, _, _, _ ->
-                                    OmniBeatSecurityGuard.recordBlocked()
-                                }
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onCreateWindow(
-                                        view: WebView?,
-                                        isDialog: Boolean,
-                                        isUserGesture: Boolean,
-                                        resultMsg: Message?
-                                    ): Boolean {
-                                        // Redirect Google OAuth / social-login popups into the main WebView cleanly!
-                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                        val popupTrap = WebView(ctx).apply {
-                                            webViewClient = object : WebViewClient() {
-                                                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                                                    val popUrl = req?.url?.toString().orEmpty()
-                                                    val popHost = runCatching { Uri.parse(popUrl).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
-                                                    val safePopup = OmniBeatSecurityGuard.isSafePublicHttpUrl(popUrl) &&
-                                                        !isBlockedAdUrl(popUrl) &&
-                                                        ((srcRootHost.isNotBlank() && (popHost == srcRootHost || popHost.endsWith(".$srcRootHost"))) ||
-                                                            isTrustedGoogleAuthHost(popHost))
-                                                    if (safePopup) {
-                                                        mainLoginWebView.post { mainLoginWebView.loadUrl(popUrl) }
-                                                    } else {
-                                                        OmniBeatSecurityGuard.recordBlocked()
-                                                    }
-                                                    runCatching { v?.destroy() }
-                                                    return true
-                                                }
-                                            }
-                                        }
-                                        transport.webView = popupTrap
-                                        resultMsg.sendToTarget()
-                                        return true
-                                    }
-
-                                    override fun onPermissionRequest(request: PermissionRequest?) {
-                                        runCatching { request?.deny() }
-                                    }
-
-                                    override fun onGeolocationPermissionsShowPrompt(
-                                        origin: String?,
-                                        callback: GeolocationPermissions.Callback?
-                                    ) {
-                                        callback?.invoke(origin, false, false)
-                                    }
-
-                                    override fun onShowFileChooser(
-                                        webView: WebView?,
-                                        filePathCallback: ValueCallback<Array<Uri>>?,
-                                        fileChooserParams: FileChooserParams?
-                                    ): Boolean = false
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        super.onPageStarted(view, url, favicon)
-                                        isLoading = true
-                                        val curUrl = url.orEmpty()
-                                        if (isGoogleInteractiveAuthUrl(curUrl)) {
-                                            isRedirectingToGoogle = false
-                                        }
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val u = request?.url?.toString().orEmpty()
-                                        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(u) || isBlockedAdUrl(u)) return true
-                                        val h = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
-                                        val allowed = (srcRootHost.isNotBlank() && (h == srcRootHost || h.endsWith(".$srcRootHost"))) ||
-                                            isTrustedGoogleAuthHost(h) ||
-                                            h.endsWith("cloudflare.com") ||
-                                            h.endsWith("hcaptcha.com") ||
-                                            h.endsWith("recaptcha.net")
-                                        return !allowed
-                                    }
-
-                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                        val u = request?.url?.toString().orEmpty()
-                                        if (u.isNotBlank() && (isBlockedAdUrl(u) || ((u.startsWith("http://", true) || u.startsWith("https://", true)) && !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)))) {
-                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                        }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        isLoading = false
-                                        runCatching { CookieManager.getInstance().flush() }
-                                        val loadedUrl = url.orEmpty()
-                                        if (DooPlayMoviesRepository.isLoggedIntoSource(source)) {
-                                            if (!loginDetected) {
-                                                loginDetected = true
-                                                onLoginFinished()
-                                            }
-                                            return
-                                        }
-                                        if (isGoogleInteractiveAuthUrl(loadedUrl)) {
-                                            isRedirectingToGoogle = false
-                                        } else if (autoTriggerCount < 2) {
-                                            autoTriggerCount++
-                                            // Check once for a Google Sign-In button; if a standard login form is shown, lift the curtain immediately without clicking loops
-                                            view?.evaluateJavascript(OMNI_AUTO_GOOGLE_LOGIN_JS) { rawResult ->
-                                                val res = rawResult.orEmpty()
-                                                if (res.contains("LOGIN_FORM_READY") || res.contains("ON_GOOGLE") || res.contains("DONE") || res == "null") {
-                                                    isRedirectingToGoogle = false
-                                                }
-                                            }
-                                        } else {
-                                            isRedirectingToGoogle = false
-                                        }
-                                    }
-
-                                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                                        view?.post {
-                                            isLoading = false
-                                            isRedirectingToGoogle = false
-                                        }
-                                        return true
-                                    }
-                                }
-                                loadUrl(resolvedStartUrl)
-                                loginWebViewRef = this
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                // Clean opaque dark curtain while jumping directly to Google Sign-In (hides source site UI!)
-                if (resolvedStartUrl.isBlank() || isRedirectingToGoogle) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(SpotifyBlack),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(horizontal = 28.dp)
-                        ) {
-                            CircularProgressIndicator(color = accent, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
-                            Text(
-                                text = if (isEn) "Opening Google Sign-In..." else "פותח את חלון ההתחברות של Google...",
-                                color = SpotifyWhite,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+        // 2. Min Rating 7+
+        item(key = "flt_rating") {
+            val active = filter.minRating >= 7.0
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) accent else SpotifyCard)
+                    .border(1.dp, if (active) accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    .clickable {
+                        onFilterChange(filter.copy(minRating = if (active) 0.0 else 7.0))
                     }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Star,
+                    null,
+                    tint = if (active) onAccent else Color(0xFFFFCA28),
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "7.0+",
+                    color = if (active) onAccent else SpotifyWhite,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 3. Recent Releases (2023+)
+        item(key = "flt_year") {
+            val active = filter.minYear >= 2023
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) accent else SpotifyCard)
+                    .border(1.dp, if (active) accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    .clickable {
+                        onFilterChange(filter.copy(minYear = if (active) 0 else 2023))
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "2023+",
+                    color = if (active) onAccent else SpotifyWhite,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 4. HD Only (Filter out CAM / TS)
+        item(key = "flt_hd") {
+            val active = filter.hdOnly
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) accent else SpotifyCard)
+                    .border(1.dp, if (active) accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    .clickable {
+                        onFilterChange(filter.copy(hdOnly = !active))
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (isEn) "HD Only" else "HD בלבד",
+                    color = if (active) onAccent else SpotifyWhite,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 5. Reset Button (visible only when a filter is active)
+        if (filter.hasActiveFilters) {
+            item(key = "flt_reset") {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x33FF6E6E))
+                        .border(1.dp, Color(0x88FF6E6E), RoundedCornerShape(50))
+                        .clickable { onFilterChange(CatalogFilterState()) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(13.dp))
+                    Text(
+                        text = if (isEn) "Reset" else "איפוס",
+                        color = Color(0xFFFF8A80),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -8321,6 +7974,44 @@ private fun OmniBeatAiMovieRecommenderOverlay(
                 }
             }
 
+            // Quick AI Refinement Chips (shown once conversation starts)
+            if (messages.isNotEmpty() && !isThinking) {
+                val quickRefinements = remember(isEn) {
+                    if (isEn) {
+                        listOf(
+                            "More like these" to "Give me 5 more different movies like these",
+                            "2023+ Only" to "Only recent movies from 2023 or newer",
+                            "Top Rated" to "Only top-rated masterpieces (IMDb 7.5+)",
+                            "No Horror" to "Something great without horror"
+                        )
+                    } else {
+                        listOf(
+                            "עוד הצעות" to "תן לי עוד 5 סרטים אחרים בסגנון הזה",
+                            "חדשים (2023+)" to "רק סרטים חדשים מ-2023 ומעלה",
+                            "דירוג גבוה" to "רק סרטים עם דירוג גבוה במיוחד",
+                            "בלי אימה" to "תמליץ על משהו מעולה בלי אימה"
+                        )
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    items(quickRefinements, key = { it.first }) { (lbl, prompt) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(accent.copy(alpha = 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                                .clickable { onSendPrompt(prompt) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(lbl, color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             // Bottom Chat Composer Bar
             Column(
                 modifier = Modifier
@@ -8466,6 +8157,22 @@ private fun AiRecommendedMovieCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (pick.matchScore >= 70) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF163022))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "${pick.matchScore}%",
+                            color = Color(0xFF4ADE80),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
                 if (pick.vibeTag.isNotBlank()) {
                     Box(
                         modifier = Modifier
