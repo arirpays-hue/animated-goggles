@@ -629,7 +629,11 @@ object OmniBeatSeriesRepository {
             }
         }
 
-        collected.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
+        OmniBeatCatalogFilterEngine.rankAndFilterSearchResults(
+            items = collected,
+            query = cleanQ,
+            isSeriesSearch = true
+        )
     }
 
     suspend fun fetchSeriesDetails(series: MovieItem, source: MovieSourceSite): SeriesDetailData = withContext(Dispatchers.IO) {
@@ -658,7 +662,6 @@ object OmniBeatSeriesRepository {
                 .take(10)
         }.orEmpty()
 
-        val requiresLogin = html?.let { DooPlayMoviesRepository.detectLoginWall(it) } ?: false
         var imdbId = html?.let { DooPlayMoviesRepository.extractImdbId(it) }.orEmpty()
         var tmdbId = html?.let { DooPlayMoviesRepository.extractTmdbId(it) }.orEmpty()
 
@@ -724,7 +727,6 @@ object OmniBeatSeriesRepository {
             )
         )
 
-        val loggedIn = DooPlayMoviesRepository.isLoggedIntoSource(source)
         SeriesDetailData(
             series = enrichedSeries,
             synopsis = synopsis,
@@ -735,7 +737,7 @@ object OmniBeatSeriesRepository {
             imdbId = imdbId,
             tmdbId = tmdbId,
             originalTitle = originalTitle,
-            requiresSourceLogin = requiresLogin && !loggedIn
+            requiresSourceLogin = false
         )
     }
 
@@ -787,15 +789,11 @@ object OmniBeatSeriesRepository {
 
         val resolvedServers = mutableListOf<MovieServerOption>()
         var epSubs: List<MovieSubtitleTrack> = emptyList()
-        var epRequiresLogin = seriesDetail.requiresSourceLogin
-        var epHasVisibleDrive = false
 
         // 1. Scrape episode page on the active source if we have an episode URL
         if (episode.pageUrl.isNotBlank() && OmniBeatSecurityGuard.isSafePublicHttpUrl(episode.pageUrl)) {
             val epHtml = DooPlayMoviesRepository.httpGet(episode.pageUrl, referer = series.pageUrl)
             if (epHtml != null) {
-                epRequiresLogin = DooPlayMoviesRepository.detectLoginWall(epHtml)
-                epHasVisibleDrive = epHtml.contains("מחפש קישורים ב") || epHtml.contains("drive.google.com/file/d/", true)
 
                 DooPlayMoviesRepository.extractDirectDriveAndStreamLinks(epHtml, base).forEach { srv ->
                     if (resolvedServers.none {
@@ -857,25 +855,7 @@ object OmniBeatSeriesRepository {
             }
         }
 
-        // 3. Offscreen headless source extractor fallback (never exposes source website!)
-        val loggedIn = DooPlayMoviesRepository.isLoggedIntoSource(source)
-        if (!hasDirectHebrewSource && episode.pageUrl.isNotBlank() && (loggedIn || epHasVisibleDrive || resolvedServers.isEmpty())) {
-            val headlessOpt = MovieServerOption(
-                id = "headless_tv_extractor_s${sNum}e${eNum}",
-                label = "שרת מקור (עברית)",
-                quality = "HD",
-                langLabel = "עברית",
-                embedUrl = episode.pageUrl,
-                isHeadlessPageExtractor = true
-            )
-            if (loggedIn && !epRequiresLogin) {
-                resolvedServers.add(0, headlessOpt)
-            } else {
-                resolvedServers.add(headlessOpt)
-            }
-        }
-
-        val filteredServers = OmniBeatServerHealthEngine.filterAndRankServers(
+        val filterRes = OmniBeatServerHealthEngine.filterAndRankServersDetailed(
             servers = resolvedServers,
             referer = epPageUrl,
             sourceBaseUrl = base
@@ -887,15 +867,16 @@ object OmniBeatSeriesRepository {
             durationLabel = episode.runtimeLabel,
             cast = seriesDetail.cast,
             genres = seriesDetail.genres,
-            servers = filteredServers,
+            servers = filterRes.servers,
             detectedSubtitles = epSubs,
-            requiresSourceLogin = epRequiresLogin && !hasDirectHebrewSource && !loggedIn,
+            requiresSourceLogin = false,
             imdbId = seriesDetail.imdbId,
             tmdbId = seriesDetail.tmdbId,
             originalTitle = seriesDetail.originalTitle,
             isFallbackWebPageOnly = directTvEmbeds.isEmpty() && !hasDirectHebrewSource,
             seasonNumber = sNum,
-            episodeNumber = eNum
+            episodeNumber = eNum,
+            filteredServersCount = filterRes.filteredOutCount
         )
     }
 
@@ -912,111 +893,53 @@ object OmniBeatSeriesRepository {
         val bestImdbFirst = imdbId.ifBlank { tmdbId }
         if (bestAnyId.isBlank()) return out
 
-        out.add(
-            MovieServerOption(
-                id = "tv_vidsrcme_${bestImdbFirst}_${s}_$e",
-                label = "שרת ישיר 1 (VidSrc ME)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrcme.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he"
-            )
-        )
-        if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "tv_pstream_${tmdbId}_${s}_$e",
-                    label = "שרת ישיר ${out.size + 1} (PStream HD)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://iframe.pstream.org/embed/tmdb-tv-$tmdbId/$s/$e"
+        fun addSrv(id: String, name: String, url: String, langLabel: String = "נגן ישיר") {
+            if (url.isNotBlank() && out.none { it.embedUrl.equals(url, ignoreCase = true) }) {
+                out.add(
+                    MovieServerOption(
+                        id = id,
+                        label = "שרת ישיר ${out.size + 1} ($name)",
+                        quality = "HD",
+                        langLabel = langLabel,
+                        embedUrl = url
+                    )
                 )
-            )
+            }
         }
-        out.add(
-            MovieServerOption(
-                id = "tv_autoembed_${bestAnyId}_${s}_$e",
-                label = "שרת ישיר ${out.size + 1} (AutoEmbed)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://player.autoembed.cc/embed/tv/$bestAnyId/$s/$e"
-            )
-        )
+
+        addSrv("tv_vidsrcme_${bestImdbFirst}_${s}_$e", "VidSrc ME", "https://vidsrcme.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he")
         if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "tv_vidfast_${tmdbId}_${s}_$e",
-                    label = "שרת ישיר ${out.size + 1} (VidFast)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidfast.pro/tv/$tmdbId/$s/$e?autoPlay=true"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "tv_vidlink_${tmdbId}_${s}_$e",
-                    label = "שרת ישיר ${out.size + 1} (VidLink)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidlink.pro/tv/$tmdbId/$s/$e"
-                )
-            )
+            addSrv("tv_pstream_${tmdbId}_${s}_$e", "PStream HD", "https://iframe.pstream.org/embed/tmdb-tv-$tmdbId/$s/$e")
+            addSrv("tv_vidfast_${tmdbId}_${s}_$e", "VidFast Pro", "https://vidfast.pro/tv/$tmdbId/$s/$e?autoPlay=true")
+            addSrv("tv_videasy_${tmdbId}_${s}_$e", "Videasy HD", "https://player.videasy.net/tv/$tmdbId/$s/$e")
+            addSrv("tv_vidlink_${tmdbId}_${s}_$e", "VidLink Pro", "https://vidlink.pro/tv/$tmdbId/$s/$e")
         }
-        out.add(
-            MovieServerOption(
-                id = "tv_vidsrcto_${bestAnyId}_${s}_$e",
-                label = "שרת ישיר ${out.size + 1} (VidSrc TO)",
-                quality = "HD",
-                langLabel = "נגן ישיר",
-                embedUrl = "https://vidsrc.to/embed/tv/$bestAnyId/$s/$e"
-            )
-        )
+        addSrv("tv_autoembed_${bestAnyId}_${s}_$e", "AutoEmbed", "https://player.autoembed.cc/embed/tv/$bestAnyId/$s/$e")
         if (tmdbId.isNotBlank()) {
-            out.add(
-                MovieServerOption(
-                    id = "tv_vidsrccc_${tmdbId}_${s}_$e",
-                    label = "שרת ישיר ${out.size + 1} (VidSrc CC)",
-                    quality = "HD",
-                    langLabel = "נגן ישיר",
-                    embedUrl = "https://vidsrc.cc/v2/embed/tv/$tmdbId/$s/$e"
-                )
-            )
-            out.add(
-                MovieServerOption(
-                    id = "tv_moviesapi_${tmdbId}_${s}_$e",
-                    label = "שרת ישיר ${out.size + 1} (MoviesAPI)",
-                    quality = "HD",
-                    langLabel = "גיבוי",
-                    embedUrl = "https://moviesapi.club/tv/$tmdbId-$s-$e"
-                )
-            )
+            addSrv("tv_rivestream_${tmdbId}_${s}_$e", "RiveStream", "https://rivestream.org/embed?type=tv&id=$tmdbId&season=$s&episode=$e")
+            addSrv("tv_vixsrc_${tmdbId}_${s}_$e", "VixSrc HD", "https://vixsrc.to/tv/$tmdbId/$s/$e")
+            addSrv("tv_111movies_${tmdbId}_${s}_$e", "111Movies HD", "https://111movies.com/tv/$tmdbId/$s/$e")
+            addSrv("tv_vidsrccc_${tmdbId}_${s}_$e", "VidSrc CC", "https://vidsrc.cc/v2/embed/tv/$tmdbId/$s/$e")
+            addSrv("tv_vidjoy_${tmdbId}_${s}_$e", "VidJoy Pro", "https://vidjoy.pro/embed/tv/$tmdbId/$s/$e")
+            addSrv("tv_smashy_${tmdbId}_${s}_$e", "SmashyStream", "https://player.smashy.stream/tv/$tmdbId?s=$s&e=$e")
+            addSrv("tv_vidrock_${tmdbId}_${s}_$e", "VidRock HD", "https://vidrock.net/tv/$tmdbId/$s/$e")
         }
-        out.add(
-            MovieServerOption(
-                id = "tv_embedsu_${bestAnyId}_${s}_$e",
-                label = "שרת ישיר ${out.size + 1} (EmbedSU)",
-                quality = "HD",
-                langLabel = "גיבוי",
-                embedUrl = "https://embed.su/embed/tv/$bestAnyId/$s/$e"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "tv_vidsrcicu_${bestAnyId}_${s}_$e",
-                label = "שרת ישיר ${out.size + 1} (VidSrc ICU)",
-                quality = "HD",
-                langLabel = "גיבוי",
-                embedUrl = "https://vidsrc.icu/embed/tv/$bestAnyId/$s/$e"
-            )
-        )
-        out.add(
-            MovieServerOption(
-                id = "tv_vidsrcembed_${bestImdbFirst}_${s}_$e",
-                label = "שרת ישיר ${out.size + 1} (VidSrc Embed)",
-                quality = "HD",
-                langLabel = "גיבוי",
-                embedUrl = "https://vidsrc-embed.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he"
-            )
-        )
+        addSrv("tv_vidsrcto_${bestAnyId}_${s}_$e", "VidSrc TO", "https://vidsrc.to/embed/tv/$bestAnyId/$s/$e")
+        val multiEmbedUrl = buildString {
+            append("https://multiembed.mov/directstream.php?video_id=").append(bestImdbFirst)
+            if (!bestImdbFirst.startsWith("tt")) append("&tmdb=1")
+            append("&s=").append(s).append("&e=").append(e)
+        }
+        addSrv("tv_multiembed_${bestImdbFirst}_${s}_$e", "MultiEmbed", multiEmbedUrl, "גיבוי")
+        addSrv("tv_2embed_${bestImdbFirst}_${s}_$e", "2Embed HD", "https://www.2embed.cc/embedtv/$bestImdbFirst&s=$s&e=$e", "גיבוי")
+        if (tmdbId.isNotBlank()) {
+            addSrv("tv_vidsrcvip_${tmdbId}_${s}_$e", "VidSrc VIP", "https://vidsrc.vip/embed/tv/$tmdbId/$s/$e", "גיבוי")
+            addSrv("tv_moviesapi_${tmdbId}_${s}_$e", "MoviesAPI", "https://moviesapi.club/tv/$tmdbId-$s-$e", "גיבוי")
+        }
+        addSrv("tv_embedsu_${bestAnyId}_${s}_$e", "EmbedSU", "https://embed.su/embed/tv/$bestAnyId/$s/$e", "גיבוי")
+        addSrv("tv_vidsrcicu_${bestAnyId}_${s}_$e", "VidSrc ICU", "https://vidsrc.icu/embed/tv/$bestAnyId/$s/$e", "גיבוי")
+        addSrv("tv_vidsrcxyz_${bestImdbFirst}_${s}_$e", "VidSrc XYZ", "https://vidsrc.xyz/embed/tv/$bestImdbFirst/$s/$e", "גיבוי")
+        addSrv("tv_vidsrcembed_${bestImdbFirst}_${s}_$e", "VidSrc Embed", "https://vidsrc-embed.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he", "גיבוי")
         return out
     }
 
@@ -1572,9 +1495,9 @@ object OmniBeatAiSeriesEngine {
 
     private val aiHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(9, TimeUnit.SECONDS)
-            .readTimeout(16, TimeUnit.SECONDS)
-            .callTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(14, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -1585,12 +1508,14 @@ object OmniBeatAiSeriesEngine {
         val searchQuery: String,
         val altSearchQuery: String,
         val reason: String,
-        val vibeTag: String
+        val vibeTag: String,
+        val matchScore: Int = 88
     )
 
     private data class Plan(
         val reply: String,
         val genreKeys: List<String>,
+        val excludedGenres: Set<String>,
         val picks: List<RawPick>,
         val usedCloudAi: Boolean
     )
@@ -1606,6 +1531,10 @@ object OmniBeatAiSeriesEngine {
         isEn: Boolean
     ): AiMovieChatMessage = withContext(Dispatchers.IO) {
         val cleanMsg = userMessage.trim()
+        val validGenreKeys = OmniBeatSeriesGenres.map { it.key }.toSet()
+        val intent = OmniBeatAiQueryAnalyzer.analyze(cleanMsg, validGenreKeys)
+        val tasteGenres = OmniBeatAiQueryAnalyzer.inferTasteProfileGenres(likedSeries, watchlist, validGenreKeys)
+
         val effectivePrompt = when {
             cleanMsg.isNotBlank() && mood != null ->
                 if (isEn) "[Mood: ${mood.labelEn}] $cleanMsg" else "[מצב רוח: ${mood.labelHe}] $cleanMsg"
@@ -1618,10 +1547,17 @@ object OmniBeatAiSeriesEngine {
             .flatMap { it.picks }
             .mapNotNull { it.movie?.pageUrl?.trimEnd('/')?.lowercase() }
             .toSet()
+        val previouslyShownTitles = history
+            .flatMap { it.picks }
+            .map { normKey(it.title) }
+            .filter { it.isNotBlank() }
+            .toSet()
 
         val cloudPlan = queryCloudSeriesAi(
             effectivePrompt = effectivePrompt,
             mood = mood,
+            intent = intent,
+            tasteGenres = tasteGenres,
             history = history,
             catalogSeries = catalogSeries,
             likedSeries = likedSeries,
@@ -1632,16 +1568,21 @@ object OmniBeatAiSeriesEngine {
         val plan = cloudPlan ?: buildLocalSmartPlan(
             mood = mood,
             userMessage = cleanMsg,
+            intent = intent,
+            tasteGenres = tasteGenres,
             catalogSeries = catalogSeries,
             previouslyShownUrls = previouslyShownUrls,
+            previouslyShownTitles = previouslyShownTitles,
             isEn = isEn
         )
 
         val resolved = resolvePicksToCatalog(
             source = source,
             plan = plan,
+            intent = intent,
             catalogSeries = catalogSeries,
             previouslyShownUrls = previouslyShownUrls,
+            previouslyShownTitles = previouslyShownTitles,
             isEn = isEn
         )
 
@@ -1658,6 +1599,8 @@ object OmniBeatAiSeriesEngine {
     private fun queryCloudSeriesAi(
         effectivePrompt: String,
         mood: MovieMoodPreset?,
+        intent: AiQueryIntent,
+        tasteGenres: List<String>,
         history: List<AiMovieChatMessage>,
         catalogSeries: List<MovieItem>,
         likedSeries: List<MovieItem>,
@@ -1665,25 +1608,41 @@ object OmniBeatAiSeriesEngine {
         isEn: Boolean
     ): Plan? {
         val langRule = if (isEn) "Respond in concise natural English." else "Respond in natural friendly Israeli Hebrew (עברית טבעית וזורמת)."
-        val catalogPreview = catalogSeries.take(36).joinToString(" | ") { m ->
-            val y = if (m.year.isNotBlank()) " (${m.year})" else ""
-            val g = if (m.genres.isNotEmpty()) " [${m.genres.take(2).joinToString(",")}]" else ""
-            "${m.title}$y$g"
-        }
+        val catalogPreview = catalogSeries
+            .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, intent.excludedGenres) }
+            .take(40)
+            .joinToString(" | ") { m ->
+                val y = if (m.year.isNotBlank()) " (${m.year})" else ""
+                val r = if (m.rating.isNotBlank()) " ★${m.rating}" else ""
+                val g = if (m.genres.isNotEmpty()) " [${m.genres.take(2).joinToString(",")}]" else ""
+                "${m.title}$y$r$g"
+            }
         val likedPreview = likedSeries.take(8).joinToString(", ") { it.title }
         val savedPreview = watchlist.take(6).joinToString(", ") { it.title }
         val validGenreList = OmniBeatSeriesGenres.filter { it.key != "all" }.joinToString(", ") { it.key }
 
         val systemPrompt = buildString {
-            append("You are OmniBeat's AI TV Series Concierge inside a streaming app. ")
+            append("You are OmniBeat's expert AI TV Series Concierge inside a streaming app. ")
             append(langRule).append(" ")
             append("Do NOT use emojis anywhere. ")
-            append("Recommend 4 to 5 genuine TV series (not movies) that truly belong to the user's requested genre, mood, or message. ")
-            append("CRITICAL RULE: NEVER recommend a show just because its title contains a word resembling the genre (for example, 'The Good Mothers'/'האימהות הטובות', 'Yummy Mummies', or a documentary with 'Horror Story' in the title are NOT horror series). ")
-            append("Only pick from the loaded catalog sample if those shows GENUINELY match the requested genre/mood — never force-pick unrelated titles from the sample. ")
+            append("Recommend 5 genuine TV series (NOT movies) that accurately match the user's exact request, mood, era, and constraints. ")
+            append("Never repeat series already recommended earlier in this conversation. ")
+            append("CRITICAL RULE: NEVER recommend a show just because its title contains a word resembling a genre. ")
+            append("Only pick from the loaded catalog sample if those shows GENUINELY match the requested genre/mood — never force unrelated titles. ")
+            if (intent.excludedGenres.isNotEmpty()) {
+                append("STRICT EXCLUSION — DO NOT recommend any series from these genres: ")
+                    .append(intent.excludedGenres.joinToString(", ")).append(". ")
+            }
+            if (intent.minYear > 0) append("Prefer series premiered in ${intent.minYear} or later. ")
+            if (intent.maxYear > 0) append("Prefer classic series from ${intent.maxYear} or earlier. ")
+            if (intent.wantsHighRating) append("Prioritize critically acclaimed high-rated series (IMDb 8.0+). ")
+            if (intent.likeTitle.isNotBlank()) {
+                append("The user specifically wants series similar in tone/style/themes to: '${intent.likeTitle}'. ")
+            }
             append("Return ONLY valid raw JSON (no markdown fences) in this exact schema: ")
-            append("""{"reply":"short 1-2 sentence response","genres":["genre_key"],"picks":[{"title":"Series Title","searchQuery":"exact title to search","altSearchQuery":"English or Hebrew alternate title","reason":"short 1-line reason","vibeTag":"2-3 word vibe"}]}""")
+            append("""{"reply":"short 1-2 sentence response","genres":["genre_key"],"picks":[{"title":"Series Title","searchQuery":"exact Hebrew or primary title","altSearchQuery":"exact English title","reason":"specific 1-line reason","vibeTag":"2-3 word vibe","matchScore":94}]}""")
             append("\nValid genre keys: ").append(validGenreList)
+            if (tasteGenres.isNotEmpty()) append("\nUser taste affinity: ").append(tasteGenres.joinToString(", "))
             if (likedPreview.isNotBlank()) append("\nUser liked series: ").append(likedPreview)
             if (savedPreview.isNotBlank()) append("\nUser watchlist: ").append(savedPreview)
             if (catalogPreview.isNotBlank()) append("\nLoaded catalog sample: ").append(catalogPreview)
@@ -1704,25 +1663,8 @@ object OmniBeatAiSeriesEngine {
             put(JSONObject().apply { put("role", "user"); put("content", effectivePrompt.take(500)) })
         }
 
-        val bodyObj = JSONObject().apply {
-            put("model", "openai")
-            put("messages", messagesArr)
-            put("temperature", 0.72)
-            put("jsonMode", true)
-        }
-
-        val rawResponse = runCatching {
-            val req = Request.Builder()
-                .url("https://text.pollinations.ai/openai")
-                .post(bodyObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                .header("Accept", "application/json, text/plain")
-                .build()
-            aiHttp.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                resp.body?.string()
-            }
-        }.getOrNull() ?: return null
+        val rawResponse = OmniBeatAiQueryAnalyzer.queryPollinationsWithFailover(aiHttp, messagesArr, temperature = 0.68)
+            ?: return null
 
         val textContent = runCatching {
             val trimmed = rawResponse.trim()
@@ -1750,10 +1692,11 @@ object OmniBeatAiSeriesEngine {
             if (gArr != null) {
                 for (i in 0 until gArr.length()) {
                     val gk = gArr.optString(i).trim().lowercase()
-                    if (gk in validKeys && gk != "all") genres.add(gk)
+                    if (gk in validKeys && gk != "all" && gk !in intent.excludedGenres) genres.add(gk)
                 }
             }
-            if (genres.isEmpty() && mood != null) genres.addAll(mood.genreKeys)
+            if (genres.isEmpty()) genres.addAll(intent.wantedGenres.filterNot { it in intent.excludedGenres })
+            if (genres.isEmpty() && mood != null) genres.addAll(mood.genreKeys.filterNot { it in intent.excludedGenres })
 
             val picks = mutableListOf<RawPick>()
             val pArr = obj.optJSONArray("picks")
@@ -1766,13 +1709,15 @@ object OmniBeatAiSeriesEngine {
                     val alt = p.optString("altSearchQuery").trim()
                     val reason = p.optString("reason").trim().replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), "").trim()
                     val vibe = p.optString("vibeTag").trim().replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), "").trim()
-                    picks.add(RawPick(title, sq, alt, reason, vibe))
+                    val score = p.optInt("matchScore", 92 - (i * 2)).coerceIn(72, 99)
+                    picks.add(RawPick(title, sq, alt, reason, vibe, score))
                 }
             }
             if (reply.isBlank() && picks.isEmpty()) return@runCatching null
             Plan(
                 reply = reply.ifBlank { if (isEn) "Here are TV series picks for your mood:" else "הנה כמה סדרות שבחרתי בדיוק למצב הרוח שלך:" },
                 genreKeys = genres.distinct().take(2),
+                excludedGenres = intent.excludedGenres,
                 picks = picks,
                 usedCloudAi = true
             )
@@ -1782,119 +1727,124 @@ object OmniBeatAiSeriesEngine {
     private fun buildLocalSmartPlan(
         mood: MovieMoodPreset?,
         userMessage: String,
+        intent: AiQueryIntent,
+        tasteGenres: List<String>,
         catalogSeries: List<MovieItem>,
         previouslyShownUrls: Set<String>,
+        previouslyShownTitles: Set<String>,
         isEn: Boolean
     ): Plan {
         val inferred = mood ?: OmniBeatSeriesMoods
+            .filter { preset -> preset.genreKeys.firstOrNull() !in intent.excludedGenres }
             .map { preset -> preset to preset.seedKeywords.count { kw -> DooPlayGenreResolver.containsWholeWord(userMessage, kw) } }
             .filter { it.second > 0 }
             .maxByOrNull { it.second }
             ?.first
 
         val detectedGenres = mutableListOf<String>()
-        fun hasAnyWord(vararg words: String): Boolean = words.any { DooPlayGenreResolver.containsWholeWord(userMessage, it) }
-
-        if (hasAnyWord("ישראלי", "ישראלית", "ישראליות", "israel", "israeli")) detectedGenres.add("israeli")
-        if (hasAnyWord("סייברפאנק", "חלל", "עתיד", "מדב", "מד״ב", "מדע בדיוני", "פנטזיה", "scifi", "sci-fi", "fantasy", "cyberpunk")) detectedGenres.add("scifi")
-        if (hasAnyWord("אקשן", "פעולה", "הרפתקאות", "קרב", "action", "adventure")) detectedGenres.add("action")
-        if (hasAnyWord("מצחיק", "מצחיקה", "קומדיה", "קומדיות", "סיטקום", "קליל", "צחוק", "comedy", "funny", "sitcom")) detectedGenres.add("comedy")
-        if (hasAnyWord("מתח", "מותחן", "מסתורין", "טוויסט", "טוויסטים", "בלש", "thriller", "mystery", "twist")) detectedGenres.add("thriller")
-        if (hasAnyWord("אימה", "מפחיד", "מפחידה", "זומבי", "זומבים", "רוחות", "שדים", "horror", "scary", "creepy")) detectedGenres.add("horror")
-        if (hasAnyWord("פשע", "מאפיה", "שוד", "crime")) detectedGenres.add("crime")
-        if (hasAnyWord("אנימציה", "אנימה", "מצויר", "מצוירים", "animation", "anime")) detectedGenres.add("animation")
-        if (hasAnyWord("משפחה", "ילדים", "family")) detectedGenres.add("family")
-        if (hasAnyWord("דרמה", "דרמות", "מרגש", "עמוק", "drama")) detectedGenres.add("drama")
-
-        val activePreset = inferred ?: OmniBeatSeriesMoods.first()
+        detectedGenres.addAll(intent.wantedGenres.filterNot { it in intent.excludedGenres })
+        if (detectedGenres.isEmpty() && inferred != null) {
+            detectedGenres.addAll(inferred.genreKeys.filterNot { it in intent.excludedGenres })
+        }
+        if (detectedGenres.isEmpty() && tasteGenres.isNotEmpty()) {
+            detectedGenres.addAll(tasteGenres.filterNot { it in intent.excludedGenres })
+        }
+        val activePreset = inferred ?: OmniBeatSeriesMoods.firstOrNull {
+            it.genreKeys.any { gk -> gk in detectedGenres }
+        } ?: OmniBeatSeriesMoods.first()
         if (detectedGenres.isEmpty()) {
-            detectedGenres.addAll(activePreset.genreKeys)
+            detectedGenres.addAll(activePreset.genreKeys.filterNot { it in intent.excludedGenres })
         }
 
         val picks = mutableListOf<RawPick>()
 
-        // Extract ONLY specific non-genre content tokens — NEVER match genre words like "אימה" against show titles!
-        val stopWords = setOf(
-            "בא", "לי", "סדרה", "סדרות", "משהו", "רוצה", "תמליץ", "תביא", "הצעות", "לפי", "מצב", "רוח",
-            "עם", "על", "של", "או", "גם", "בלי", "מאוד", "הכי", "טוב", "טובה", "טובות", "לערב", "עכשיו", "כמו", "בסגנון",
-            "want", "series", "show", "shows", "watch", "something", "good", "like", "with", "for", "me", "recommend"
-        )
-        val specificTopicTokens = userMessage
-            .replace(Regex("""[^\p{L}\p{N}\s'-]"""), " ")
-            .split(Regex("\\s+"))
-            .filter { it.length >= 2 }
-            .filterNot { tok ->
-                val l = tok.lowercase()
-                l in stopWords || l in DooPlayGenreResolver.GENRE_AND_MOOD_WORDS
-            }
-
         val scored = catalogSeries
             .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
+            .filterNot { normKey(it.title) in previouslyShownTitles }
+            .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, intent.excludedGenres) }
             .map { m ->
                 var score = 0
                 var hasGenuineMatch = false
-                // Match detected genres ONLY against verified m.genres metadata (NEVER against title!)
                 if (detectedGenres.any { gk -> DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
-                    score += 32
+                    score += 36
                     hasGenuineMatch = true
                 }
-                // Match specific user topic tokens via whole-word matching
-                specificTopicTokens.forEach { tok ->
+                if (tasteGenres.any { gk -> gk !in intent.excludedGenres && DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
+                    score += 10
+                }
+                intent.specificTokens.forEach { tok ->
                     if (DooPlayGenreResolver.containsWholeWord(m.title, tok) ||
                         DooPlayGenreResolver.containsWholeWord(m.originalTitle, tok) ||
                         DooPlayGenreResolver.containsWholeWord(m.synopsis, tok)
                     ) {
-                        score += 28
+                        score += 30
                         hasGenuineMatch = true
                     }
                 }
                 if (hasGenuineMatch) {
-                    score += ((m.rating.toDoubleOrNull() ?: 0.0) * 2.0).toInt()
+                    val r = m.rating.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    score += (r * (if (intent.wantsHighRating) 4.0 else 2.2)).toInt()
+                    val y = m.year.take(4).toIntOrNull() ?: 0
+                    if (intent.minYear > 0 && y >= intent.minYear) score += 18
+                    if (intent.maxYear > 0 && y in 1900..intent.maxYear) score += 18
                 }
                 m to (if (hasGenuineMatch) score else 0)
             }
             .filter { it.second >= 28 }
             .sortedByDescending { it.second }
 
-        scored.take(2).forEach { (m, _) ->
+        scored.take(2).forEachIndexed { idx, (m, _) ->
             picks.add(
                 RawPick(
                     title = m.title,
                     searchQuery = m.title,
                     altSearchQuery = m.originalTitle,
                     reason = if (isEn) "Available now and matches what you asked for." else "זמינה לצפייה מיידית ומתאימה בדיוק למה שביקשת.",
-                    vibeTag = activePreset.label(isEn)
+                    vibeTag = activePreset.label(isEn),
+                    matchScore = (95 - idx * 3).coerceIn(80, 97)
                 )
             )
         }
 
-        activePreset.curatedTitles.shuffled().take(5).forEach { (he, en) ->
-            if (picks.none { it.title.equals(he, true) || it.altSearchQuery.equals(en, true) }) {
-                picks.add(
-                    RawPick(
-                        title = if (isEn) en else he,
-                        searchQuery = if (isEn) en else he,
-                        altSearchQuery = if (isEn) he else en,
-                        reason = if (isEn) "Top ${activePreset.labelEn.lowercase()} pick — ${activePreset.subtitleEn.lowercase()}."
-                        else "בחירה מעולה לאווירת ${activePreset.labelHe} — ${activePreset.subtitleHe}.",
-                        vibeTag = activePreset.label(isEn)
+        activePreset.curatedTitles
+            .filterNot { (he, en) -> normKey(he) in previouslyShownTitles || normKey(en) in previouslyShownTitles }
+            .shuffled()
+            .take(5)
+            .forEachIndexed { idx, (he, en) ->
+                if (picks.none { it.title.equals(he, true) || it.altSearchQuery.equals(en, true) }) {
+                    picks.add(
+                        RawPick(
+                            title = if (isEn) en else he,
+                            searchQuery = if (isEn) en else he,
+                            altSearchQuery = if (isEn) he else en,
+                            reason = if (isEn) "Top ${activePreset.labelEn.lowercase()} pick — ${activePreset.subtitleEn.lowercase()}."
+                            else "בחירה מעולה לאווירת ${activePreset.labelHe} — ${activePreset.subtitleHe}.",
+                            vibeTag = activePreset.label(isEn),
+                            matchScore = (92 - idx * 2).coerceIn(78, 95)
+                        )
                     )
-                )
+                }
             }
-        }
 
-        val reply = if (inferred != null) {
-            if (isEn) "Picked these series for ${inferred.labelEn}. Tap any series to browse seasons and episodes:"
-            else "בחרתי לך סדרות בול לאווירת ${inferred.labelHe}. לחץ על כל סדרה כדי לראות עונות ופרקים:"
-        } else {
-            if (isEn) "Here are tailored TV series matching your message:"
-            else "הנה המלצות סדרות מותאמות למה שכתבת:"
+        val reply = when {
+            intent.likeTitle.isNotBlank() -> if (isEn) {
+                "Picked series in the style of "${intent.likeTitle}". Tap any series to explore seasons:"
+            } else {
+                "בחרתי לך סדרות בסגנון של "${intent.likeTitle}". לחץ על כל סדרה כדי לראות עונות ופרקים:"
+            }
+            inferred != null -> if (isEn) {
+                "Picked these series for ${inferred.labelEn}. Tap any series to browse seasons and episodes:"
+            } else {
+                "בחרתי לך סדרות בול לאווירת ${inferred.labelHe}. לחץ על כל סדרה כדי לראות עונות ופרקים:"
+            }
+            else -> if (isEn) "Here are tailored TV series matching your message:" else "הנה המלצות סדרות מותאמות למה שכתבת:"
         }
 
         return Plan(
             reply = reply,
             genreKeys = detectedGenres.distinct().take(2),
-            picks = picks.take(5),
+            excludedGenres = intent.excludedGenres,
+            picks = picks.take(6),
             usedCloudAi = false
         )
     }
@@ -1902,44 +1852,53 @@ object OmniBeatAiSeriesEngine {
     private suspend fun resolvePicksToCatalog(
         source: MovieSourceSite,
         plan: Plan,
+        intent: AiQueryIntent,
         catalogSeries: List<MovieItem>,
         previouslyShownUrls: Set<String>,
+        previouslyShownTitles: Set<String>,
         isEn: Boolean
     ): List<AiMoviePick> = coroutineScope {
         val usedUrls = HashSet<String>(previouslyShownUrls)
 
-        val resolved = plan.picks.take(5).map { raw ->
+        val resolved = plan.picks.take(6).map { raw ->
             async(Dispatchers.IO) {
                 val localMatch = matchSeries(catalogSeries, raw.searchQuery, raw.altSearchQuery, usedUrls)
+                    ?.takeUnless { OmniBeatAiQueryAnalyzer.violatesExclusion(it, plan.excludedGenres) }
                 if (localMatch != null) {
                     return@async AiMoviePick(
                         title = localMatch.title,
                         reason = raw.reason.ifBlank { if (isEn) "Matched to your mood" else "מתאימה למצב הרוח שבחרת" },
                         vibeTag = raw.vibeTag,
                         searchQuery = raw.searchQuery,
-                        movie = localMatch
+                        movie = localMatch,
+                        matchScore = raw.matchScore
                     )
                 }
-                // STRICT title verification only — NEVER blindly grab s1.firstOrNull()!
-                val s1 = if (raw.searchQuery.isNotBlank()) OmniBeatSeriesRepository.searchSeries(source, raw.searchQuery) else emptyList()
-                val m1 = matchSeries(s1, raw.searchQuery, raw.altSearchQuery, usedUrls)
-                val finalSeries = m1 ?: if (raw.altSearchQuery.isNotBlank() && !raw.altSearchQuery.equals(raw.searchQuery, true)) {
-                    val s2 = OmniBeatSeriesRepository.searchSeries(source, raw.altSearchQuery)
-                    matchSeries(s2, raw.altSearchQuery, raw.searchQuery, usedUrls)
+                val qPrimary = raw.searchQuery.replace(Regex("""\s*\(\d{4}\)\s*$"""), "").trim()
+                val qAlt = raw.altSearchQuery.replace(Regex("""\s*\(\d{4}\)\s*$"""), "").trim()
+
+                val s1 = if (qPrimary.isNotBlank()) OmniBeatSeriesRepository.searchSeries(source, qPrimary) else emptyList()
+                val m1 = matchSeries(s1, qPrimary, qAlt, usedUrls)
+                    ?.takeUnless { OmniBeatAiQueryAnalyzer.violatesExclusion(it, plan.excludedGenres) }
+                val finalSeries = m1 ?: if (qAlt.isNotBlank() && !qAlt.equals(qPrimary, true)) {
+                    val s2 = OmniBeatSeriesRepository.searchSeries(source, qAlt)
+                    matchSeries(s2, qAlt, qPrimary, usedUrls)
+                        ?.takeUnless { OmniBeatAiQueryAnalyzer.violatesExclusion(it, plan.excludedGenres) }
                 } else null
 
                 AiMoviePick(
                     title = finalSeries?.title ?: raw.title,
                     reason = raw.reason.ifBlank { if (isEn) "Recommended for your mood" else "המלצה מותאמת למצב הרוח" },
                     vibeTag = raw.vibeTag,
-                    searchQuery = raw.searchQuery.ifBlank { raw.title },
-                    movie = finalSeries
+                    searchQuery = qPrimary.ifBlank { raw.title },
+                    movie = finalSeries,
+                    matchScore = raw.matchScore
                 )
             }
         }.awaitAll()
 
         val deduped = mutableListOf<AiMoviePick>()
-        val seenTitles = HashSet<String>()
+        val seenTitles = HashSet<String>(previouslyShownTitles)
         for (p in resolved) {
             val uKey = p.movie?.pageUrl?.trimEnd('/')?.lowercase()
             val tKey = normKey(p.title)
@@ -1949,11 +1908,19 @@ object OmniBeatAiSeriesEngine {
         }
 
         if (deduped.count { it.movie != null } < 4) {
-            val targetGenres = plan.genreKeys.mapNotNull { gk -> OmniBeatSeriesGenres.firstOrNull { it.key == gk } }
+            val targetGenres = plan.genreKeys
+                .filterNot { it in plan.excludedGenres }
+                .mapNotNull { gk -> OmniBeatSeriesGenres.firstOrNull { it.key == gk } }
                 .ifEmpty { listOf(OmniBeatSeriesGenres.first()) }
             for (g in targetGenres.take(2)) {
                 val list = OmniBeatSeriesRepository.fetchCatalog(source, g, page = 1)
-                for (m in list.shuffled()) {
+                    .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, plan.excludedGenres) }
+                    .let { arr ->
+                        if (intent.minYear > 0) arr.sortedByDescending { it.year.take(4).toIntOrNull() ?: 0 }
+                        else if (intent.wantsHighRating) arr.sortedByDescending { it.rating.replace(",", ".").toDoubleOrNull() ?: 0.0 }
+                        else arr.shuffled()
+                    }
+                for (m in list) {
                     val uKey = m.pageUrl.trimEnd('/').lowercase()
                     val tKey = normKey(m.title)
                     if (uKey in usedUrls || tKey in seenTitles) continue
@@ -1965,7 +1932,8 @@ object OmniBeatAiSeriesEngine {
                             reason = if (isEn) "Available now in ${g.labelEn}" else "זמינה לצפייה מיידית בקטגוריית ${g.labelHe}",
                             vibeTag = g.label(isEn),
                             searchQuery = m.title,
-                            movie = m
+                            movie = m,
+                            matchScore = 86
                         )
                     )
                     if (deduped.count { it.movie != null } >= 5) break
@@ -1974,7 +1942,8 @@ object OmniBeatAiSeriesEngine {
             }
         }
 
-        (deduped.filter { it.movie != null }.take(6) + deduped.filter { it.movie == null }.take(2))
+        (deduped.filter { it.movie != null }.sortedByDescending { it.matchScore }.take(6) +
+            deduped.filter { it.movie == null }.take(2))
     }
 
     private fun matchSeries(list: List<MovieItem>, q1: String, q2: String, excluded: Set<String>): MovieItem? {
@@ -1984,13 +1953,11 @@ object OmniBeatAiSeriesEngine {
         val k2 = normKey(q2)
         if (k1.isBlank() && k2.isBlank()) return null
 
-        // 1. Exact normalized match
         eligible.firstOrNull { m ->
             val mt = normKey(m.title); val mo = normKey(m.originalTitle)
             (k1.isNotBlank() && (mt == k1 || mo == k1)) || (k2.isNotBlank() && (mt == k2 || mo == k2))
         }?.let { return it }
 
-        // 2. Strict whole-word / token-overlap match (NEVER loose substring match!)
         return eligible.firstOrNull { m ->
             (q1.isNotBlank() && DooPlayGenreResolver.isStrictTitleMatch(m.title, m.originalTitle, q1)) ||
                 (q2.isNotBlank() && DooPlayGenreResolver.isStrictTitleMatch(m.title, m.originalTitle, q2))
