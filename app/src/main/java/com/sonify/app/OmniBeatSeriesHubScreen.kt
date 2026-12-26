@@ -107,11 +107,7 @@ fun OmniBeatSeriesHubScreen(
 
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
-    var showSourceLoginDialog by remember { mutableStateOf(false) }
-    var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
-    val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
-        DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
-    }
+    var catalogFilter by remember { mutableStateOf(CatalogFilterState()) }
 
     var showAiRecommender by remember { mutableStateOf(false) }
     var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
@@ -335,10 +331,6 @@ fun OmniBeatSeriesHubScreen(
             initialServerIndex = activePlayerServerIdx,
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
-            onRequestSourceLogin = {
-                activePlayerData = null
-                showSourceLoginDialog = true
-            },
             onClose = { activePlayerData = null }
         )
         return
@@ -369,8 +361,6 @@ fun OmniBeatSeriesHubScreen(
             SeriesSharedDialogsOverlay(
                 downloadOptionTarget = downloadOptionTarget,
                 pendingDeleteDownload = pendingDeleteDownload,
-                showSourceLoginDialog = showSourceLoginDialog,
-                activeSource = activeSource,
                 isEn = isEn,
                 onDismissDownloadOption = { downloadOptionTarget = null },
                 onStartDownload = { target, withSubs ->
@@ -389,18 +379,7 @@ fun OmniBeatSeriesHubScreen(
                     OmniBeatMoviesStore.deleteDownloadedMovie(context, rec.movie)
                     pendingDeleteDownload = null
                     transientBanner = if (isEn) "Deleted from device" else "הפרק נמחק מהמכשיר"
-                },
-                onLoginFinished = {
-                    showSourceLoginDialog = false
-                    sourceLoginRefreshTick++
-                    transientBanner = if (activeSource.isBuiltIn) {
-                        if (isEn) "Google account connected!" else "התחברת בהצלחה עם Google!"
-                    } else {
-                        if (isEn) "Connected to ${activeSource.name}" else "החיבור נשמר!"
-                    }
-                    openSeriesPage(currentSeries)
-                },
-                onDismissLogin = { showSourceLoginDialog = false }
+                }
             )
             return
         }
@@ -428,7 +407,6 @@ fun OmniBeatSeriesHubScreen(
             },
             onToggleLike = { OmniBeatSeriesStore.toggleLikedSeries(context, currentDetail?.series ?: currentSeries) },
             onToggleSave = { OmniBeatSeriesStore.toggleWatchlist(context, currentDetail?.series ?: currentSeries) },
-            onRequestSourceLogin = { showSourceLoginDialog = true },
             onOpenSeason = { season -> openedSeasonNumber = season.seasonNumber },
             onQuickContinueOrStart = {
                 val det = currentDetail ?: return@SeriesDetailFullScreen
@@ -445,8 +423,6 @@ fun OmniBeatSeriesHubScreen(
         SeriesSharedDialogsOverlay(
             downloadOptionTarget = downloadOptionTarget,
             pendingDeleteDownload = pendingDeleteDownload,
-            showSourceLoginDialog = showSourceLoginDialog,
-            activeSource = activeSource,
             isEn = isEn,
             onDismissDownloadOption = { downloadOptionTarget = null },
             onStartDownload = { target, withSubs ->
@@ -464,31 +440,25 @@ fun OmniBeatSeriesHubScreen(
             onConfirmDelete = { rec ->
                 OmniBeatMoviesStore.deleteDownloadedMovie(context, rec.movie)
                 pendingDeleteDownload = null
-            },
-            onLoginFinished = {
-                showSourceLoginDialog = false
-                sourceLoginRefreshTick++
-                transientBanner = if (activeSource.isBuiltIn) {
-                    if (isEn) "Google account connected!" else "התחברת בהצלחה עם Google!"
-                } else {
-                    if (isEn) "Connected to ${activeSource.name}" else "החיבור נשמר!"
-                }
-                openSeriesPage(currentSeries)
-            },
-            onDismissLogin = { showSourceLoginDialog = false }
+            }
         )
         return
     }
 
     // 5. Main Series Hub Browse Screen
-    val displayedSeries = when {
+    val rawDisplayedSeries = when {
         activeSection == SeriesHubSection.LIKED -> likedSeries
         activeSection == SeriesHubSection.WATCHLIST -> watchlist
         showSearchBar && hasSearched -> searchResults
         else -> catalogSeries
     }
-    val heroSeries = remember(catalogSeries, activeSection, hasSearched) {
-        if (activeSection == SeriesHubSection.DISCOVER && !hasSearched) catalogSeries.firstOrNull() else null
+    val displayedSeries = remember(rawDisplayedSeries, catalogFilter) {
+        OmniBeatCatalogFilterEngine.applyFiltersAndSort(rawDisplayedSeries, catalogFilter)
+    }
+    val heroSeries = remember(displayedSeries, activeSection, hasSearched, catalogFilter) {
+        if (activeSection == SeriesHubSection.DISCOVER && !hasSearched && !catalogFilter.hasActiveFilters) {
+            displayedSeries.firstOrNull()
+        } else null
     }
     val gridSeries = remember(displayedSeries, heroSeries) {
         if (heroSeries != null && displayedSeries.size > 1) displayedSeries.drop(1) else displayedSeries
@@ -575,13 +545,6 @@ fun OmniBeatSeriesHubScreen(
                     }
                     IconButton(onClick = { showDirectLinkDialog = true }) {
                         Icon(Icons.Rounded.Link, contentDescription = "Stream Link", tint = accent)
-                    }
-                    IconButton(onClick = { showSourceLoginDialog = true }) {
-                        Icon(
-                            if (isLoggedIntoActiveSource) Icons.Rounded.VerifiedUser else Icons.Rounded.PersonOutline,
-                            contentDescription = "Login",
-                            tint = if (isLoggedIntoActiveSource) accent else SpotifyWhite
-                        )
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
                         Icon(Icons.Rounded.Dns, contentDescription = "Sources", tint = SpotifyWhite)
@@ -720,6 +683,14 @@ fun OmniBeatSeriesHubScreen(
                         }
                     }
                 }
+            }
+
+            if (activeSection != SeriesHubSection.DOWNLOADS) {
+                OmniBeatCatalogFilterBar(
+                    filter = catalogFilter,
+                    isEn = isEn,
+                    onFilterChange = { catalogFilter = it }
+                )
             }
 
             // Main Feed
@@ -1135,8 +1106,6 @@ fun OmniBeatSeriesHubScreen(
     SeriesSharedDialogsOverlay(
         downloadOptionTarget = downloadOptionTarget,
         pendingDeleteDownload = pendingDeleteDownload,
-        showSourceLoginDialog = showSourceLoginDialog,
-        activeSource = activeSource,
         isEn = isEn,
         onDismissDownloadOption = { downloadOptionTarget = null },
         onStartDownload = { target, withSubs ->
@@ -1155,17 +1124,7 @@ fun OmniBeatSeriesHubScreen(
             OmniBeatMoviesStore.deleteDownloadedMovie(context, rec.movie)
             pendingDeleteDownload = null
             transientBanner = if (isEn) "Deleted from device" else "הפרק נמחק מהמכשיר"
-        },
-        onLoginFinished = {
-            showSourceLoginDialog = false
-            sourceLoginRefreshTick++
-            transientBanner = if (activeSource.isBuiltIn) {
-                if (isEn) "Google account connected!" else "התחברת בהצלחה עם Google!"
-            } else {
-                if (isEn) "Connected to ${activeSource.name}" else "החיבור נשמר!"
-            }
-        },
-        onDismissLogin = { showSourceLoginDialog = false }
+        }
     )
 }
 
@@ -1173,15 +1132,11 @@ fun OmniBeatSeriesHubScreen(
 private fun SeriesSharedDialogsOverlay(
     downloadOptionTarget: MovieDetailData?,
     pendingDeleteDownload: DownloadedMovieRecord?,
-    showSourceLoginDialog: Boolean,
-    activeSource: MovieSourceSite,
     isEn: Boolean,
     onDismissDownloadOption: () -> Unit,
     onStartDownload: (MovieDetailData, Boolean) -> Unit,
     onDismissDelete: () -> Unit,
-    onConfirmDelete: (DownloadedMovieRecord) -> Unit,
-    onLoginFinished: () -> Unit,
-    onDismissLogin: () -> Unit
+    onConfirmDelete: (DownloadedMovieRecord) -> Unit
 ) {
     downloadOptionTarget?.let { target ->
         MovieDownloadOptionsDialog(
@@ -1229,14 +1184,6 @@ private fun SeriesSharedDialogsOverlay(
         )
     }
 
-    if (showSourceLoginDialog) {
-        MovieSourceLoginDialog(
-            source = activeSource,
-            isEn = isEn,
-            onLoginFinished = onLoginFinished,
-            onDismiss = onDismissLogin
-        )
-    }
 }
 
 // =====================================================================
@@ -1257,7 +1204,6 @@ private fun SeriesDetailFullScreen(
     onBack: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
-    onRequestSourceLogin: () -> Unit,
     onOpenSeason: (SeriesSeason) -> Unit,
     onQuickContinueOrStart: () -> Unit,
     onSelectRelated: (MovieItem) -> Unit
@@ -1465,36 +1411,6 @@ private fun SeriesDetailFullScreen(
                         }
                     }
 
-                    if (detail != null && detail.requiresSourceLogin) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(accent.copy(alpha = 0.14f))
-                                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (isEn) "Direct servers ready! Or sign in with Google for Hebrew servers."
-                                else "שרתים ישירים מוכנים! או התחבר עם Google לשרתים בעברית.",
-                                color = SpotifyWhite,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            Button(
-                                onClick = onRequestSourceLogin,
-                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                                shape = RoundedCornerShape(50),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Text(if (isEn) "Sign In" else "התחבר", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                    }
                 }
             }
 
@@ -2682,8 +2598,28 @@ private fun OmniBeatAiSeriesRecommenderOverlay(
                                             }
                                         }
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (pick.vibeTag.isNotBlank()) {
-                                                Text(pick.vibeTag, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                if (pick.matchScore >= 70) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(Color(0xFF163022))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            "${pick.matchScore}%",
+                                                            color = Color(0xFF4ADE80),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.ExtraBold
+                                                        )
+                                                    }
+                                                }
+                                                if (pick.vibeTag.isNotBlank()) {
+                                                    Text(pick.vibeTag, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                             Text(pick.title, color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             if (pick.reason.isNotBlank()) {
@@ -2723,6 +2659,43 @@ private fun OmniBeatAiSeriesRecommenderOverlay(
                                 CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(18.dp))
                                 Text(if (isEn) "AI is picking series for you..." else "ה-AI בוחר סדרות שמתאימות בדיוק למצב הרוח שלך...", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+                    }
+                }
+            }
+
+            if (messages.isNotEmpty() && !isThinking) {
+                val quickRefinements = remember(isEn) {
+                    if (isEn) {
+                        listOf(
+                            "More like these" to "Give me 5 more different series like these",
+                            "2022+ Only" to "Only recent series from 2022 or newer",
+                            "Top Rated" to "Only top-rated prestige series (IMDb 8.0+)",
+                            "No Horror" to "Recommend great series without horror"
+                        )
+                    } else {
+                        listOf(
+                            "עוד סדרות" to "תן לי עוד 5 סדרות אחרות בסגנון הזה",
+                            "חדשות (2022+)" to "רק סדרות חדשות מ-2022 ומעלה",
+                            "דירוג גבוה" to "רק סדרות עם דירוג גבוה במיוחד",
+                            "בלי אימה" to "תמליץ על סדרות מעולות בלי אימה"
+                        )
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    items(quickRefinements, key = { it.first }) { (lbl, prompt) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(accent.copy(alpha = 0.14f))
+                                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                                .clickable { onSendPrompt(prompt) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(lbl, color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
