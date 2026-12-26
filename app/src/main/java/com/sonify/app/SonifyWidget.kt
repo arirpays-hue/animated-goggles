@@ -7,12 +7,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.*
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
+import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import androidx.palette.graphics.Palette
@@ -22,9 +25,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 object WidgetActionBridge {
     private const val PREF_NAME = "sonify_widget_state_v1"
+    private const val SHELF_HEIGHT_DP = 62f
 
     // Cohesive OmniBeat Default Liquid-Glass Palette (Pink -> Violet -> Cyan-Blue)
     private const val DEFAULT_CARD_START = 0xFF2B133D.toInt()
@@ -343,6 +348,57 @@ object WidgetActionBridge {
         }
     }
 
+    private fun resolveWidgetSizeDp(context: Context, options: Bundle): Pair<Float, Float> {
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            @Suppress("DEPRECATION")
+            val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+            if (!sizes.isNullOrEmpty()) {
+                val chosen = if (sizes.size == 1) {
+                    sizes[0]
+                } else if (isLandscape) {
+                    sizes.maxByOrNull { it.width } ?: sizes[0]
+                } else {
+                    sizes.minByOrNull { it.width } ?: sizes[0]
+                }
+                if (chosen.width > 0f && chosen.height > 0f) {
+                    return chosen.width.coerceIn(110f, 700f) to chosen.height.coerceIn(56f, 700f)
+                }
+            }
+        }
+
+        val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+        val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+        val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+
+        val wDp = if (isLandscape) {
+            (if (maxW > 0) maxW else minW).takeIf { it > 0 } ?: 320
+        } else {
+            (if (minW > 0) minW else maxW).takeIf { it > 0 } ?: 320
+        }
+        val hDp = if (isLandscape) {
+            (if (minH > 0) minH else maxH).takeIf { it > 0 } ?: 110
+        } else {
+            (if (maxH > 0) maxH else minH).takeIf { it > 0 } ?: 110
+        }
+        return wDp.toFloat().coerceIn(110f, 700f) to hDp.toFloat().coerceIn(56f, 700f)
+    }
+
+    private fun resolveWidgetCornerRadiusDp(context: Context): Float {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val sysDp = runCatching {
+                val resId = context.resources.getIdentifier("system_app_widget_background_radius", "dimen", "android")
+                if (resId != 0) {
+                    context.resources.getDimension(resId) / context.resources.displayMetrics.density
+                } else 0f
+            }.getOrDefault(0f)
+            if (sysDp > 0f) return sysDp.coerceIn(16f, 28f)
+        }
+        return 22f
+    }
+
     internal fun updateSingleWidget(
         context: Context,
         manager: AppWidgetManager,
@@ -350,8 +406,8 @@ object WidgetActionBridge {
         options: Bundle
     ) {
         ensureStateLoaded(context)
-        val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 72)
-        val isExpanded = minHeightDp >= 122
+        val (widthDp, heightDp) = resolveWidgetSizeDp(context, options)
+        val isExpanded = heightDp >= 122f
 
         val views = RemoteViews(context.packageName, R.layout.sonify_widget)
 
@@ -369,13 +425,28 @@ object WidgetActionBridge {
             defaultColors
         }
 
-        // 1. Cohesive Liquid-Glass rounded card background matched to the active palette (OmniBeat Default OR Song Palette)
+        // 1. Cohesive Liquid-Glass rounded card background rendered at the widget's TRUE aspect ratio
+        //    so corners remain perfectly circular and the rim/shelf never stretch or clip at any size!
+        val baseScale = 2.0f
+        val maxSideScale = 560f / maxOf(widthDp, heightDp)
+        val maxAreaScale = sqrt(200_000f / (widthDp * heightDp))
+        val pxPerDp = minOf(baseScale, maxSideScale, maxAreaScale).coerceAtLeast(1.0f)
+
+        val bgWidthPx = (widthDp * pxPerDp).toInt().coerceAtLeast(120)
+        val bgHeightPx = (heightDp * pxPerDp).toInt().coerceAtLeast(64)
+        val cornerDp = resolveWidgetCornerRadiusDp(context)
+        val maxSafeCornerPx = minOf(bgWidthPx, bgHeightPx) * 0.32f
+        val cornerPx = (cornerDp * pxPerDp).coerceIn(12f, maxSafeCornerPx)
+        val shelfHeightPx = if (isExpanded) (SHELF_HEIGHT_DP * pxPerDp) else 0f
+        val rimStrokePx = (1.35f * pxPerDp).coerceIn(1.5f, 3.0f)
+
         val bgBmp = renderWidgetCardBackground(
             colors = activeColors,
-            widthPx = 480,
-            heightPx = if (isExpanded) 230 else 110,
-            cornerPx = 28f,
-            withBottomShelf = isExpanded
+            widthPx = bgWidthPx,
+            heightPx = bgHeightPx,
+            cornerPx = cornerPx,
+            shelfHeightPx = shelfHeightPx,
+            rimStrokePx = rimStrokePx
         )
         views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
 
@@ -389,32 +460,35 @@ object WidgetActionBridge {
         views.setViewVisibility(R.id.widget_expanded_controls, if (isExpanded) View.VISIBLE else View.GONE)
         views.setViewVisibility(R.id.widget_shelf, if (isExpanded) View.VISIBLE else View.GONE)
 
-        // 4. Dynamic 3D Liquid-Glass Play/Pause Orb + Harmonized Prev/Next Controls
-        val playOrbExpandedBmp = renderDynamicPlayPauseOrb(
-            sizePx = 144,
-            isPlaying = lastPlaying,
-            startColor = activeColors.orbStart,
-            midColor = activeColors.orbMid,
-            endColor = activeColors.orbEnd
-        )
-        val playOrbCompactBmp = renderDynamicPlayPauseOrb(
-            sizePx = 116,
-            isPlaying = lastPlaying,
-            startColor = activeColors.orbStart,
-            midColor = activeColors.orbMid,
-            endColor = activeColors.orbEnd
-        )
+        // 4. Dynamic 3D Liquid-Glass Play/Pause Orb + Harmonized Prev/Next Controls (only render active mode to save IPC memory)
         val prevTint = withAlpha(blendColors(Color.WHITE, activeColors.orbStart, 0.16f), 236)
         val nextTint = withAlpha(blendColors(Color.WHITE, activeColors.orbEnd, 0.16f), 248)
         val prevBmp = renderSkipIcon(sizePx = 84, isNext = false, tint = prevTint)
         val nextBmp = renderSkipIcon(sizePx = 84, isNext = true, tint = nextTint)
 
-        views.setImageViewBitmap(R.id.widget_prev_compact, prevBmp)
-        views.setImageViewBitmap(R.id.widget_play_compact, playOrbCompactBmp)
-        views.setImageViewBitmap(R.id.widget_next_compact, nextBmp)
-        views.setImageViewBitmap(R.id.widget_prev_expanded, prevBmp)
-        views.setImageViewBitmap(R.id.widget_play_expanded, playOrbExpandedBmp)
-        views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
+        if (isExpanded) {
+            val playOrbExpandedBmp = renderDynamicPlayPauseOrb(
+                sizePx = 144,
+                isPlaying = lastPlaying,
+                startColor = activeColors.orbStart,
+                midColor = activeColors.orbMid,
+                endColor = activeColors.orbEnd
+            )
+            views.setImageViewBitmap(R.id.widget_prev_expanded, prevBmp)
+            views.setImageViewBitmap(R.id.widget_play_expanded, playOrbExpandedBmp)
+            views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
+        } else {
+            val playOrbCompactBmp = renderDynamicPlayPauseOrb(
+                sizePx = 116,
+                isPlaying = lastPlaying,
+                startColor = activeColors.orbStart,
+                midColor = activeColors.orbMid,
+                endColor = activeColors.orbEnd
+            )
+            views.setImageViewBitmap(R.id.widget_prev_compact, prevBmp)
+            views.setImageViewBitmap(R.id.widget_play_compact, playOrbCompactBmp)
+            views.setImageViewBitmap(R.id.widget_next_compact, nextBmp)
+        }
 
         // 5. Rounded Album Artwork (default placeholder matches OmniBeat's exact Pink -> Violet -> Blue palette!)
         val artBmp = if (artRaw != null) {
@@ -535,15 +609,18 @@ object WidgetActionBridge {
         widthPx: Int,
         heightPx: Int,
         cornerPx: Float,
-        withBottomShelf: Boolean
+        shelfHeightPx: Float,
+        rimStrokePx: Float
     ): Bitmap {
         val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val w = widthPx.toFloat()
         val h = heightPx.toFloat()
         val rect = RectF(0f, 0f, w, h)
-        val clipPath = Path().apply { addRoundRect(rect, cornerPx, cornerPx, Path.Direction.CW) }
-        canvas.clipPath(clipPath)
+        val glowRadius = maxOf(w, h) * 0.55f
+
+        // Render card fills inside an offscreen layer and mask with an anti-aliased rounded rect (zero jagged/clipped corners)
+        val layerId = canvas.saveLayer(rect, null)
 
         // 1. Rich 3-stop diagonal base gradient matching the active palette
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -559,7 +636,7 @@ object WidgetActionBridge {
         // 2. Soft ambient dual-corner Liquid-Glass glow pools (start top-left, end bottom-right)
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         glowPaint.shader = RadialGradient(
-            w * 0.14f, h * 0.14f, w * 0.52f,
+            w * 0.14f, h * 0.14f, glowRadius,
             intArrayOf(withAlpha(colors.orbStart, 72), withAlpha(colors.orbStart, 18), 0x00000000),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
@@ -567,16 +644,16 @@ object WidgetActionBridge {
         canvas.drawRect(rect, glowPaint)
 
         glowPaint.shader = RadialGradient(
-            w * 0.88f, h * 0.78f, w * 0.55f,
+            w * 0.88f, h * 0.78f, glowRadius,
             intArrayOf(withAlpha(colors.orbEnd, 68), withAlpha(colors.orbEnd, 16), 0x00000000),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(rect, glowPaint)
 
-        // 3. Harmonized translucent bottom quick-shortcuts shelf
-        if (withBottomShelf) {
-            val shelfTop = h * 0.63f
+        // 3. Harmonized translucent bottom quick-shortcuts shelf aligned exactly to widget_shelf height
+        if (shelfHeightPx > 0f) {
+            val shelfTop = (h - shelfHeightPx).coerceIn(h * 0.42f, h - 8f)
             val shelfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = withAlpha(blendColors(colors.cardMid, Color.BLACK, 0.72f), 112)
             }
@@ -589,16 +666,25 @@ object WidgetActionBridge {
                     floatArrayOf(0f, 0.5f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                strokeWidth = 1.5f
+                strokeWidth = (rimStrokePx * 0.8f).coerceAtLeast(1.2f)
             }
             canvas.drawLine(0f, shelfTop, w, shelfTop, dividerPaint)
         }
 
-        // 4. Subtle Liquid-Glass outer bevel rim around the card
-        val rimRect = RectF(1f, 1f, w - 1f, h - 1f)
+        // Smooth anti-aliased rounded corner mask
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, maskPaint)
+        canvas.restoreToCount(layerId)
+
+        // 4. Subtle Liquid-Glass outer bevel rim drawn cleanly inside bounds (never clipped at edges or corners)
+        val rimInset = rimStrokePx / 2f + 0.5f
+        val rimRect = RectF(rimInset, rimInset, w - rimInset, h - rimInset)
+        val rimCorner = (cornerPx - rimInset).coerceAtLeast(0f)
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2f
+            strokeWidth = rimStrokePx
             shader = LinearGradient(
                 0f, 0f, w, h,
                 intArrayOf(
@@ -610,22 +696,27 @@ object WidgetActionBridge {
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRoundRect(rimRect, cornerPx, cornerPx, rimPaint)
+        canvas.drawRoundRect(rimRect, rimCorner, rimCorner, rimPaint)
         return bmp
     }
 
     private fun renderRoundedSquareBitmap(src: Bitmap, sizePx: Int, cornerPx: Float): Bitmap {
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
-        val path = Path().apply { addRoundRect(rect, cornerPx, cornerPx, Path.Direction.CW) }
-        canvas.clipPath(path)
+        val layerId = canvas.saveLayer(rect, null)
 
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val minSide = minOf(src.width, src.height)
         val left = (src.width - minSide) / 2
         val top = (src.height - minSide) / 2
         canvas.drawBitmap(src, Rect(left, top, left + minSide, top + minSide), rect, paint)
+
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+        canvas.drawRoundRect(rect, cornerPx, cornerPx, maskPaint)
+        canvas.restoreToCount(layerId)
         return out
     }
 
@@ -856,12 +947,19 @@ object WidgetActionBridge {
         canvas.drawRoundRect(rect, cornerPx, cornerPx, bgPaint)
 
         // Subtle glass rim on placeholder tiles so they match the card & orb
+        val tileStroke = (sizePx * 0.018f).coerceAtLeast(1.2f)
+        val tileInset = tileStroke / 2f + 0.5f
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = (sizePx * 0.018f).coerceAtLeast(1.2f)
+            strokeWidth = tileStroke
             color = 0x3DFFFFFF
         }
-        canvas.drawRoundRect(RectF(1f, 1f, w - 1f, w - 1f), cornerPx, cornerPx, rimPaint)
+        canvas.drawRoundRect(
+            RectF(tileInset, tileInset, w - tileInset, w - tileInset),
+            (cornerPx - tileInset).coerceAtLeast(0f),
+            (cornerPx - tileInset).coerceAtLeast(0f),
+            rimPaint
+        )
 
         val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
         if (isHeart) {
