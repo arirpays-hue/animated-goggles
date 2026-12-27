@@ -63,6 +63,7 @@ private enum class LocalExtraSettingsPage {
     FEATURES,
     SPOTIFY_PREMIUM,
     ANDROID_AUTO,
+    MOVIE_DATA_SAVER,
     ABOUT
 }
 
@@ -87,7 +88,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val uiAccent = if (lgRuntime.isActive) lgRuntime.resolvedAccent else lgAccent()
     val onUiAccent = if (lgRuntime.isActive) lgRuntime.onResolvedAccent else Color.Black
     val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { LiquidGlassDesignStore.ensureLoaded(context) }
+    val movieDisplayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
+    LaunchedEffect(Unit) {
+        LiquidGlassDesignStore.ensureLoaded(context)
+        OmniBeatMoviesStore.ensureLoaded(context)
+    }
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
     val deviceAudioSpec = remember(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn) {
@@ -275,6 +280,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety, "st_app_diag"),
             SettingsSearchEntry("שיטת הורדת אודיו וחיבורים מקבילים", "Audio Download Method & Parallel Speed", "הורדה שיטת הורדה שיטות הורדה hls turbo micro burst ytdlp proxy הורדות מקבילות download method", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Download, "st_dl_method"),
             SettingsSearchEntry("מצב אופליין, חיסכון בנתונים והורדה בסלולר", "Offline Mode, Data Saver & Cellular Downloads", "אופליין offline חיסכון נתונים data saver סלולר הורדה", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CloudOff, "st_offline_data"),
+            SettingsSearchEntry(
+                titleHe = "חיסכון בנתונים בסרטים (שליטה בכל אפשרות או חזרה למצב רגיל)",
+                titleEn = "Movie Data Saver (Toggle Each Option or Return to Normal Mode)",
+                keywords = "חיסכון בנתונים בסרטים סרטים סדרות תעבורה גיגה דאטה סלולרי מצב רגיל ביטול חיסכון פוסטרים שרתים טעינה מקדימה 720p webview cache movie data saver movies series normal mode",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.Movie,
+                targetKey = "mds_top",
+                extraPage = LocalExtraSettingsPage.MOVIE_DATA_SAVER
+            ),
             SettingsSearchEntry("שימוש ברשת הישן (טעינה מלאה מראש / ביטול חיסכון נתונים חכם)", "Legacy Network Usage (Full Preload / Classic Network)", "שימוש ברשת הישן רשת ישנה טעינה מראש חיסכון נתונים חכם ביטול חיסכון דאטה גלישה legacy network classic preload data saver", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Sync, "st_legacy_network"),
             SettingsSearchEntry("מד שימוש בנתונים בזמן אמת ותקרת סלולר חודשית", "Live Data Usage Monitor & Monthly Cellular Limit", "מד נתונים שימוש דאטה גלישה סלולר wifi מכסה חודשית תקרה מגה גיגה data usage monitor cellular budget limit", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.NetworkCheck, "st_data_usage"),
             SettingsSearchEntry("סורק ומנקה כפילויות ושירים חסומים בכל הפלייליסטים", "Global Playlist Health & Duplicate Cleaner", "כפילויות כפול מנקה ניקוי סורק פלייליסטים חסומים duplicate cleaner playlist health remove duplicates", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_playlist_cleaner"),
@@ -504,6 +518,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
                     extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("OmniBeat Plus", "OmniBeat Plus")
                     extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
+                    extraPage == LocalExtraSettingsPage.MOVIE_DATA_SAVER -> str.t("חיסכון בנתונים בסרטים", "Movie Data Saver")
                     extraPage == LocalExtraSettingsPage.ABOUT -> str.t("אודות ועדכונים", "About & Updates")
                     else -> when (state.settingsSection) {
                         SettingsSection.ROOT -> str.settings
@@ -732,6 +747,35 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             vm = vm,
                             onOpenQuickDriveDeck = { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
                         )
+                    }
+                }
+
+                extraPage == LocalExtraSettingsPage.MOVIE_DATA_SAVER -> {
+                    SettingsAnchorBox("MOVIE_DATA_SAVER:mds_top", anchorYMap, highlightedAnchorKey) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            MovieDataSaverSettingsCategory(
+                                displayPrefs = movieDisplayPrefs,
+                                isEn = isEn,
+                                expandedByDefault = true,
+                                onStatusMessage = { msg -> vm.notifyStatus(msg) },
+                                onUpdateDisplayPrefs = { transform ->
+                                    OmniBeatMoviesStore.updateDisplayPrefs(context, transform)
+                                }
+                            )
+                            SettingsSectionCard(
+                                title = str.t("שקיפות מלאה • בלי למחוק אף תכונה", "Full Control • Zero Features Removed")
+                            ) {
+                                Text(
+                                    text = str.t(
+                                        "כל מנגנוני החיסכון פועלים בשקט ברקע (ללא פגיעה בהזרמה, הורדה, כתוביות, אוזניות או תצוגה). ניתן לכבות כל אפשרות בנפרד או ללחוץ על \"החזר למצב הרגיל\" כדי לבטל את כל מגבלות החיסכון מיידית.",
+                                        "All optimizations run silently without removing streaming, downloads, subtitles, headphone controls or display tools. Turn off any single option or tap \"Return to Normal Mode\" to restore full unthrottled behavior anytime."
+                                    ),
+                                    color = SpotifySubtle,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.5.sp
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1257,6 +1301,18 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API והתראות", "AI API, Lyrics & Notifications"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { navigateTo(SettingsSection.AI_NOTIFICATIONS) }
                         SettingsNavTile(Icons.Rounded.HighQuality, str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { navigateTo(SettingsSection.STORAGE_OFFLINE) }
+                        val movieSaverCount = movieDisplayPrefs.activeDataSaverOptionsCount
+                        val movieSaverSummary = when {
+                            movieSaverCount == 6 -> str.t("מופעל כברירת מחדל (6/6) • חוסך נתונים ברקע בלי לפגוע בנוחות", "Active by default (6/6) • Seamless background data savings")
+                            movieSaverCount > 0 -> str.t("מותאם אישית ($movieSaverCount/6 פעילים) • ניתן לכבות כל אפשרות בנפרד", "Custom ($movieSaverCount/6 active) • Control each option individually")
+                            else -> str.t("כבוי • מצב רגיל (ללא חיסכון בנתונים בסרטים)", "Off • Normal Mode (unrestricted movie data)")
+                        }
+                        SettingsNavTile(
+                            Icons.Rounded.Movie,
+                            str.t("חיסכון בנתונים בסרטים", "Movie Data Saver"),
+                            movieSaverSummary,
+                            isEn
+                        ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.MOVIE_DATA_SAVER, "mds_top") }
                         SettingsNavTile(Icons.Rounded.Headphones, str.t("התאמת סאונד למכשיר, שיפור AI וניגון", "Adaptive Device Sound, AI Enhance & Playback"), adaptiveAudioState.badge(isEn), isEn) { navigateTo(SettingsSection.PLAYBACK_AUDIO) }
                         SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים ושיפור מוזיקה ב-AI", "10-Band EQ & AI Sound Master"), eqSummary, isEn) { navigateTo(SettingsSection.EQUALIZER) }
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { navigateTo(SettingsSection.JAM_SOCIAL) }
@@ -1585,6 +1641,17 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("חיסכון בנתונים", "Data Saver"), str.t("מוריד איכות שמע ומכבה אנימציות Canvas", "Lowers audio bitrate & disables Canvas"), s.dataSaver) { vm.updateSettings(s.copy(dataSaver = it)) }
                         SettingsSwitchRow(str.t("הורדה דרך רשת סלולרית", "Download over Cellular"), str.t("מאפשר הורדות גם ללא Wi-Fi", "Allows downloads without Wi-Fi"), s.downloadUsingCellular) { vm.updateSettings(s.copy(downloadUsingCellular = it)) }
                     }
+
+                    SettingsNavTile(
+                        Icons.Rounded.Movie,
+                        str.t("חיסכון בנתונים בסרטים", "Movie Data Saver"),
+                        if (movieDisplayPrefs.isNormalMovieNetworkMode) {
+                            str.t("מצב רגיל • לחץ להפעלת אפשרויות חיסכון", "Normal Mode • Tap to enable saving options")
+                        } else {
+                            str.t("פעיל (${movieDisplayPrefs.activeDataSaverOptionsCount}/6) • שליטה בכל אפשרות או חזרה למצב רגיל", "Active (${movieDisplayPrefs.activeDataSaverOptionsCount}/6) • Toggle each option or Normal Mode")
+                        },
+                        isEn
+                    ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.MOVIE_DATA_SAVER, "mds_top") }
 
                     SettingsAnchorBox("STORAGE_OFFLINE:st_legacy_network", anchorYMap, highlightedAnchorKey) {
                         LegacyNetworkUsageSettingsCard(str = str, vm = vm)
