@@ -319,6 +319,7 @@ fun OmniBeatSeriesHubScreen(
             record = playingOffline,
             initialResumeSec = activeOfflineResumeSec,
             isEn = isEn,
+            onPauseMusicIfPlaying = onPauseMusicIfPlaying,
             onClose = { activeOfflineRecord = null }
         )
         return
@@ -339,6 +340,7 @@ fun OmniBeatSeriesHubScreen(
                     openedSeasonNumber = newSeason
                 }
             },
+            onPauseMusicIfPlaying = onPauseMusicIfPlaying,
             onClose = { activePlayerData = null }
         )
         return
