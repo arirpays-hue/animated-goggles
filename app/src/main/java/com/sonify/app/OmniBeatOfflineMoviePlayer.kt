@@ -277,7 +277,7 @@ fun OmniBeatOfflineMoviePlayer(
                     }
                     Lifecycle.Event.ON_STOP -> {
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
+                        OmniBeatDynamicAppIcon.onCinemaPlayerStopped(context)
                     }
                     Lifecycle.Event.ON_RESUME -> {
                         onPauseMusicIfPlaying()
