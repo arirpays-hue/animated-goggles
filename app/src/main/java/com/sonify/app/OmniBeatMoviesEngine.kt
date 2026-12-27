@@ -7477,7 +7477,12 @@ object OmniBeatLocalStreamProxy {
         pruneOldStreams()
         val token = OmniBeatSecurityGuard.generateSecureToken("d${tokenSeq.incrementAndGet()}")
         streamMap[token] = ProxyEntry(targetUrl = url, headers = headers, isHls = false)
-        prefetchExecutor.execute { warmHeadChunk(token, url, headers) }
+        val isGoogleCdn = url.contains("drive.usercontent.google.com", true) ||
+            url.contains("drive.google.com", true) ||
+            url.contains("googlevideo.com", true)
+        if (!isGoogleCdn) {
+            prefetchExecutor.execute { warmHeadChunk(token, url, headers) }
+        }
         return "http://127.0.0.1:$port/stream/$token"
     }
 
@@ -8303,6 +8308,39 @@ object OmniBeatAdaptiveStreamRouter {
         return "https://drive.usercontent.google.com/download"
     }
 
+    private fun buildCleanDriveHeaders(url: String, extraCookie: String = ""): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        map["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        map["Accept"] = "*/*"
+        map["Accept-Language"] = "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"
+        map["Referer"] = "https://drive.google.com/"
+        val cmCookie = runCatching {
+            val c1 = CookieManager.getInstance().getCookie(url).orEmpty()
+            val c2 = CookieManager.getInstance().getCookie("https://drive.google.com/").orEmpty()
+            listOf(c1, c2, extraCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
+        }.getOrDefault(extraCookie)
+        if (cmCookie.isNotBlank()) map["Cookie"] = cmCookie
+        return map
+    }
+
+    private fun extractAllHiddenFormInputs(html: String): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val inputTags = Regex("""<input\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)
+        val typeRe = Regex("""\btype=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val nameRe = Regex("""\bname=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val valRe = Regex("""\bvalue=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+        for (tag in inputTags) {
+            val raw = tag.value
+            val tp = typeRe.find(raw)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+            if (tp.isNotBlank() && tp != "hidden") continue
+            val nm = nameRe.find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (nm.isBlank()) continue
+            val vl = valRe.find(raw)?.groupValues?.getOrNull(1).orEmpty()
+            out[nm] = vl
+        }
+        return out
+    }
+
     private fun resolveGoogleDriveDirectDownloadUrl(
         fileId: String,
         resourceKey: String = ""
@@ -8315,7 +8353,7 @@ object OmniBeatAdaptiveStreamRouter {
         for (cand in candidates) {
             val res = runCatching {
                 val (sessionHttp, exportCookies) = newInMemoryCookieSession()
-                val baseHdrs = LinkedHashMap(buildHeaders("https://drive.google.com/", cand))
+                val baseHdrs = buildCleanDriveHeaders(cand)
                 val rb = Request.Builder().url(cand).header("Range", "bytes=0-4095")
                 baseHdrs.forEach { (k, v) -> rb.header(k, v) }
                 sessionHttp.newCall(rb.build()).execute().use { resp ->
@@ -8330,27 +8368,30 @@ object OmniBeatAdaptiveStreamRouter {
                             OmniBeatSecurityGuard.hasValidVideoMagicBytes(headBytes) ||
                             disp.contains(".mp4") || disp.contains(".mkv") || disp.contains(".webm") || disp.contains(".mov")
                         if (isVideo) {
-                            val mergedCookie = listOf(baseHdrs["Cookie"].orEmpty(), exportCookies()).filter { it.isNotBlank() }.joinToString("; ")
-                            if (mergedCookie.isNotBlank()) baseHdrs["Cookie"] = mergedCookie
-                            return@use (finalUrl to baseHdrs)
+                            val finalHdrs = buildCleanDriveHeaders(finalUrl, exportCookies())
+                            return@use (finalUrl to finalHdrs)
                         }
                     }
                     if (resp.isSuccessful && ct.contains("text/html")) {
-                        val html = String(readFirstBytes(resp.body, 64_000), Charsets.UTF_8)
-                        val uuid = extractHtmlHiddenInputValue(html, "uuid")
-                        val confirm = extractHtmlHiddenInputValue(html, "confirm").ifBlank { "t" }
-                        val atTok = extractHtmlHiddenInputValue(html, "at")
+                        val html = String(readFirstBytes(resp.body, 80_000), Charsets.UTF_8)
+                        val hiddenInputs = extractAllHiddenFormInputs(html)
                         val formAction = extractDriveDownloadFormAction(html)
-                        if (uuid.isNotBlank() || atTok.isNotBlank()) {
+                        if (hiddenInputs.isNotEmpty()) {
+                            hiddenInputs.putIfAbsent("id", fileId)
+                            hiddenInputs.putIfAbsent("export", "download")
+                            if (hiddenInputs["confirm"].isNullOrBlank()) hiddenInputs["confirm"] = "t"
+                            if (resourceKey.isNotBlank()) hiddenInputs.putIfAbsent("resourcekey", resourceKey)
                             val confirmedUrl = buildString {
-                                append(formAction).append("?id=").append(URLEncoder.encode(fileId, "UTF-8"))
-                                append("&export=download&confirm=").append(URLEncoder.encode(confirm, "UTF-8"))
-                                if (uuid.isNotBlank()) append("&uuid=").append(URLEncoder.encode(uuid, "UTF-8"))
-                                if (atTok.isNotBlank()) append("&at=").append(URLEncoder.encode(atTok, "UTF-8"))
-                                if (resourceKey.isNotBlank()) append("&resourcekey=").append(URLEncoder.encode(resourceKey, "UTF-8"))
+                                append(formAction).append("?")
+                                append(
+                                    hiddenInputs.entries.joinToString("&") { (k, v) ->
+                                        "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+                                    }
+                                )
                             }
+                            val vHdrs = buildCleanDriveHeaders(confirmedUrl, exportCookies())
                             val vReq = Request.Builder().url(confirmedUrl).header("Range", "bytes=0-4095").apply {
-                                baseHdrs.forEach { (k, v) -> header(k, v) }
+                                vHdrs.forEach { (k, v) -> header(k, v) }
                             }.build()
                             sessionHttp.newCall(vReq).execute().use { vResp ->
                                 val vCt = vResp.header("Content-Type").orEmpty().lowercase()
@@ -8363,9 +8404,9 @@ object OmniBeatAdaptiveStreamRouter {
                                         OmniBeatSecurityGuard.hasValidVideoMagicBytes(vBytes) ||
                                         vDisp.contains(".mp4") || vDisp.contains(".mkv") || vDisp.contains(".webm")
                                     if (vIsVideo) {
-                                        val mergedCookie = listOf(baseHdrs["Cookie"].orEmpty(), exportCookies()).filter { it.isNotBlank() }.joinToString("; ")
-                                        if (mergedCookie.isNotBlank()) baseHdrs["Cookie"] = mergedCookie
-                                        return@use (vResp.request.url.toString() to baseHdrs)
+                                        val finalTarget = vResp.request.url.toString()
+                                        val finalHdrs = buildCleanDriveHeaders(finalTarget, exportCookies())
+                                        return@use (finalTarget to finalHdrs)
                                     }
                                 }
                             }
@@ -8379,11 +8420,92 @@ object OmniBeatAdaptiveStreamRouter {
         return null
     }
 
+    private fun pickBestDriveMuxedStream(rawStreamMap: String): Pair<String, String>? {
+        val qualityRank = mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+        var bestUrl = ""
+        var bestRank = -1
+        var bestLabel = "HD"
+
+        rawStreamMap.split(",").forEach { entry ->
+            val pipeIdx = entry.indexOf('|')
+            val (itag, streamUrl) = if (pipeIdx > 0) {
+                entry.substring(0, pipeIdx).trim() to entry.substring(pipeIdx + 1).trim()
+            } else {
+                val sub = entry.split("&").associate { p ->
+                    p.substringBefore("=") to runCatching { java.net.URLDecoder.decode(p.substringAfter("=", ""), "UTF-8") }.getOrDefault("")
+                }
+                sub["itag"].orEmpty() to sub["url"].orEmpty()
+            }
+            if (streamUrl.startsWith("http", true)) {
+                val rankPair = qualityRank[itag]
+                if (rankPair != null && rankPair.first > bestRank) {
+                    bestRank = rankPair.first
+                    bestUrl = streamUrl
+                    bestLabel = rankPair.second
+                }
+            }
+        }
+        return if (bestUrl.isNotBlank()) (bestUrl to bestLabel) else null
+    }
+
     private fun resolveGoogleDriveVideoInfoStream(
         fileId: String,
         resourceKey: String = ""
     ): Triple<String, Map<String, String>, String>? {
         val rkParam = if (resourceKey.isNotBlank()) "&resourcekey=${URLEncoder.encode(resourceKey, "UTF-8")}" else ""
+        val previewUrl = if (resourceKey.isNotBlank()) {
+            "https://drive.google.com/file/d/$fileId/preview?resourcekey=${URLEncoder.encode(resourceKey, "UTF-8")}"
+        } else {
+            "https://drive.google.com/file/d/$fileId/preview"
+        }
+
+        // Strategy A: Parse Drive /preview HTML directly for embedded fmt_stream_map / googlevideo muxed URLs + DRIVE_STREAM cookie
+        runCatching {
+            val (sessionHttp, exportCookies) = newInMemoryCookieSession()
+            val hdrs = buildCleanDriveHeaders(previewUrl)
+            val req = Request.Builder().url(previewUrl).apply {
+                hdrs.forEach { (k, v) -> header(k, v) }
+            }.build()
+            sessionHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val rawHtml = resp.body?.string().orEmpty()
+                if (rawHtml.isBlank()) return@use null
+                val unescaped = rawHtml
+                    .replace("\\u003d", "=")
+                    .replace("\\u0026", "&")
+                    .replace("\\u0025", "%")
+                    .replace("\\/", "/")
+                val fmtMatch = Regex("""["']fmt_stream_map["']\s*[,:]\s*["']([^"']{30,})["']""").find(unescaped)
+                var bestPair = fmtMatch?.groupValues?.getOrNull(1)?.let { pickBestDriveMuxedStream(it) }
+                if (bestPair == null) {
+                    val gvRe = Regex("""https://[a-zA-Z0-9._-]*googlevideo\.com/videoplayback\?[^"'\s\\<>]+""")
+                    val qualityRank = mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+                    var topUrl = ""
+                    var topRank = -1
+                    var topLbl = "HD"
+                    for (m in gvRe.findAll(unescaped)) {
+                        val u = m.value
+                        if (u.contains("mime=audio", true) || u.contains("mime%3daudio", true)) continue
+                        val itag = Regex("""[?&]itag=(\d+)""").find(u)?.groupValues?.getOrNull(1).orEmpty()
+                        val rp = qualityRank[itag] ?: continue
+                        if (rp.first > topRank) {
+                            topRank = rp.first
+                            topUrl = u
+                            topLbl = rp.second
+                        }
+                    }
+                    if (topUrl.isNotBlank()) bestPair = topUrl to topLbl
+                }
+                if (bestPair != null) {
+                    val cookies = exportCookies()
+                    val streamHdrs = buildCleanDriveHeaders(bestPair.first, cookies)
+                    return@use Triple(bestPair.first, streamHdrs as Map<String, String>, bestPair.second)
+                }
+                null
+            }
+        }.getOrNull()?.let { return it }
+
+        // Strategy B: Legacy get_video_info endpoints
         val endpoints = listOf(
             "https://drive.google.com/get_video_info?docid=$fileId$rkParam",
             "https://docs.google.com/get_video_info?docid=$fileId$rkParam"
@@ -8391,7 +8513,7 @@ object OmniBeatAdaptiveStreamRouter {
         for (ep in endpoints) {
             val found = runCatching {
                 val (sessionHttp, exportCookies) = newInMemoryCookieSession()
-                val hdrs = LinkedHashMap(buildHeaders("https://drive.google.com/", ep))
+                val hdrs = buildCleanDriveHeaders(ep)
                 val req = Request.Builder().url(ep).apply {
                     hdrs.forEach { (k, v) -> header(k, v) }
                 }.build()
@@ -8407,36 +8529,9 @@ object OmniBeatAdaptiveStreamRouter {
                     val streamMap = params["fmt_stream_map"].orEmpty()
                         .ifBlank { params["url_encoded_fmt_stream_map"].orEmpty() }
                     if (streamMap.isBlank()) return@use null
-
-                    // Preference order: 37=1080p, 22=720p, 59=480p, 18=360p
-                    val qualityRank = mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
-                    var bestUrl = ""
-                    var bestRank = -1
-                    var bestLabel = "HD"
-
-                    streamMap.split(",").forEach { entry ->
-                        val pipeIdx = entry.indexOf('|')
-                        val (itag, streamUrl) = if (pipeIdx > 0) {
-                            entry.substring(0, pipeIdx).trim() to entry.substring(pipeIdx + 1).trim()
-                        } else {
-                            val sub = entry.split("&").associate { p ->
-                                p.substringBefore("=") to runCatching { java.net.URLDecoder.decode(p.substringAfter("=", ""), "UTF-8") }.getOrDefault("")
-                            }
-                            sub["itag"].orEmpty() to sub["url"].orEmpty()
-                        }
-                        if (streamUrl.startsWith("http", true)) {
-                            val (rank, lbl) = qualityRank[itag] ?: (0 to "HD")
-                            if (rank > bestRank) {
-                                bestRank = rank
-                                bestUrl = streamUrl
-                                bestLabel = lbl
-                            }
-                        }
-                    }
-                    if (bestUrl.isBlank()) return@use null
-                    val mergedCookie = listOf(hdrs["Cookie"].orEmpty(), exportCookies()).filter { it.isNotBlank() }.joinToString("; ")
-                    if (mergedCookie.isNotBlank()) hdrs["Cookie"] = mergedCookie
-                    Triple(bestUrl, hdrs as Map<String, String>, bestLabel)
+                    val bestPair = pickBestDriveMuxedStream(streamMap) ?: return@use null
+                    val streamHdrs = buildCleanDriveHeaders(bestPair.first, exportCookies())
+                    Triple(bestPair.first, streamHdrs as Map<String, String>, bestPair.second)
                 }
             }.getOrNull()
             if (found != null) return found
