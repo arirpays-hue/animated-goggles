@@ -151,14 +151,13 @@ private fun isMuxedGoogleVideoPlaybackUrl(url: String): Boolean {
 }
 
 private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
-    val isDrive = isGoogleDriveEmbedUrl(targetUrl)
     val allowCrossDomainCookies = needsCloudOrChallengeCookies(targetUrl)
     runCatching {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, allowCrossDomainCookies)
     }
-    // Strip Android WebView's `; wv)` token from UA so legitimate WAF/Cloudflare rules don't falsely trigger bot checks!
+    // Strip Android WebView's `; wv)` token from UA so Google Drive & streaming hosts render like native Mobile Chrome!
     val cleanMobileUa = DooPlayMoviesRepository.MOBILE_UA.replace("; wv)", ")")
     wv.settings.apply {
         textZoom = 100
@@ -167,11 +166,9 @@ private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
         displayZoomControls = false
         cacheMode = if (allowCrossDomainCookies) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
         databaseEnabled = allowCrossDomainCookies
-        // On Google Drive /preview, Desktop UA + useWideViewPort + loadWithOverviewMode renders a crisp
-        // proportional 1280px desktop player with zero giant overlapping mobile touch pills!
         useWideViewPort = true
         loadWithOverviewMode = true
-        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else cleanMobileUa
+        userAgentString = cleanMobileUa
     }
     wv.setInitialScale(0)
 }
@@ -844,50 +841,17 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             }
         };
 
-        var drivePlayClicked = false;
         function ensureDriveCleanViewport() {
             try {
                 var h = (location.hostname || '').toLowerCase();
                 if (h.indexOf('drive.google.com') === -1 && h.indexOf('docs.google.com') === -1) return;
-                var vp = document.querySelector('meta[name="viewport"]');
-                if (!vp) {
-                    vp = document.createElement('meta');
-                    vp.name = 'viewport';
-                    (document.head || document.documentElement).appendChild(vp);
-                }
-                var desired = 'width=1280, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
-                if (vp.getAttribute('content') !== desired) vp.setAttribute('content', desired);
+                // Only hide Drive's top-right Pop-out button; NEVER touch viewport meta or html/body layout!
                 if (!document.getElementById('__omni_drive_base_css')) {
                     var bst = document.createElement('style');
                     bst.id = '__omni_drive_base_css';
                     bst.textContent =
-                        'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}' +
                         '.ndfHFb-c4YZDc-Wrql6b, [aria-label="Pop-out"], [data-tooltip="Pop-out"], [aria-label*="חלון חדש"]{display:none !important;visibility:hidden !important;pointer-events:none !important;}';
                     (document.head || document.documentElement).appendChild(bst);
-                }
-            } catch(e) {}
-        }
-
-        function tryAutoStartDriveVideo() {
-            try {
-                var h = (location.hostname || '').toLowerCase();
-                if (drivePlayClicked || (h.indexOf('drive.google.com') === -1 && h.indexOf('docs.google.com') === -1)) return;
-                var v = findVideo();
-                if (v && (v.videoWidth || 0) > 0 && !v.paused) {
-                    drivePlayClicked = true;
-                    return;
-                }
-                var docs = collectDocs();
-                for (var d = 0; d < docs.length; d++) {
-                    var btns = docs[d].querySelectorAll('.ndfHFb-c4YZDc-aTv5jf-bVEB4e, .ytp-large-play-button, button[aria-label="Play" i], button[aria-label*="הפעל"], [role="button"][aria-label="Play" i]');
-                    for (var b = 0; b < btns.length; b++) {
-                        var rect = btns[b].getBoundingClientRect();
-                        if (rect.width >= 28 && rect.height >= 28) {
-                            drivePlayClicked = true;
-                            try { btns[b].click(); } catch(e) {}
-                            return;
-                        }
-                    }
                 }
             } catch(e) {}
         }
@@ -1155,7 +1119,6 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             if (window.__omniCinemaSession !== SESSION) return;
             ticks++;
             ensureDriveCleanViewport();
-            if (ticks >= 2 && ticks <= 12) tryAutoStartDriveVideo();
             scrubAdOverlays();
 
             var botState = detectBotChallenge();
@@ -1859,7 +1822,7 @@ fun OmniBeatMovieCinemaPlayer(
                     }
                     Lifecycle.Event.ON_STOP -> {
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
+                        OmniBeatDynamicAppIcon.onCinemaPlayerStopped(context)
                     }
                     Lifecycle.Event.ON_RESUME -> {
                         // Returning to an open movie (even after playing music from the Home-Screen Widget):
@@ -2560,7 +2523,11 @@ fun OmniBeatMovieCinemaPlayer(
             } else {
                 "contrast($c) saturate($s)"
             }
-            val js = """(function(){try{var st=document.getElementById('__omni_pic_flt');if(!st){st=document.createElement('style');st.id='__omni_pic_flt';(document.head||document.documentElement).appendChild(st);}st.textContent='video,iframe{filter:$filterCss !important;}';}catch(e){}})();"""
+            val js = if (filterCss == "none") {
+                """(function(){try{var st=document.getElementById('__omni_pic_flt');if(st)st.remove();}catch(e){}})();"""
+            } else {
+                """(function(){try{var st=document.getElementById('__omni_pic_flt');if(!st){st=document.createElement('style');st.id='__omni_pic_flt';(document.head||document.documentElement).appendChild(st);}st.textContent='video{filter:$filterCss !important;}';}catch(e){}})();"""
+            }
             wv.post { wv.evaluateJavascript(js, null) }
         }
     }
@@ -3031,10 +2998,19 @@ fun OmniBeatMovieCinemaPlayer(
             }
             AndroidView(
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    val container = FrameLayout(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                    var customFullscreenView: android.view.View? = null
+                    var customViewCallback: WebChromeClient.CustomViewCallback? = null
+                    val wv = WebView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
                         // Use LAYER_TYPE_NONE (default hardware-accelerated window) so <video> surfaces never render black on Android/HyperOS!
@@ -3300,6 +3276,36 @@ fun OmniBeatMovieCinemaPlayer(
                                 return true
                             }
 
+                            override fun onShowCustomView(view: android.view.View?, callback: CustomViewCallback?) {
+                                if (view == null) {
+                                    callback?.onCustomViewHidden()
+                                    return
+                                }
+                                customFullscreenView?.let { prev ->
+                                    runCatching { container.removeView(prev) }
+                                    runCatching { customViewCallback?.onCustomViewHidden() }
+                                }
+                                customFullscreenView = view
+                                customViewCallback = callback
+                                view.setBackgroundColor(android.graphics.Color.BLACK)
+                                container.addView(
+                                    view,
+                                    FrameLayout.LayoutParams(
+                                        FrameLayout.LayoutParams.MATCH_PARENT,
+                                        FrameLayout.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+
+                            override fun onHideCustomView() {
+                                customFullscreenView?.let { prev ->
+                                    runCatching { container.removeView(prev) }
+                                }
+                                customFullscreenView = null
+                                runCatching { customViewCallback?.onCustomViewHidden() }
+                                customViewCallback = null
+                            }
+
                             override fun getDefaultVideoPoster(): Bitmap {
                                 return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
                             }
@@ -3405,35 +3411,6 @@ fun OmniBeatMovieCinemaPlayer(
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u) || hasRangeHdr || fetchDest == "video" || fetchDest == "audio") {
                                     OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, u, ref, reqHdrs)
-                                    val canUpgradeDriveNative = isGoogleDriveEmbedUrl(latestSafeEmbedUrl) &&
-                                        isMuxedGoogleVideoPlaybackUrl(u) &&
-                                        !nativeFailedForServer &&
-                                        streamEngineOverride != StreamEngineOverride.FORCE_WEBVIEW
-                                    if (canUpgradeDriveNative) {
-                                        val cleanHdrs = LinkedHashMap<String, String>().apply {
-                                            put("User-Agent", DRIVE_DESKTOP_UA)
-                                            put("Referer", "https://drive.google.com/")
-                                            val c1 = runCatching { CookieManager.getInstance().getCookie(u) }.getOrNull().orEmpty()
-                                            val c2 = runCatching { CookieManager.getInstance().getCookie("https://drive.google.com/") }.getOrNull().orEmpty()
-                                            val merged = listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
-                                            if (merged.isNotBlank()) put("Cookie", merged)
-                                        }
-                                        val proxiedDriveUrl = OmniBeatLocalStreamProxy.registerDirectStream(u, cleanHdrs)
-                                        if (proxiedDriveUrl.isNotBlank()) {
-                                            view?.post {
-                                                if (stage != CinemaPlayerStage.NATIVE_VIDEO && !nativeFailedForServer) {
-                                                    hasSniffedAnyMedia = true
-                                                    showStallSwitchHint = false
-                                                    nativeHasPrepared = false
-                                                    nativeHasRenderedVideo = false
-                                                    isNativeBuffering = true
-                                                    nativeVideoUrl = proxiedDriveUrl
-                                                    nativeVideoReferer = "https://drive.google.com/"
-                                                    stage = CinemaPlayerStage.NATIVE_VIDEO
-                                                }
-                                            }
-                                        }
-                                    }
                                     view?.post {
                                         hasSniffedAnyMedia = true
                                         showStallSwitchHint = false
@@ -3621,8 +3598,11 @@ fun OmniBeatMovieCinemaPlayer(
                         }
                         webViewRef = this
                     }
+                    container.addView(wv)
+                    container
                 },
-                update = { wv ->
+                update = { container ->
+                    val wv = (container.getChildAt(0) as? WebView) ?: webViewRef ?: return@AndroidView
                     val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
                     if (wv.tag != loadKey) {
                         wv.tag = loadKey
