@@ -121,6 +121,34 @@ private enum class CinemaPlayerStage {
     ERROR_OR_LOGIN
 }
 
+private const val DRIVE_DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+private fun isGoogleDriveEmbedUrl(url: String): Boolean {
+    return url.contains("drive.google.com", ignoreCase = true) ||
+        url.contains("docs.google.com", ignoreCase = true)
+}
+
+private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
+    val isDrive = isGoogleDriveEmbedUrl(targetUrl)
+    runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, isDrive) }
+    wv.settings.apply {
+        textZoom = 100
+        setSupportZoom(false)
+        builtInZoomControls = false
+        displayZoomControls = false
+        cacheMode = if (isDrive) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+        databaseEnabled = isDrive
+        // On Google Drive /preview, Desktop Chrome UA + 1:1 CSS viewport prevents Drive's broken oversized mobile touch pills!
+        useWideViewPort = !isDrive
+        loadWithOverviewMode = !isDrive
+        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else DooPlayMoviesRepository.MOBILE_UA
+    }
+    if (isDrive) {
+        wv.setInitialScale(0)
+    }
+}
+
 private val AD_HOST_KEYWORDS = listOf(
     "doubleclick.net", "googlesyndication", "adservice.google", "googletagmanager", "google-analytics",
     "popads", "popcash", "popunder", "propellerads", "exoclick", "exosrv", "juicyads", "adsterra",
@@ -361,6 +389,8 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
         var reportedPerfUrls = {};
         var firstSeenTime = -1;
         var ticks = 0;
+        var pureVideoMode = false;
+        var pureVideoFit = 'contain';
 
         // 1. Ironclad Anti-Popup & Anti-Ad-Overlay Shield
         try {
@@ -640,12 +670,116 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                 return 'ok';
             },
             setFit: function(fit) {
+                pureVideoFit = fit || 'contain';
                 var v = findVideo();
                 if (!v) return 'no_video';
-                v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%';
+                try {
+                    v.style.setProperty('object-fit', pureVideoFit, 'important');
+                    v.style.setProperty('width', '100%', 'important');
+                    v.style.setProperty('height', '100%', 'important');
+                } catch(e) {
+                    v.style.objectFit = pureVideoFit; v.style.width = '100%'; v.style.height = '100%';
+                }
+                if (pureVideoMode) applyPureVideoIsolation();
+                return 'ok';
+            },
+            setPureVideoMode: function(enabled, fit) {
+                pureVideoMode = !!enabled;
+                if (fit) pureVideoFit = fit;
+                applyPureVideoIsolation();
                 return 'ok';
             }
         };
+
+        function clearPureVideoFromDoc(doc) {
+            if (!doc) return;
+            try {
+                var st = doc.getElementById('__omni_pure_video_css');
+                if (st) st.remove();
+                var marked = doc.querySelectorAll('[data-omni-pure-video], [data-omni-pure-anc], [data-omni-pure-frame]');
+                for (var i = 0; i < marked.length; i++) {
+                    marked[i].removeAttribute('data-omni-pure-video');
+                    marked[i].removeAttribute('data-omni-pure-anc');
+                    marked[i].removeAttribute('data-omni-pure-frame');
+                }
+            } catch(e) {}
+        }
+
+        function markAncestors(el, stopEl) {
+            var p = el ? el.parentElement : null;
+            while (p && p !== stopEl) {
+                try { p.setAttribute('data-omni-pure-anc', '1'); } catch(e) {}
+                p = p.parentElement;
+            }
+        }
+
+        function applyPureVideoIsolation() {
+            var docs = collectDocs();
+            if (!pureVideoMode) {
+                for (var c = 0; c < docs.length; c++) clearPureVideoFromDoc(docs[c]);
+                return;
+            }
+            var v = findVideo();
+            if (!v) return;
+            try {
+                v.controls = false;
+                v.removeAttribute('controls');
+            } catch(e) {}
+            var vDoc = v.ownerDocument || document;
+            try {
+                var prevVids = vDoc.querySelectorAll('[data-omni-pure-video], [data-omni-pure-anc]');
+                for (var i = 0; i < prevVids.length; i++) {
+                    prevVids[i].removeAttribute('data-omni-pure-video');
+                    prevVids[i].removeAttribute('data-omni-pure-anc');
+                }
+                v.setAttribute('data-omni-pure-video', '1');
+                markAncestors(v, vDoc.documentElement);
+                var st = vDoc.getElementById('__omni_pure_video_css');
+                if (!st) {
+                    st = vDoc.createElement('style');
+                    st.id = '__omni_pure_video_css';
+                    (vDoc.head || vDoc.documentElement).appendChild(st);
+                }
+                st.textContent =
+                    'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;}' +
+                    'body *:not([data-omni-pure-anc="1"]):not([data-omni-pure-video="1"]){opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}' +
+                    '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;background:#000 !important;transform:none !important;}' +
+                    'video[data-omni-pure-video="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;max-width:100vw !important;max-height:100vh !important;object-fit:' + (pureVideoFit || 'contain') + ' !important;background:#000 !important;opacity:1 !important;visibility:visible !important;transform:none !important;z-index:2147483647 !important;}';
+            } catch(e) {}
+
+            // If <video> lives inside a same-origin <iframe>, also isolate that <iframe> in the top document (hides Drive pop-out button!)
+            if (vDoc !== document) {
+                try {
+                    var frames = document.querySelectorAll('iframe');
+                    var hostFrame = null;
+                    for (var f = 0; f < frames.length; f++) {
+                        try {
+                            if (frames[f].contentDocument === vDoc) { hostFrame = frames[f]; break; }
+                        } catch(e) {}
+                    }
+                    if (hostFrame) {
+                        var oldTop = document.querySelectorAll('[data-omni-pure-frame], [data-omni-pure-anc]');
+                        for (var k = 0; k < oldTop.length; k++) {
+                            oldTop[k].removeAttribute('data-omni-pure-frame');
+                            oldTop[k].removeAttribute('data-omni-pure-anc');
+                        }
+                        hostFrame.setAttribute('data-omni-pure-frame', '1');
+                        markAncestors(hostFrame, document.documentElement);
+                        var topSt = document.getElementById('__omni_pure_video_css');
+                        if (!topSt) {
+                            topSt = document.createElement('style');
+                            topSt.id = '__omni_pure_video_css';
+                            (document.head || document.documentElement).appendChild(topSt);
+                        }
+                        topSt.textContent =
+                            'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;}' +
+                            'body *:not([data-omni-pure-anc="1"]):not([data-omni-pure-frame="1"]){opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}' +
+                            '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;background:#000 !important;}' +
+                            'iframe[data-omni-pure-frame="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;border:0 !important;margin:0 !important;padding:0 !important;opacity:1 !important;visibility:visible !important;z-index:2147483647 !important;}';
+                    }
+                } catch(e) {}
+            }
+        }
 
         scrubAdOverlays();
 
@@ -895,6 +1029,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             var v = findVideo();
             if (!v || !window.OmniCinemaBridge) return;
             hookVideoPlayPauseEvents(v);
+            if (pureVideoMode) applyPureVideoIsolation();
             var curSrc = v.currentSrc || v.src || '';
             if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
                 reportedSrc = curSrc;
@@ -2155,6 +2290,23 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
+    // Clean Pure-Video Cinema Takeover for Google Drive / Docs embeds:
+    // Hides Drive's duplicate pop-out/scrubber/pill controls while OmniBeat's own Cinema HUD is controlling the <video>,
+    // and immediately restores Drive's clean desktop controls if the user switches to "Player Touch" mode.
+    LaunchedEffect(webViewRef, stage, activeEmbedUrl, hasActiveEmbedVideo, interactiveSourceMode, aspectMode, pageFinishedForServer) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val isDrive = isGoogleDriveEmbedUrl(activeEmbedUrl)
+        val enablePure = isDrive && stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode
+        if (isDrive && (stage == CinemaPlayerStage.CLEAN_EMBED || pageFinishedForServer)) {
+            wv.post {
+                wv.evaluateJavascript(
+                    "window.__omniVideoCtrl && window.__omniVideoCtrl.setPureVideoMode($enablePure, '${aspectMode.cssFit}');",
+                    null
+                )
+            }
+        }
+    }
+
     // Apply live WebView CSS picture adjustments (contrast & saturation) for embed players
     LaunchedEffect(webViewRef, stage, displayPrefs.contrast, displayPrefs.saturation, pageFinishedForServer) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -3155,11 +3307,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 showDownloadChoiceDialog = true
                             }
                         }
-                        val isDriveNow = safeExternalEmbedUrl.contains("drive.google.com", true) ||
-                            safeExternalEmbedUrl.contains("docs.google.com", true)
-                        runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(this, isDriveNow) }
-                        settings.cacheMode = if (isDriveNow) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
-                        settings.databaseEnabled = isDriveNow
+                        applyCinemaWebViewProfile(this, safeExternalEmbedUrl)
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
                         tag = loadKey
                         if (safeExternalEmbedUrl.isNotBlank()) {
@@ -3173,11 +3321,7 @@ fun OmniBeatMovieCinemaPlayer(
                     if (wv.tag != loadKey) {
                         wv.tag = loadKey
                         wv.stopLoading()
-                        val isDriveNow = safeExternalEmbedUrl.contains("drive.google.com", true) ||
-                            safeExternalEmbedUrl.contains("docs.google.com", true)
-                        runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, isDriveNow) }
-                        wv.settings.cacheMode = if (isDriveNow) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
-                        wv.settings.databaseEnabled = isDriveNow
+                        applyCinemaWebViewProfile(wv, safeExternalEmbedUrl)
                         if (safeExternalEmbedUrl.isNotBlank()) {
                             wv.loadUrl(safeExternalEmbedUrl)
                         } else {
@@ -4561,7 +4705,7 @@ private fun BoxScope.CinemaCleanEmbedTopBar(
             .fillMaxWidth()
             .statusBarsPadding()
             .displayCutoutPadding()
-            .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 12.dp else 10.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 16.dp, top = if (isLandscape) 18.dp else 10.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
