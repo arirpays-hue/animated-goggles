@@ -890,8 +890,61 @@ data class CinemaDisplayPrefs(
     val headphoneDoubleTapAction: HeadphoneDoubleTapAction = HeadphoneDoubleTapAction.SKIP_FORWARD,
     val headphoneTripleTapAction: HeadphoneTripleTapAction = HeadphoneTripleTapAction.SKIP_BACKWARD,
     val holdTo2xEnabled: Boolean = true,
-    val horizontalSwipeSeekEnabled: Boolean = true
+    val horizontalSwipeSeekEnabled: Boolean = true,
+    // Movie Data Saver Category — enabled by default for seamless, zero-compromise data savings
+    val movieDataSaverEnabled: Boolean = true,
+    val dataSaverSkipBgStreamProbing: Boolean = true,
+    val dataSaverSmartPrefetch: Boolean = true,
+    val dataSaverLiteServerScan: Boolean = true,
+    val dataSaverOptimizePosters: Boolean = true,
+    val dataSaverSmartQuality: Boolean = true,
+    val dataSaverSmartWebCache: Boolean = true
 ) {
+    val isBgProbingDisabled: Boolean
+        get() = movieDataSaverEnabled && dataSaverSkipBgStreamProbing
+    val isSmartPrefetchActive: Boolean
+        get() = movieDataSaverEnabled && dataSaverSmartPrefetch
+    val isLiteServerScanActive: Boolean
+        get() = movieDataSaverEnabled && dataSaverLiteServerScan
+    val isPosterOptimizationActive: Boolean
+        get() = movieDataSaverEnabled && dataSaverOptimizePosters
+    val isSmartQualityActive: Boolean
+        get() = movieDataSaverEnabled && dataSaverSmartQuality
+    val isSmartWebCacheActive: Boolean
+        get() = movieDataSaverEnabled && dataSaverSmartWebCache
+
+    val activeDataSaverOptionsCount: Int
+        get() = if (!movieDataSaverEnabled) 0 else listOf(
+            dataSaverSkipBgStreamProbing,
+            dataSaverSmartPrefetch,
+            dataSaverLiteServerScan,
+            dataSaverOptimizePosters,
+            dataSaverSmartWebCache,
+            dataSaverSmartQuality
+        ).count { it }
+
+    val isNormalMovieNetworkMode: Boolean
+        get() = activeDataSaverOptionsCount == 0
+
+    fun withAllMovieDataSaverOff(): CinemaDisplayPrefs = copy(
+        movieDataSaverEnabled = false,
+        dataSaverSkipBgStreamProbing = false,
+        dataSaverSmartPrefetch = false,
+        dataSaverLiteServerScan = false,
+        dataSaverOptimizePosters = false,
+        dataSaverSmartWebCache = false,
+        dataSaverSmartQuality = false
+    )
+
+    fun withAllMovieDataSaverOn(): CinemaDisplayPrefs = copy(
+        movieDataSaverEnabled = true,
+        dataSaverSkipBgStreamProbing = true,
+        dataSaverSmartPrefetch = true,
+        dataSaverLiteServerScan = true,
+        dataSaverOptimizePosters = true,
+        dataSaverSmartWebCache = true,
+        dataSaverSmartQuality = true
+    )
     fun isNightHoursNow(): Boolean {
         val hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         return hr >= 21 || hr < 6
@@ -1609,7 +1662,10 @@ object OmniBeatMoviesStore {
         return _sources.value.firstOrNull { it.id == id } ?: defaultSources.first()
     }
 
+    fun currentDisplayPrefs(): CinemaDisplayPrefs = _displayPrefs.value
+
     fun ensureLoaded(context: Context) {
+        DooPlayMoviesRepository.initPosterDiskCache(context.applicationContext)
         if (loaded) return
         synchronized(this) {
             if (loaded) return
@@ -1704,7 +1760,14 @@ object OmniBeatMoviesStore {
                     headphoneDoubleTapAction = parsedDoubleTap,
                     headphoneTripleTapAction = parsedTripleTap,
                     holdTo2xEnabled = p.getBoolean("disp_hold_2x", true),
-                    horizontalSwipeSeekEnabled = p.getBoolean("disp_horiz_seek", true)
+                    horizontalSwipeSeekEnabled = p.getBoolean("disp_horiz_seek", true),
+                    movieDataSaverEnabled = p.getBoolean("disp_ds_master", true),
+                    dataSaverSkipBgStreamProbing = p.getBoolean("disp_ds_skip_bg_probe", true),
+                    dataSaverSmartPrefetch = p.getBoolean("disp_ds_smart_prefetch", true),
+                    dataSaverLiteServerScan = p.getBoolean("disp_ds_lite_srv_scan", true),
+                    dataSaverOptimizePosters = p.getBoolean("disp_ds_opt_posters", true),
+                    dataSaverSmartQuality = p.getBoolean("disp_ds_smart_quality", true),
+                    dataSaverSmartWebCache = p.getBoolean("disp_ds_smart_web_cache", true)
                 )
                 _sceneBookmarks.value = decodeSceneBookmarks(p.getString("scene_bookmarks_json", "{}").orEmpty())
             }
@@ -1950,6 +2013,13 @@ object OmniBeatMoviesStore {
             .putString("disp_hp_triple", next.headphoneTripleTapAction.name)
             .putBoolean("disp_hold_2x", next.holdTo2xEnabled)
             .putBoolean("disp_horiz_seek", next.horizontalSwipeSeekEnabled)
+            .putBoolean("disp_ds_master", next.movieDataSaverEnabled)
+            .putBoolean("disp_ds_skip_bg_probe", next.dataSaverSkipBgStreamProbing)
+            .putBoolean("disp_ds_smart_prefetch", next.dataSaverSmartPrefetch)
+            .putBoolean("disp_ds_lite_srv_scan", next.dataSaverLiteServerScan)
+            .putBoolean("disp_ds_opt_posters", next.dataSaverOptimizePosters)
+            .putBoolean("disp_ds_smart_quality", next.dataSaverSmartQuality)
+            .putBoolean("disp_ds_smart_web_cache", next.dataSaverSmartWebCache)
             .apply()
     }
 
@@ -3706,7 +3776,8 @@ object OmniBeatMovieDownloadManager {
 
         val lowUrl = url.lowercase()
         val pathOnly = lowUrl.substringBefore("?").substringBefore("#")
-        val preferRange = pathOnly.endsWith(".mp4") || pathOnly.endsWith(".mkv") || pathOnly.endsWith(".webm") ||
+        val dataSaverOn = OmniBeatMoviesStore.currentDisplayPrefs().isBgProbingDisabled
+        val preferRange = dataSaverOn || pathOnly.endsWith(".mp4") || pathOnly.endsWith(".mkv") || pathOnly.endsWith(".webm") ||
             pathOnly.endsWith(".mov") || lowUrl.contains("videoplayback") || lowUrl.contains("export=download")
 
         for (hdrs in headerProfiles) {
@@ -4361,20 +4432,23 @@ object OmniBeatMovieDownloadManager {
 
     private fun pickBestHlsVariant(masterText: String, baseUrl: String): String? {
         val lines = masterText.lines().map { it.trim() }
-        var bestBw = -1L
-        var bestUrl: String? = null
+        val variants = mutableListOf<Pair<Long, String>>()
         for (i in lines.indices) {
             val ln = lines[i]
             if (ln.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
                 val bw = Regex("""BANDWIDTH=(\d+)""").find(ln)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                 val nextUrl = lines.getOrNull(i + 1)?.takeIf { it.isNotBlank() && !it.startsWith("#") } ?: continue
-                if (bw >= bestBw) {
-                    bestBw = bw
-                    bestUrl = resolveRelativeUrl(nextUrl, baseUrl)
-                }
+                variants.add(bw to resolveRelativeUrl(nextUrl, baseUrl))
             }
         }
-        return bestUrl
+        if (variants.isEmpty()) return null
+        if (OmniBeatMoviesStore.currentDisplayPrefs().isSmartQualityActive) {
+            // Crisp mobile HD cap (~3.0 Mbps -> sharp 720p/efficient 1080p, avoids bloated 10-25 Mbps 4K variants)
+            val balanced = variants.filter { it.first in 1L..3_000_000L }.maxByOrNull { it.first }
+            if (balanced != null) return balanced.second
+            return variants.minByOrNull { if (it.first > 0L) it.first else Long.MAX_VALUE }?.second
+        }
+        return variants.maxByOrNull { it.first }?.second
     }
 
     private fun fetchTextWithHeaders(url: String, headers: Map<String, String>, callTag: String = ""): String? {
@@ -5043,7 +5117,8 @@ object OmniBeatServerHealthEngine {
     suspend fun filterAndRankServersDetailed(
         servers: List<MovieServerOption>,
         referer: String,
-        sourceBaseUrl: String
+        sourceBaseUrl: String,
+        forceFullScan: Boolean = false
     ): ServerFilterResult = withContext(Dispatchers.IO) {
         val totalInput = servers.size
         if (servers.isEmpty()) return@withContext ServerFilterResult(emptyList(), 0, 0)
@@ -5064,9 +5139,14 @@ object OmniBeatServerHealthEngine {
             )
         }
 
-        // Stage 2: Deep parallel health & relevance probing across all candidate servers
+        val liteScan = !forceFullScan && OmniBeatMoviesStore.currentDisplayPrefs().isLiteServerScanActive
+        val serversToProbe = if (liteScan && preFiltered.size > 10) preFiltered.take(10) else preFiltered
+        val unprobedBackups = if (liteScan && preFiltered.size > 10) preFiltered.drop(10) else emptyList()
+        val probeHops = if (liteScan) 1 else 2
+
+        // Stage 2: Parallel health & relevance probing (lite mode probes top 10 and keeps all backups selectable!)
         val probed = coroutineScope {
-            preFiltered.mapIndexed { origIdx, srv ->
+            serversToProbe.mapIndexed { origIdx, srv ->
                 async(Dispatchers.IO) {
                     val target = srv.directStreamUrl.ifBlank { srv.embedUrl }
                     val host = hostOf(target)
@@ -5081,7 +5161,7 @@ object OmniBeatServerHealthEngine {
                         url = target,
                         isDirectStream = srv.directStreamUrl.isNotBlank(),
                         referer = referer,
-                        hopsLeft = 2
+                        hopsLeft = probeHops
                     )
                     Triple(srv, health, origIdx)
                 }
@@ -5136,7 +5216,7 @@ object OmniBeatServerHealthEngine {
                 .ifEmpty { preFiltered.take(2) }
         }
 
-        val cleanedDirect = cleanRelabelServers(finalList)
+        val cleanedDirect = cleanRelabelServers(finalList + unprobedBackups)
         val keepHeadlessFirst = headlessServers.isNotEmpty() && servers.firstOrNull()?.isHeadlessPageExtractor == true
         val mergedList = if (keepHeadlessFirst) headlessServers + cleanedDirect else cleanedDirect + headlessServers
         ServerFilterResult(
@@ -5216,7 +5296,8 @@ object OmniBeatServerHealthEngine {
                     return@use CachedHealth(alive = !badMime, latencyMs = lat, checkedAtMs = now, hardDead = badMime)
                 }
 
-                val body = resp.body?.string().orEmpty().take(48_000)
+                val bodyCap = if (OmniBeatMoviesStore.currentDisplayPrefs().isLiteServerScanActive) 24_000 else 48_000
+                val body = resp.body?.string().orEmpty().take(bodyCap)
                 if (body.length < 48) {
                     return@use CachedHealth(alive = false, latencyMs = lat, checkedAtMs = now, hardDead = true, reason = "empty_body")
                 }
@@ -5300,36 +5381,106 @@ object DooPlayMoviesRepository {
             .build()
     }
 
-    private val posterCache = LruCache<String, Bitmap>(64)
+    private val posterCache = LruCache<String, Bitmap>(96)
+    @Volatile private var posterDiskCacheDir: File? = null
+
+    fun initPosterDiskCache(context: Context) {
+        if (posterDiskCacheDir != null) return
+        runCatching {
+            val dir = File(context.applicationContext.cacheDir, "omnibeat_poster_cache")
+            if (!dir.exists()) dir.mkdirs()
+            posterDiskCacheDir = dir
+        }
+    }
+
+    fun getPosterDiskCacheSizeMb(): Double {
+        val dir = posterDiskCacheDir ?: return 0.0
+        val totalBytes = runCatching { dir.listFiles()?.sumOf { it.length() } ?: 0L }.getOrDefault(0L)
+        return totalBytes / (1024.0 * 1024.0)
+    }
+
+    fun clearPosterDiskCache() {
+        posterCache.evictAll()
+        runCatching {
+            posterDiskCacheDir?.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun optimizePosterUrlIfDataSaver(rawUrl: String): String {
+        if (!OmniBeatMoviesStore.currentDisplayPrefs().isPosterOptimizationActive) return rawUrl
+        if (rawUrl.contains("image.tmdb.org/t/p/", ignoreCase = true)) {
+            return rawUrl.replace(
+                Regex("""(image\.tmdb\.org/t/p/)(?:original|w1280|w780|w500)(/)""", RegexOption.IGNORE_CASE),
+                "$1w342$2"
+            )
+        }
+        return rawUrl
+    }
+
+    private fun decodePosterBytes(bytes: ByteArray): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val maxDim = maxOf(opts.outWidth, opts.outHeight)
+        val sample = when {
+            maxDim > 1400 -> 4
+            maxDim > 720 -> 2
+            else -> 1
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }
+
+    private fun prunePosterDiskCacheIfNeeded(dir: File) {
+        runCatching {
+            val files = dir.listFiles() ?: return
+            if (files.size <= 180) return
+            files.sortedBy { it.lastModified() }.take(files.size - 140).forEach { it.delete() }
+        }
+    }
 
     suspend fun loadPosterBitmap(url: String, referer: String = ""): Bitmap? {
         val clean = url.trim()
         if (clean.isBlank()) return null
         posterCache.get(clean)?.takeIf { !it.isRecycled }?.let { return it }
+        val fetchUrl = optimizePosterUrlIfDataSaver(clean)
+        val diskKey = Integer.toHexString(clean.hashCode()) + "_" + clean.length
         return withContext(Dispatchers.IO) {
+            val cacheDir = posterDiskCacheDir
+            val diskFile = cacheDir?.let { File(it, "$diskKey.img") }
+            if (diskFile != null && diskFile.exists() && diskFile.length() > 128L) {
+                val cachedBmp = runCatching {
+                    val bytes = diskFile.readBytes()
+                    decodePosterBytes(bytes)
+                }.getOrNull()
+                if (cachedBmp != null) {
+                    runCatching { diskFile.setLastModified(System.currentTimeMillis()) }
+                    posterCache.put(clean, cachedBmp)
+                    return@withContext cachedBmp
+                }
+            }
             runCatching {
                 val rb = Request.Builder()
-                    .url(clean)
+                    .url(fetchUrl)
                     .header("User-Agent", MOBILE_UA)
                     .header("Accept", "image/webp,image/avif,image/*,*/*;q=0.8")
                 if (referer.isNotBlank()) rb.header("Referer", referer)
                 http.newCall(rb.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val bytes = resp.body?.bytes() ?: return@use null
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    val maxDim = maxOf(opts.outWidth, opts.outHeight)
-                    val sample = when {
-                        maxDim > 1400 -> 4
-                        maxDim > 720 -> 2
-                        else -> 1
+                    val bmp = decodePosterBytes(bytes)
+                    if (bmp != null) {
+                        posterCache.put(clean, bmp)
+                        if (diskFile != null && bytes.size <= 900_000) {
+                            runCatching {
+                                diskFile.writeBytes(bytes)
+                                prunePosterDiskCacheIfNeeded(cacheDir)
+                            }
+                        }
                     }
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    }
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                    if (bmp != null) posterCache.put(clean, bmp)
                     bmp
                 }
             }.getOrNull()
@@ -7480,7 +7631,8 @@ object OmniBeatLocalStreamProxy {
         val isGoogleCdn = url.contains("drive.usercontent.google.com", true) ||
             url.contains("drive.google.com", true) ||
             url.contains("googlevideo.com", true)
-        if (!isGoogleCdn) {
+        val smartPrefetch = OmniBeatMoviesStore.currentDisplayPrefs().isSmartPrefetchActive
+        if (!isGoogleCdn && !smartPrefetch) {
             prefetchExecutor.execute { warmHeadChunk(token, url, headers) }
         }
         return "http://127.0.0.1:$port/stream/$token"
@@ -7732,10 +7884,11 @@ object OmniBeatLocalStreamProxy {
                     if (isMaster || abs.contains(".m3u8", true)) {
                         rewritten.append("http://127.0.0.1:$port/hls/$token/variant.m3u8?u=${encodeB64Url(abs)}").append('\n')
                     } else {
+                        val prefetchDepth = if (OmniBeatMoviesStore.currentDisplayPrefs().isSmartPrefetchActive) 1 else 3
                         val nextUrls = buildList {
-                            segList.getOrNull(segIdx + 1)?.let { add(encodeB64Url(it)) }
-                            segList.getOrNull(segIdx + 2)?.let { add(encodeB64Url(it)) }
-                            segList.getOrNull(segIdx + 3)?.let { add(encodeB64Url(it)) }
+                            for (step in 1..prefetchDepth) {
+                                segList.getOrNull(segIdx + step)?.let { add(encodeB64Url(it)) }
+                            }
                         }.joinToString(",")
                         segIdx++
                         val nParam = if (nextUrls.isNotBlank()) "&n=$nextUrls" else ""
@@ -7747,7 +7900,8 @@ object OmniBeatLocalStreamProxy {
         }
 
         if (!isMaster && segList.isNotEmpty()) {
-            segList.take(3).forEach { sUrl -> scheduleHlsPrefetch(sUrl, entry.headers) }
+            val initDepth = if (OmniBeatMoviesStore.currentDisplayPrefs().isSmartPrefetchActive) 1 else 3
+            segList.take(initDepth).forEach { sUrl -> scheduleHlsPrefetch(sUrl, entry.headers) }
         }
 
         val payload = rewritten.toString().toByteArray(Charsets.UTF_8)
@@ -8446,8 +8600,17 @@ object OmniBeatAdaptiveStreamRouter {
         return null
     }
 
+    private fun driveQualityRankMap(): Map<String, Pair<Int, String>> {
+        return if (OmniBeatMoviesStore.currentDisplayPrefs().isSmartQualityActive) {
+            // Crisp mobile 720p first (~55% less mobile data than 1080p while looking sharp on phone screens)
+            mapOf("22" to (4 to "720p"), "37" to (3 to "1080p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+        } else {
+            mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+        }
+    }
+
     private fun pickBestDriveMuxedStream(rawStreamMap: String): Pair<String, String>? {
-        val qualityRank = mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+        val qualityRank = driveQualityRankMap()
         var bestUrl = ""
         var bestRank = -1
         var bestLabel = "HD"
@@ -8505,7 +8668,7 @@ object OmniBeatAdaptiveStreamRouter {
                 var bestPair = fmtMatch?.groupValues?.getOrNull(1)?.let { pickBestDriveMuxedStream(it) }
                 if (bestPair == null) {
                     val gvRe = Regex("""https://[a-zA-Z0-9._-]*googlevideo\.com/videoplayback\?[^"'\s\\<>]+""")
-                    val qualityRank = mapOf("37" to (4 to "1080p"), "22" to (3 to "720p"), "59" to (2 to "480p"), "18" to (1 to "360p"))
+                    val qualityRank = driveQualityRankMap()
                     var topUrl = ""
                     var topRank = -1
                     var topLbl = "HD"
