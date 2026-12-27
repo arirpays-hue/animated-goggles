@@ -150,14 +150,26 @@ private fun isMuxedGoogleVideoPlaybackUrl(url: String): Boolean {
     return itag == "18" || itag == "22" || itag == "37" || itag == "59"
 }
 
+private fun buildCinemaLoadHeaders(targetUrl: String): Map<String, String> {
+    if (!isGoogleDriveEmbedUrl(targetUrl)) return emptyMap()
+    return mapOf(
+        "Sec-CH-UA" to "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"131\"",
+        "Sec-CH-UA-Mobile" to "?0",
+        "Sec-CH-UA-Platform" to "\"Windows\""
+    )
+}
+
 private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
+    val isDrive = isGoogleDriveEmbedUrl(targetUrl)
     val allowCrossDomainCookies = needsCloudOrChallengeCookies(targetUrl)
     runCatching {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, allowCrossDomainCookies)
     }
-    // Strip Android WebView's `; wv)` token from UA so Google Drive & streaming hosts render like native Mobile Chrome!
+    // Strip Android WebView's `; wv)` token from UA so streaming hosts render like native Chrome.
+    // For Google Drive /preview, Desktop Chrome UA (without broken viewport overrides!) makes Drive serve
+    // its sleek landscape single-row overlay player instead of the 3-row portrait-only mobile pill UI!
     val cleanMobileUa = DooPlayMoviesRepository.MOBILE_UA.replace("; wv)", ")")
     wv.settings.apply {
         textZoom = 100
@@ -168,7 +180,7 @@ private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
         databaseEnabled = allowCrossDomainCookies
         useWideViewPort = true
         loadWithOverviewMode = true
-        userAgentString = cleanMobileUa
+        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else cleanMobileUa
     }
     wv.setInitialScale(0)
 }
@@ -344,6 +356,36 @@ private const val OMNI_WEBVIEW_SECURITY_SHIELD_JS = """
     } catch(e) {}
     try {
         if (!window.chrome) { window.chrome = { runtime: {}, app: {} }; }
+    } catch(e) {}
+    try {
+        var __omniHost = (location.hostname || '').toLowerCase();
+        if (__omniHost.indexOf('drive.google.com') !== -1 || __omniHost.indexOf('docs.google.com') !== -1) {
+            Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; }, configurable: true });
+            Object.defineProperty(navigator, 'userAgentData', {
+                get: function() {
+                    return {
+                        brands: [
+                            { brand: 'Chromium', version: '131' },
+                            { brand: 'Google Chrome', version: '131' },
+                            { brand: 'Not_A Brand', version: '24' }
+                        ],
+                        mobile: false,
+                        platform: 'Windows',
+                        getHighEntropyValues: function() {
+                            return Promise.resolve({
+                                architecture: 'x86',
+                                mobile: false,
+                                model: '',
+                                platform: 'Windows',
+                                platformVersion: '15.0.0',
+                                uaFullVersion: '131.0.0.0'
+                            });
+                        }
+                    };
+                },
+                configurable: true
+            });
+        }
     } catch(e) {}
     // 2. Neutralize anti-adblock detection flags so streams never show "Disable AdBlock" nags
     try {
@@ -3594,7 +3636,8 @@ fun OmniBeatMovieCinemaPlayer(
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
                         tag = loadKey
                         if (safeExternalEmbedUrl.isNotBlank()) {
-                            loadUrl(safeExternalEmbedUrl)
+                            val hdrs = buildCinemaLoadHeaders(safeExternalEmbedUrl)
+                            if (hdrs.isNotEmpty()) loadUrl(safeExternalEmbedUrl, hdrs) else loadUrl(safeExternalEmbedUrl)
                         }
                         webViewRef = this
                     }
@@ -3609,7 +3652,8 @@ fun OmniBeatMovieCinemaPlayer(
                         wv.stopLoading()
                         applyCinemaWebViewProfile(wv, safeExternalEmbedUrl)
                         if (safeExternalEmbedUrl.isNotBlank()) {
-                            wv.loadUrl(safeExternalEmbedUrl)
+                            val hdrs = buildCinemaLoadHeaders(safeExternalEmbedUrl)
+                            if (hdrs.isNotEmpty()) wv.loadUrl(safeExternalEmbedUrl, hdrs) else wv.loadUrl(safeExternalEmbedUrl)
                         } else {
                             wv.loadUrl("about:blank")
                         }
@@ -5177,16 +5221,17 @@ private fun BoxScope.CinemaCleanEmbedTopBar(
                     Text(if (isEn) "Clean" else "מסך נקי", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .clickable(onClick = onRotate),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(16.dp))
-            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(onClick = onRotate),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(17.dp))
         }
     }
 }
