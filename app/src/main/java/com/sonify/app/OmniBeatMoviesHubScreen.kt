@@ -214,8 +214,10 @@ fun OmniBeatMoviesHubScreen(
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
     var searchRequestSeq by remember { mutableIntStateOf(0) }
+    val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
+    var showMoviesSettingsSheet by remember { mutableStateOf(false) }
     var catalogFilter by remember { mutableStateOf(CatalogFilterState()) }
     var showAiRecommender by remember { mutableStateOf(false) }
     var aiSelectedMood by remember { mutableStateOf<MovieMoodPreset?>(null) }
@@ -515,6 +517,25 @@ fun OmniBeatMoviesHubScreen(
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
                         Icon(Icons.Rounded.Dns, contentDescription = "Sources", tint = SpotifyWhite)
+                    }
+                    Box {
+                        IconButton(onClick = { showMoviesSettingsSheet = true }) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = if (isEn) "Movies Settings" else "הגדרות סרטים",
+                                tint = if (displayPrefs.movieDataSaverEnabled) Color(0xFF2ED573) else SpotifyWhite
+                            )
+                        }
+                        if (displayPrefs.movieDataSaverEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 10.dp, end = 10.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF2ED573))
+                            )
+                        }
                     }
                 }
             }
@@ -1179,6 +1200,16 @@ fun OmniBeatMoviesHubScreen(
             onRemove = { id ->
                 OmniBeatMoviesStore.removeCustomSource(context, id)
             }
+        )
+    }
+
+    if (showMoviesSettingsSheet) {
+        MoviesHubSettingsSheet(
+            displayPrefs = displayPrefs,
+            isEn = isEn,
+            onApplyPreset = { preset -> OmniBeatMoviesStore.applyLightingPreset(context, preset) },
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
+            onDismiss = { showMoviesSettingsSheet = false }
         )
     }
 
