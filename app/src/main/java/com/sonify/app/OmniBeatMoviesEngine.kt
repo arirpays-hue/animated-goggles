@@ -8276,6 +8276,33 @@ object OmniBeatAdaptiveStreamRouter {
         return client to exportHeader
     }
 
+    private fun readFirstBytes(body: okhttp3.ResponseBody?, maxBytes: Int = 4096): ByteArray {
+        val inp = body?.byteStream() ?: return ByteArray(0)
+        val buf = ByteArray(maxBytes)
+        var total = 0
+        runCatching {
+            while (total < maxBytes) {
+                val r = inp.read(buf, total, maxBytes - total)
+                if (r <= 0) break
+                total += r
+            }
+        }
+        return if (total == maxBytes) buf else buf.copyOf(total)
+    }
+
+    private fun extractDriveDownloadFormAction(html: String): String {
+        val formTags = Regex("""<form\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)
+        val actionRe = Regex("""\baction=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        for (tag in formTags) {
+            val raw = tag.value
+            if (raw.contains("download", ignoreCase = true)) {
+                val act = actionRe.find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (act.startsWith("http", ignoreCase = true)) return act
+            }
+        }
+        return "https://drive.usercontent.google.com/download"
+    }
+
     private fun resolveGoogleDriveDirectDownloadUrl(
         fileId: String,
         resourceKey: String = ""
@@ -8289,27 +8316,31 @@ object OmniBeatAdaptiveStreamRouter {
             val res = runCatching {
                 val (sessionHttp, exportCookies) = newInMemoryCookieSession()
                 val baseHdrs = LinkedHashMap(buildHeaders("https://drive.google.com/", cand))
-                val rb = Request.Builder().url(cand).header("Range", "bytes=0-1023")
+                val rb = Request.Builder().url(cand).header("Range", "bytes=0-4095")
                 baseHdrs.forEach { (k, v) -> rb.header(k, v) }
                 sessionHttp.newCall(rb.build()).execute().use { resp ->
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    val disp = resp.header("Content-Disposition").orEmpty().lowercase()
                     val finalUrl = resp.request.url.toString()
-                    if (resp.isSuccessful && (ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska"))) {
-                        val headBytes = resp.body?.bytes() ?: ByteArray(0)
-                        if (ct.startsWith("video/") || OmniBeatSecurityGuard.hasValidVideoMagicBytes(headBytes)) {
+                    val looksBinaryVideo = ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska") ||
+                        (disp.contains("attachment") && !ct.contains("text/html"))
+                    if (resp.isSuccessful && looksBinaryVideo) {
+                        val headBytes = readFirstBytes(resp.body, 4096)
+                        val isVideo = ct.startsWith("video/") ||
+                            OmniBeatSecurityGuard.hasValidVideoMagicBytes(headBytes) ||
+                            disp.contains(".mp4") || disp.contains(".mkv") || disp.contains(".webm") || disp.contains(".mov")
+                        if (isVideo) {
                             val mergedCookie = listOf(baseHdrs["Cookie"].orEmpty(), exportCookies()).filter { it.isNotBlank() }.joinToString("; ")
                             if (mergedCookie.isNotBlank()) baseHdrs["Cookie"] = mergedCookie
                             return@use (finalUrl to baseHdrs)
                         }
                     }
                     if (resp.isSuccessful && ct.contains("text/html")) {
-                        val html = resp.body?.string().orEmpty().take(64_000)
+                        val html = String(readFirstBytes(resp.body, 64_000), Charsets.UTF_8)
                         val uuid = extractHtmlHiddenInputValue(html, "uuid")
                         val confirm = extractHtmlHiddenInputValue(html, "confirm").ifBlank { "t" }
                         val atTok = extractHtmlHiddenInputValue(html, "at")
-                        val formAction = Regex("""<form[^>]+id=["']download-form["'][^>]+action=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                            .find(html)?.groupValues?.getOrNull(1)?.ifBlank { null }
-                            ?: "https://drive.usercontent.google.com/download"
+                        val formAction = extractDriveDownloadFormAction(html)
                         if (uuid.isNotBlank() || atTok.isNotBlank()) {
                             val confirmedUrl = buildString {
                                 append(formAction).append("?id=").append(URLEncoder.encode(fileId, "UTF-8"))
@@ -8318,14 +8349,20 @@ object OmniBeatAdaptiveStreamRouter {
                                 if (atTok.isNotBlank()) append("&at=").append(URLEncoder.encode(atTok, "UTF-8"))
                                 if (resourceKey.isNotBlank()) append("&resourcekey=").append(URLEncoder.encode(resourceKey, "UTF-8"))
                             }
-                            val vReq = Request.Builder().url(confirmedUrl).header("Range", "bytes=0-1023").apply {
+                            val vReq = Request.Builder().url(confirmedUrl).header("Range", "bytes=0-4095").apply {
                                 baseHdrs.forEach { (k, v) -> header(k, v) }
                             }.build()
                             sessionHttp.newCall(vReq).execute().use { vResp ->
                                 val vCt = vResp.header("Content-Type").orEmpty().lowercase()
-                                if (vResp.isSuccessful && (vCt.startsWith("video/") || vCt.contains("octet-stream") || vCt.contains("matroska"))) {
-                                    val vBytes = vResp.body?.bytes() ?: ByteArray(0)
-                                    if (vCt.startsWith("video/") || OmniBeatSecurityGuard.hasValidVideoMagicBytes(vBytes)) {
+                                val vDisp = vResp.header("Content-Disposition").orEmpty().lowercase()
+                                val vLooksBin = vCt.startsWith("video/") || vCt.contains("octet-stream") || vCt.contains("matroska") ||
+                                    (vDisp.contains("attachment") && !vCt.contains("text/html"))
+                                if (vResp.isSuccessful && vLooksBin) {
+                                    val vBytes = readFirstBytes(vResp.body, 4096)
+                                    val vIsVideo = vCt.startsWith("video/") ||
+                                        OmniBeatSecurityGuard.hasValidVideoMagicBytes(vBytes) ||
+                                        vDisp.contains(".mp4") || vDisp.contains(".mkv") || vDisp.contains(".webm")
+                                    if (vIsVideo) {
                                         val mergedCookie = listOf(baseHdrs["Cookie"].orEmpty(), exportCookies()).filter { it.isNotBlank() }.joinToString("; ")
                                         if (mergedCookie.isNotBlank()) baseHdrs["Cookie"] = mergedCookie
                                         return@use (vResp.request.url.toString() to baseHdrs)
@@ -9264,9 +9301,9 @@ object OmniBeatAdaptiveStreamRouter {
         map["User-Agent"] = DooPlayMoviesRepository.MOBILE_UA
         map["Accept"] = "*/*"
         map["Accept-Language"] = "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"
-        map["Sec-CH-UA"] = ""Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131""
+        map["Sec-CH-UA"] = "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"131\""
         map["Sec-CH-UA-Mobile"] = "?1"
-        map["Sec-CH-UA-Platform"] = ""Android""
+        map["Sec-CH-UA-Platform"] = "\"Android\""
         if (referer.isNotBlank()) {
             map["Referer"] = referer
             runCatching {
