@@ -176,6 +176,21 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Dynamic Launcher Icon: Cinema Video Icon (shown safely on Home Screen while streaming a movie/series) -->
+        <activity-alias
+            android:name=".LauncherCinemaAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_cinema"
+            android:roundIcon="@mipmap/ic_launcher_cinema"
+            android:label="OmniBeat"
+            android:targetActivity=".OmniBeatLauncherEntryActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Android Auto, Waze Audio Player, Google Maps, Assistant & Wear OS MediaBrowserService -->
         <service
             android:name=".SonifyCarMediaBrowserService"
