@@ -140,8 +140,17 @@ private fun needsCloudOrChallengeCookies(url: String): Boolean {
         low.contains("rivestream") || low.contains("cloudnestra")
 }
 
+private fun isMuxedGoogleVideoPlaybackUrl(url: String): Boolean {
+    val low = url.lowercase()
+    if (!low.contains("googlevideo.com/videoplayback")) return false
+    if (low.contains("mime=audio") || low.contains("mime%3daudio")) return false
+    // Muxed audio+video progressive MP4 itags on Google Drive / YouTube CDN: 18 (360p), 22 (720p), 37 (1080p), 59 (480p)
+    val itagM = Regex("""[?&]itag=(\d+)""", RegexOption.IGNORE_CASE).find(low)
+    val itag = itagM?.groupValues?.getOrNull(1).orEmpty()
+    return itag == "18" || itag == "22" || itag == "37" || itag == "59"
+}
+
 private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
-    val isDrive = isGoogleDriveEmbedUrl(targetUrl)
     val allowCrossDomainCookies = needsCloudOrChallengeCookies(targetUrl)
     runCatching {
         val cm = CookieManager.getInstance()
@@ -157,14 +166,11 @@ private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
         displayZoomControls = false
         cacheMode = if (allowCrossDomainCookies) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
         databaseEnabled = allowCrossDomainCookies
-        // On Google Drive /preview, Desktop Chrome UA + 1:1 CSS viewport prevents Drive's broken oversized mobile touch pills!
-        useWideViewPort = !isDrive
-        loadWithOverviewMode = !isDrive
-        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else cleanMobileUa
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        userAgentString = cleanMobileUa
     }
-    if (isDrive) {
-        wv.setInitialScale(0)
-    }
+    wv.setInitialScale(0)
 }
 
 private val AD_HOST_KEYWORDS = listOf(
@@ -835,6 +841,54 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             }
         };
 
+        var drivePlayClicked = false;
+        function ensureDriveCleanViewport() {
+            try {
+                var h = (location.hostname || '').toLowerCase();
+                if (h.indexOf('drive.google.com') === -1 && h.indexOf('docs.google.com') === -1) return;
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp) {
+                    vp = document.createElement('meta');
+                    vp.name = 'viewport';
+                    (document.head || document.documentElement).appendChild(vp);
+                }
+                var desired = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                if (vp.getAttribute('content') !== desired) vp.setAttribute('content', desired);
+                if (!document.getElementById('__omni_drive_base_css')) {
+                    var bst = document.createElement('style');
+                    bst.id = '__omni_drive_base_css';
+                    bst.textContent =
+                        'html,body{background:#000 !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}' +
+                        '.ndfHFb-c4YZDc-Wrql6b, [aria-label="Pop-out"], [data-tooltip="Pop-out"], [aria-label*="חלון חדש"]{display:none !important;visibility:hidden !important;pointer-events:none !important;}';
+                    (document.head || document.documentElement).appendChild(bst);
+                }
+            } catch(e) {}
+        }
+
+        function tryAutoStartDriveVideo() {
+            try {
+                var h = (location.hostname || '').toLowerCase();
+                if (drivePlayClicked || (h.indexOf('drive.google.com') === -1 && h.indexOf('docs.google.com') === -1)) return;
+                var v = findVideo();
+                if (v && (v.videoWidth || 0) > 0 && !v.paused) {
+                    drivePlayClicked = true;
+                    return;
+                }
+                var docs = collectDocs();
+                for (var d = 0; d < docs.length; d++) {
+                    var btns = docs[d].querySelectorAll('.ndfHFb-c4YZDc-aTv5jf-bVEB4e, .ytp-large-play-button, button[aria-label="Play" i], button[aria-label*="הפעל"], [role="button"][aria-label="Play" i]');
+                    for (var b = 0; b < btns.length; b++) {
+                        var rect = btns[b].getBoundingClientRect();
+                        if (rect.width >= 28 && rect.height >= 28) {
+                            drivePlayClicked = true;
+                            try { btns[b].click(); } catch(e) {}
+                            return;
+                        }
+                    }
+                }
+            } catch(e) {}
+        }
+
         function clearPureVideoFromDoc(doc) {
             if (!doc) return;
             try {
@@ -849,15 +903,42 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             } catch(e) {}
         }
 
-        function markAncestors(el, stopEl) {
-            var p = el ? el.parentElement : null;
-            while (p && p !== stopEl) {
+        function getParentCrossingShadow(el) {
+            if (!el) return null;
+            if (el.parentElement) return el.parentElement;
+            try {
+                var root = el.getRootNode ? el.getRootNode() : null;
+                if (root && root.host) return root.host;
+            } catch(e) {}
+            return null;
+        }
+
+        function markAncestorsSafe(el, stopEl) {
+            var p = getParentCrossingShadow(el);
+            var guard = 0;
+            while (p && p !== stopEl && guard < 40) {
                 try { p.setAttribute('data-omni-pure-anc', '1'); } catch(e) {}
-                p = p.parentElement;
+                p = getParentCrossingShadow(p);
+                guard++;
             }
         }
 
+        function injectStyleIntoRoot(root, cssText) {
+            if (!root) return;
+            try {
+                var target = root.head || root;
+                var st = root.querySelector ? root.querySelector('#__omni_pure_video_css') : null;
+                if (!st) {
+                    st = document.createElement('style');
+                    st.id = '__omni_pure_video_css';
+                    target.appendChild(st);
+                }
+                if (st.textContent !== cssText) st.textContent = cssText;
+            } catch(e) {}
+        }
+
         function applyPureVideoIsolation() {
+            ensureDriveCleanViewport();
             var docs = collectDocs();
             if (!pureVideoMode) {
                 for (var c = 0; c < docs.length; c++) clearPureVideoFromDoc(docs[c]);
@@ -868,30 +949,37 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             try {
                 v.controls = false;
                 v.removeAttribute('controls');
-            } catch(e) {}
-            var vDoc = v.ownerDocument || document;
-            try {
-                var prevVids = vDoc.querySelectorAll('[data-omni-pure-video], [data-omni-pure-anc]');
-                for (var i = 0; i < prevVids.length; i++) {
-                    prevVids[i].removeAttribute('data-omni-pure-video');
-                    prevVids[i].removeAttribute('data-omni-pure-anc');
-                }
-                v.setAttribute('data-omni-pure-video', '1');
-                markAncestors(v, vDoc.documentElement);
-                var st = vDoc.getElementById('__omni_pure_video_css');
-                if (!st) {
-                    st = vDoc.createElement('style');
-                    st.id = '__omni_pure_video_css';
-                    (vDoc.head || vDoc.documentElement).appendChild(st);
-                }
-                st.textContent =
-                    'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;}' +
-                    'body *:not([data-omni-pure-anc="1"]):not([data-omni-pure-video="1"]){opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}' +
-                    '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;background:#000 !important;transform:none !important;}' +
-                    'video[data-omni-pure-video="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;max-width:100vw !important;max-height:100vh !important;object-fit:' + (pureVideoFit || 'contain') + ' !important;background:#000 !important;opacity:1 !important;visibility:visible !important;transform:none !important;z-index:2147483647 !important;}';
+                v.style.setProperty('position', 'fixed', 'important');
+                v.style.setProperty('inset', '0px', 'important');
+                v.style.setProperty('top', '0px', 'important');
+                v.style.setProperty('left', '0px', 'important');
+                v.style.setProperty('width', '100vw', 'important');
+                v.style.setProperty('height', '100vh', 'important');
+                v.style.setProperty('max-width', '100vw', 'important');
+                v.style.setProperty('max-height', '100vh', 'important');
+                v.style.setProperty('object-fit', pureVideoFit || 'contain', 'important');
+                v.style.setProperty('background', '#000', 'important');
+                v.style.setProperty('opacity', '1', 'important');
+                v.style.setProperty('visibility', 'visible', 'important');
+                v.style.setProperty('display', 'block', 'important');
+                v.style.setProperty('transform', 'none', 'important');
+                v.style.setProperty('z-index', '2147483647', 'important');
             } catch(e) {}
 
-            // If <video> lives inside a same-origin <iframe>, also isolate that <iframe> in the top document (hides Drive pop-out button!)
+            var vDoc = v.ownerDocument || document;
+            var vRoot = (v.getRootNode && v.getRootNode() !== vDoc) ? v.getRootNode() : null;
+            try {
+                v.setAttribute('data-omni-pure-video', '1');
+                markAncestorsSafe(v, vDoc.documentElement);
+                var pureCss =
+                    'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;}' +
+                    '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;transform:none !important;filter:none !important;clip-path:none !important;overflow:visible !important;z-index:auto !important;}' +
+                    '[role="toolbar"], [role="slider"], .ndfHFb-c4YZDc-Wrql6b, .ytp-chrome-bottom, .ytp-chrome-top, .ytp-gradient-bottom, .ytp-gradient-top, .vjs-control-bar, .vjs-big-play-button {display:none !important;opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}' +
+                    'video[data-omni-pure-video="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;max-width:100vw !important;max-height:100vh !important;object-fit:' + (pureVideoFit || 'contain') + ' !important;background:#000 !important;opacity:1 !important;visibility:visible !important;display:block !important;transform:none !important;z-index:2147483647 !important;}';
+                injectStyleIntoRoot(vDoc, pureCss);
+                if (vRoot) injectStyleIntoRoot(vRoot, pureCss);
+            } catch(e) {}
+
             if (vDoc !== document) {
                 try {
                     var frames = document.querySelectorAll('iframe');
@@ -902,29 +990,20 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                         } catch(e) {}
                     }
                     if (hostFrame) {
-                        var oldTop = document.querySelectorAll('[data-omni-pure-frame], [data-omni-pure-anc]');
-                        for (var k = 0; k < oldTop.length; k++) {
-                            oldTop[k].removeAttribute('data-omni-pure-frame');
-                            oldTop[k].removeAttribute('data-omni-pure-anc');
-                        }
                         hostFrame.setAttribute('data-omni-pure-frame', '1');
-                        markAncestors(hostFrame, document.documentElement);
-                        var topSt = document.getElementById('__omni_pure_video_css');
-                        if (!topSt) {
-                            topSt = document.createElement('style');
-                            topSt.id = '__omni_pure_video_css';
-                            (document.head || document.documentElement).appendChild(topSt);
-                        }
-                        topSt.textContent =
+                        markAncestorsSafe(hostFrame, document.documentElement);
+                        var topCss =
                             'html,body{background:#000 !important;margin:0 !important;padding:0 !important;width:100vw !important;height:100vh !important;overflow:hidden !important;}' +
-                            'body *:not([data-omni-pure-anc="1"]):not([data-omni-pure-frame="1"]){opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}' +
-                            '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;background:#000 !important;}' +
-                            'iframe[data-omni-pure-frame="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;border:0 !important;margin:0 !important;padding:0 !important;opacity:1 !important;visibility:visible !important;z-index:2147483647 !important;}';
+                            '[data-omni-pure-anc="1"]{opacity:1 !important;visibility:visible !important;transform:none !important;z-index:auto !important;}' +
+                            '.ndfHFb-c4YZDc-Wrql6b, [role="toolbar"]{display:none !important;visibility:hidden !important;}' +
+                            'iframe[data-omni-pure-frame="1"]{position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;border:0 !important;margin:0 !important;padding:0 !important;background:#000 !important;opacity:1 !important;visibility:visible !important;z-index:2147483647 !important;}';
+                        injectStyleIntoRoot(document, topCss);
                     }
                 } catch(e) {}
             }
         }
 
+        ensureDriveCleanViewport();
         scrubAdOverlays();
 
         // In-Player Next Episode & Season/Episode Switch Detection for TV Series
@@ -1072,6 +1151,8 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             }
             if (window.__omniCinemaSession !== SESSION) return;
             ticks++;
+            ensureDriveCleanViewport();
+            if (ticks >= 2 && ticks <= 12) tryAutoStartDriveVideo();
             scrubAdOverlays();
 
             var botState = detectBotChallenge();
@@ -3322,6 +3403,33 @@ fun OmniBeatMovieCinemaPlayer(
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u) || hasRangeHdr || fetchDest == "video" || fetchDest == "audio") {
                                     OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, u, ref, reqHdrs)
+                                    val canUpgradeDriveNative = isGoogleDriveEmbedUrl(latestSafeEmbedUrl) &&
+                                        isMuxedGoogleVideoPlaybackUrl(u) &&
+                                        !nativeFailedForServer &&
+                                        streamEngineOverride != StreamEngineOverride.FORCE_WEBVIEW
+                                    if (canUpgradeDriveNative) {
+                                        val cleanHdrs = LinkedHashMap<String, String>().apply {
+                                            put("User-Agent", DooPlayMoviesRepository.MOBILE_UA.replace("; wv)", ")"))
+                                            put("Referer", "https://drive.google.com/")
+                                            runCatching { CookieManager.getInstance().getCookie(u) }
+                                                .getOrNull()?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+                                        }
+                                        val proxiedDriveUrl = OmniBeatLocalStreamProxy.registerDirectStream(u, cleanHdrs)
+                                        if (proxiedDriveUrl.isNotBlank()) {
+                                            view?.post {
+                                                if (stage != CinemaPlayerStage.NATIVE_VIDEO && !nativeFailedForServer) {
+                                                    hasSniffedAnyMedia = true
+                                                    showStallSwitchHint = false
+                                                    nativeHasPrepared = false
+                                                    nativeHasRenderedVideo = false
+                                                    isNativeBuffering = true
+                                                    nativeVideoUrl = proxiedDriveUrl
+                                                    nativeVideoReferer = "https://drive.google.com/"
+                                                    stage = CinemaPlayerStage.NATIVE_VIDEO
+                                                }
+                                            }
+                                        }
+                                    }
                                     view?.post {
                                         hasSniffedAnyMedia = true
                                         showStallSwitchHint = false
