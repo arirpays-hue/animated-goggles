@@ -28,7 +28,9 @@ import android.os.Looper
 import android.os.Message
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
+import java.lang.reflect.Proxy
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -71,6 +73,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -141,27 +144,39 @@ private fun isHeadphoneAudioDeviceType(type: Int): Boolean {
     if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
         type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
         type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        type == AudioDeviceInfo.TYPE_USB_DEVICE
     ) return true
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET) return true
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+    ) return true
     return false
 }
 
 private fun detectConnectedHeadphoneLabel(am: AudioManager?): String? {
-    if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
-    val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return null
-    val hp = outputs.firstOrNull { isHeadphoneAudioDeviceType(it.type) } ?: return null
-    val rawName = hp.productName?.toString()?.trim().orEmpty()
-    return rawName.takeIf { it.isNotBlank() && !it.equals("android", true) } ?: "Headphones"
+    if (am == null) return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
+        val hp = outputs.firstOrNull { isHeadphoneAudioDeviceType(it.type) }
+        if (hp != null) {
+            val rawName = hp.productName?.toString()?.trim().orEmpty()
+            return rawName.takeIf { it.isNotBlank() && !it.equals("android", true) } ?: "Headphones"
+        }
+    }
+    @Suppress("DEPRECATION")
+    val legacyConnected = runCatching { am.isBluetoothA2dpOn || am.isWiredHeadsetOn || am.isBluetoothScoOn }.getOrDefault(false)
+    return if (legacyConnected) "Headphones" else null
 }
 
 /**
- * Full Headphone Gestures & Smart Audio Controller (Bluetooth TWS + Wired Inline Headsets):
- * - MediaSession interception: 1x tap (Play/Pause), 2x tap / Next (customizable), 3x tap / Prev (customizable)
+ * Full Headphone Gestures & Smart Audio Controller (Bluetooth TWS + Wired + USB-C Headsets):
+ * - Dual interception: MediaSession.Callback + Foreground Activity Window.Callback (works even on HyperOS/Samsung & cross-origin WebViews!)
+ * - Periodic MediaSession keepalive heartbeat so Chromium WebView or background music apps cannot steal media buttons
  * - ACTION_AUDIO_BECOMING_NOISY: auto-pause immediately when headphones disconnect
  * - AudioDeviceCallback (API 23+): live headphone connection indicator + optional auto-resume on reconnect
- * - AudioFocus management: cleanly pauses on incoming calls / competing audio
+ * - Clean AudioFocus management without self-pausing WebView embeds
  */
 @Composable
 private fun CinemaHeadphoneMediaSessionEffect(
@@ -172,6 +187,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
     playbackSpeed: Float,
     displayPrefs: CinemaDisplayPrefs,
     isEn: Boolean,
+    isWebViewStage: Boolean = false,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -184,6 +200,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
     onConnectedHeadphoneChanged: (String?) -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val appCtx = remember(context) { context.applicationContext }
 
     val latestTitle by rememberUpdatedState(title)
@@ -193,6 +210,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
     val latestSpeed by rememberUpdatedState(playbackSpeed)
     val latestPrefs by rememberUpdatedState(displayPrefs)
     val latestIsEn by rememberUpdatedState(isEn)
+    val latestIsWebViewStage by rememberUpdatedState(isWebViewStage)
     val latestOnPlay by rememberUpdatedState(onPlay)
     val latestOnPause by rememberUpdatedState(onPause)
     val latestOnToggle by rememberUpdatedState(onTogglePlayPause)
@@ -263,10 +281,29 @@ private fun CinemaHeadphoneMediaSessionEffect(
         }
     }
 
-    // 1. MediaSession + Multi-Click Headset Button Handler + AudioFocus
-    DisposableEffect(appCtx) {
+    fun buildPlaybackState(playing: Boolean, posSec: Long, speed: Float): PlaybackState {
+        val actions = PlaybackState.ACTION_PLAY or
+            PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or
+            PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackState.ACTION_FAST_FORWARD or
+            PlaybackState.ACTION_REWIND or
+            PlaybackState.ACTION_SEEK_TO
+        val stateCode = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        return PlaybackState.Builder()
+            .setActions(actions)
+            .setState(stateCode, (posSec * 1000L).coerceAtLeast(0L), if (playing) speed else 0f)
+            .build()
+    }
+
+    // 1. MediaSession + Foreground Window KeyEvent Interceptor + Multi-Click Headset Handler + AudioFocus
+    DisposableEffect(appCtx, activity) {
         val mainHandler = Handler(Looper.getMainLooper())
         var pendingClickCount = 0
+        var lastHandledKeyCode = -1
+        var lastHandledKeyAtMs = 0L
+
         val flushClicksRunnable = Runnable {
             val count = pendingClickCount
             pendingClickCount = 0
@@ -284,9 +321,108 @@ private fun CinemaHeadphoneMediaSessionEffect(
             }
         }
 
+        fun handleHeadphoneKeyEvent(keyEvent: KeyEvent): Boolean {
+            if (!latestPrefs.headphoneGesturesEnabled) return false
+            val code = keyEvent.keyCode
+            val isSupportedMediaKey = code == KeyEvent.KEYCODE_HEADSETHOOK ||
+                code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                code == KeyEvent.KEYCODE_MEDIA_PLAY ||
+                code == KeyEvent.KEYCODE_MEDIA_PAUSE ||
+                code == KeyEvent.KEYCODE_MEDIA_STOP ||
+                code == KeyEvent.KEYCODE_MEDIA_NEXT ||
+                code == KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+                code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+                code == KeyEvent.KEYCODE_MEDIA_REWIND
+            if (!isSupportedMediaKey) return false
+            if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount != 0) {
+                return true
+            }
+            // Deduplicate if both Window.Callback and MediaSession receive the exact same key press
+            val now = System.currentTimeMillis()
+            if (code == lastHandledKeyCode && (now - lastHandledKeyAtMs) < 110L) {
+                return true
+            }
+            lastHandledKeyCode = code
+            lastHandledKeyAtMs = now
+
+            when (code) {
+                KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    pendingClickCount++
+                    mainHandler.removeCallbacks(flushClicksRunnable)
+                    if (pendingClickCount >= 3) {
+                        mainHandler.post(flushClicksRunnable)
+                    } else {
+                        mainHandler.postDelayed(flushClicksRunnable, 360L)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    mainHandler.post {
+                        latestOnPlay()
+                        latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    mainHandler.post {
+                        latestOnPause()
+                        latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    mainHandler.post { executeDoubleTapAction() }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    mainHandler.post { executeTripleTapAction() }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    mainHandler.post {
+                        val step = latestPrefs.seekStepSec
+                        latestOnSeekBy(step)
+                        latestOnHud(if (latestIsEn) "Headset • +${step}s" else "אוזניות • +${step}s", Icons.Rounded.FastForward)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    mainHandler.post {
+                        val step = latestPrefs.seekStepSec
+                        latestOnSeekBy(-step)
+                        latestOnHud(if (latestIsEn) "Headset • -${step}s" else "אוזניות • -${step}s", Icons.Rounded.FastRewind)
+                    }
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Foreground Window.Callback proxy catches headphone media keys even when Chromium WebView is focused!
+        val hostWindow = activity?.window
+        val origWindowCallback = hostWindow?.callback
+        if (hostWindow != null && origWindowCallback != null) {
+            runCatching {
+                val proxyCb = Proxy.newProxyInstance(
+                    Window.Callback::class.java.classLoader,
+                    arrayOf(Window.Callback::class.java)
+                ) { _, method, args ->
+                    if (method.name == "dispatchKeyEvent" && args != null && args.size == 1 && args[0] is KeyEvent) {
+                        val ke = args[0] as KeyEvent
+                        if (handleHeadphoneKeyEvent(ke)) return@newProxyInstance true
+                    }
+                    if (args != null) method.invoke(origWindowCallback, *args) else method.invoke(origWindowCallback)
+                } as Window.Callback
+                hostWindow.callback = proxyCb
+            }
+        }
+
         val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var pausedByTransientFocus = false
         val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            // In WebView stage, Chromium requests audio focus inside the same process when <video> starts;
+            // never self-pause the embed on that internal focus handoff!
+            if (latestIsWebViewStage) return@OnAudioFocusChangeListener
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     pausedByTransientFocus = false
@@ -341,59 +477,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
                             mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                         } ?: return super.onMediaButtonEvent(mediaButtonIntent)
 
-                        if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount != 0) {
-                            return true
-                        }
-                        when (keyEvent.keyCode) {
-                            KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                                pendingClickCount++
-                                mainHandler.removeCallbacks(flushClicksRunnable)
-                                if (pendingClickCount >= 3) {
-                                    mainHandler.post(flushClicksRunnable)
-                                } else {
-                                    mainHandler.postDelayed(flushClicksRunnable, 380L)
-                                }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                mainHandler.post {
-                                    latestOnPlay()
-                                    latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
-                                }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
-                                mainHandler.post {
-                                    latestOnPause()
-                                    latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
-                                }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                                mainHandler.post { executeDoubleTapAction() }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                                mainHandler.post { executeTripleTapAction() }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                mainHandler.post {
-                                    val step = latestPrefs.seekStepSec
-                                    latestOnSeekBy(step)
-                                    latestOnHud(if (latestIsEn) "Headset • +${step}s" else "אוזניות • +${step}s", Icons.Rounded.FastForward)
-                                }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                                mainHandler.post {
-                                    val step = latestPrefs.seekStepSec
-                                    latestOnSeekBy(-step)
-                                    latestOnHud(if (latestIsEn) "Headset • -${step}s" else "אוזניות • -${step}s", Icons.Rounded.FastRewind)
-                                }
-                                return true
-                            }
-                        }
+                        if (handleHeadphoneKeyEvent(keyEvent)) return true
                         return super.onMediaButtonEvent(mediaButtonIntent)
                     }
 
@@ -444,6 +528,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
                         mainHandler.post { latestOnSeekTo((pos / 1000L).coerceAtLeast(0L)) }
                     }
                 }, mainHandler)
+                setPlaybackState(buildPlaybackState(true, latestPosSec, latestSpeed))
                 isActive = true
             }
         }.getOrNull()
@@ -455,7 +540,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                     latestOnDeviceChanged(detectConnectedHeadphoneLabel(audioManager))
-                    if (latestPrefs.pauseOnHeadphoneDisconnect && latestIsPlaying) {
+                    if (latestPrefs.pauseOnHeadphoneDisconnect && (latestIsPlaying || latestIsWebViewStage)) {
                         pausedByDisconnectAtMs = System.currentTimeMillis()
                         latestOnPause()
                         latestOnHud(
@@ -505,7 +590,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
                     val hpRemoved = removedDevices?.any { isHeadphoneAudioDeviceType(it.type) } == true
                     val remaining = detectConnectedHeadphoneLabel(audioManager)
                     latestOnDeviceChanged(remaining)
-                    if (hpRemoved && remaining == null && latestPrefs.pauseOnHeadphoneDisconnect && latestIsPlaying) {
+                    if (hpRemoved && remaining == null && latestPrefs.pauseOnHeadphoneDisconnect && (latestIsPlaying || latestIsWebViewStage)) {
                         pausedByDisconnectAtMs = System.currentTimeMillis()
                         latestOnPause()
                         latestOnHud(
@@ -521,6 +606,9 @@ private fun CinemaHeadphoneMediaSessionEffect(
 
         onDispose {
             mainHandler.removeCallbacks(flushClicksRunnable)
+            if (hostWindow != null && origWindowCallback != null) {
+                runCatching { hostWindow.callback = origWindowCallback }
+            }
             runCatching { appCtx.unregisterReceiver(noisyReceiver) }
             if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCb != null) {
                 runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCb) }
@@ -555,24 +643,26 @@ private fun CinemaHeadphoneMediaSessionEffect(
         }
     }
 
-    LaunchedEffect(mediaSessionRef.value, isPlaying, playbackSpeed, currentPosSec / 3L) {
+    LaunchedEffect(mediaSessionRef.value, isPlaying, playbackSpeed, currentPosSec / 3L, displayPrefs.headphoneGesturesEnabled) {
         val sess = mediaSessionRef.value ?: return@LaunchedEffect
         runCatching {
-            val actions = PlaybackState.ACTION_PLAY or
-                PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_PLAY_PAUSE or
-                PlaybackState.ACTION_SKIP_TO_NEXT or
-                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackState.ACTION_FAST_FORWARD or
-                PlaybackState.ACTION_REWIND or
-                PlaybackState.ACTION_SEEK_TO
-            val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
             if (!sess.isActive) sess.isActive = true
-            val pbState = PlaybackState.Builder()
-                .setActions(actions)
-                .setState(stateCode, (currentPosSec * 1000L).coerceAtLeast(0L), if (isPlaying) playbackSpeed else 0f)
-                .build()
-            sess.setPlaybackState(pbState)
+            sess.setPlaybackState(buildPlaybackState(isPlaying, currentPosSec, playbackSpeed))
+        }
+    }
+
+    // Keepalive heartbeat: prevents Chromium WebView or background music sessions from stealing headphone AVRCP buttons
+    LaunchedEffect(mediaSessionRef.value, displayPrefs.headphoneGesturesEnabled, isWebViewStage) {
+        val sess = mediaSessionRef.value ?: return@LaunchedEffect
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        while (displayPrefs.headphoneGesturesEnabled) {
+            delay(2_500L)
+            runCatching {
+                if (!sess.isActive) sess.isActive = true
+                val activePlay = latestIsPlaying || latestIsWebViewStage
+                sess.setPlaybackState(buildPlaybackState(activePlay, latestPosSec, latestSpeed))
+                latestOnDeviceChanged(detectConnectedHeadphoneLabel(am))
+            }
         }
     }
 }
@@ -3163,36 +3253,55 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
         window.__omniVideoCtrl = {
             toggle: function() {
                 var v = findVideo();
-                if (!v) return;
+                if (!v) return 'no_video';
                 if (v.paused) {
                     try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
                 } else {
                     v.pause();
                 }
+                return 'ok';
             },
             play: function() {
                 var v = findVideo();
-                if (v) { try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {} }
+                if (!v) return 'no_video';
+                try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
+                return 'ok';
             },
-            pause: function() { var v = findVideo(); if (v) v.pause(); },
-            setMuted: function(m) { var v = findVideo(); if (v) v.muted = !!m; },
+            pause: function() {
+                var v = findVideo();
+                if (!v) return 'no_video';
+                v.pause();
+                return 'ok';
+            },
+            setMuted: function(m) {
+                var v = findVideo();
+                if (!v) return 'no_video';
+                v.muted = !!m;
+                return 'ok';
+            },
             seekBy: function(d) {
                 var v = findVideo();
-                if (!v) return;
+                if (!v) return 'no_video';
                 v.currentTime = Math.max(0, (v.currentTime || 0) + d);
+                return 'ok';
             },
             seekTo: function(s) {
                 var v = findVideo();
-                if (!v) return;
+                if (!v) return 'no_video';
                 v.currentTime = Math.max(0, s);
+                return 'ok';
             },
             setSpeed: function(sp) {
                 var v = findVideo();
-                if (v) v.playbackRate = sp;
+                if (!v) return 'no_video';
+                v.playbackRate = sp;
+                return 'ok';
             },
             setFit: function(fit) {
                 var v = findVideo();
-                if (v) { v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%'; }
+                if (!v) return 'no_video';
+                v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%';
+                return 'ok';
             }
         };
 
@@ -3760,6 +3869,7 @@ fun OmniBeatMovieCinemaPlayer(
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showServersSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showHeadphoneSheet by remember { mutableStateOf(false) }
     var showDownloadChoiceDialog by remember { mutableStateOf(false) }
     var showDeleteDownloadDialog by remember { mutableStateOf(false) }
 
@@ -4665,6 +4775,29 @@ fun OmniBeatMovieCinemaPlayer(
         webViewRef?.post { webViewRef?.evaluateJavascript(js, null) }
     }
 
+    fun dispatchWebViewKeyFallback(keyCode: Int) {
+        val wv = webViewRef ?: return
+        wv.post {
+            runCatching {
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            }
+        }
+    }
+
+    fun execJsWithWebKeyFallback(jsExpr: String, fallbackKeyCode: Int, secondaryKeyCode: Int = -1) {
+        val wv = webViewRef ?: return
+        wv.post {
+            wv.evaluateJavascript("(function(){try{return $jsExpr;}catch(e){return 'no_video';}})()") { res ->
+                val ok = res != null && res.contains("ok")
+                if (!ok) {
+                    dispatchWebViewKeyFallback(fallbackKeyCode)
+                    if (secondaryKeyCode > 0) dispatchWebViewKeyFallback(secondaryKeyCode)
+                }
+            }
+        }
+    }
+
     fun playOnly() {
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
@@ -4674,7 +4807,7 @@ fun OmniBeatMovieCinemaPlayer(
                 isPlaying = true
             }
         } else {
-            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.play();")
+            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.play() : 'no_video'", KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_SPACE)
             isPlaying = true
         }
     }
@@ -4689,7 +4822,7 @@ fun OmniBeatMovieCinemaPlayer(
                 if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         } else {
-            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();")
+            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.pause() : 'no_video'", KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_SPACE)
             isPlaying = false
             if (currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
@@ -4712,7 +4845,7 @@ fun OmniBeatMovieCinemaPlayer(
                 }
             }
         } else {
-            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.toggle();")
+            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.toggle() : 'no_video'", KeyEvent.KEYCODE_SPACE)
             isPlaying = !isPlaying
             if (!isPlaying && currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
@@ -4788,7 +4921,8 @@ fun OmniBeatMovieCinemaPlayer(
             }
             currentPosSec = (nextMs / 1000L)
         } else {
-            execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.seekBy($deltaSec);")
+            val keyFallback = if (deltaSec >= 0L) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.seekBy($deltaSec) : 'no_video'", keyFallback)
             currentPosSec = (currentPosSec + deltaSec).coerceAtLeast(0L)
         }
         seekFeedbackText = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
@@ -4917,6 +5051,7 @@ fun OmniBeatMovieCinemaPlayer(
         playbackSpeed = playbackSpeed,
         displayPrefs = displayPrefs,
         isEn = isEn,
+        isWebViewStage = (stage != CinemaPlayerStage.NATIVE_VIDEO),
         onPlay = { playOnly() },
         onPause = { pauseOnly() },
         onTogglePlayPause = { togglePlayPause() },
@@ -5563,6 +5698,9 @@ fun OmniBeatMovieCinemaPlayer(
                         FrameLayout(ctx).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
                             val vv = VideoView(ctx).apply {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    runCatching { setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE) }
+                                }
                                 layoutParams = FrameLayout.LayoutParams(
                                     FrameLayout.LayoutParams.MATCH_PARENT,
                                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -5595,9 +5733,6 @@ fun OmniBeatMovieCinemaPlayer(
                                     if (initialResumeSec > 5L && durationSec > 30L && initialResumeSec < durationSec - 10L) {
                                         seekGraceUntilMs = System.currentTimeMillis() + 1_500L
                                         this@apply.seekTo((initialResumeSec * 1000L).toInt())
-                                    }
-                                    if (isMuted) {
-                                        runCatching { mp.setVolume(0f, 0f) }
                                     }
                                     if (isMuted) {
                                         runCatching { mp.setVolume(0f, 0f) }
@@ -6054,8 +6189,8 @@ fun OmniBeatMovieCinemaPlayer(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(start = 16.dp, end = 52.dp, top = if (isLandscape) 12.dp else 10.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(start = 14.dp, end = 14.dp, top = if (isLandscape) 12.dp else 10.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -6069,17 +6204,43 @@ fun OmniBeatMovieCinemaPlayer(
                     Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(19.dp))
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (connectedHeadphoneName != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(accent.copy(alpha = 0.22f))
-                                .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                                .clickable { showToolsSheet = true }
-                                .padding(horizontal = 7.dp, vertical = 5.dp)
-                        ) {
-                            Icon(Icons.Rounded.Headphones, "Headphones", tint = accent, modifier = Modifier.size(14.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (connectedHeadphoneName != null && displayPrefs.headphoneGesturesEnabled) accent.copy(alpha = 0.28f)
+                                else Color.Black.copy(alpha = 0.62f)
+                            )
+                            .border(
+                                1.dp,
+                                if (connectedHeadphoneName != null) Color(0xFF4ADE80).copy(alpha = 0.8f)
+                                else if (displayPrefs.headphoneGesturesEnabled) accent.copy(alpha = 0.55f)
+                                else Color.White.copy(alpha = 0.28f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { showHeadphoneSheet = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(
+                                Icons.Rounded.Headphones,
+                                "Headphones",
+                                tint = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else if (displayPrefs.headphoneGesturesEnabled) accent else Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isEn) "Headset" else "אוזניות",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                     if (resolvedDetail.servers.size > 1) {
@@ -6380,12 +6541,12 @@ fun OmniBeatMovieCinemaPlayer(
                                         .clip(RoundedCornerShape(50))
                                         .background(accent.copy(alpha = 0.22f))
                                         .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                                        .clickable { showToolsSheet = true }
+                                        .clickable { showHeadphoneSheet = true }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Rounded.Headphones, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(14.dp))
                                     Text(
                                         text = if (displayPrefs.headphoneGesturesEnabled) (if (isEn) "Gestures" else "מחוות") else (if (isEn) "Off" else "כבוי"),
                                         color = Color.White,
@@ -6663,6 +6824,14 @@ fun OmniBeatMovieCinemaPlayer(
                                     label = if (isEn) "Lock" else "נעילה",
                                     active = false,
                                     onClick = { isLocked = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
+                                    icon = Icons.Rounded.Headphones,
+                                    label = if (isEn) "Headphones" else "שליטה באוזניות",
+                                    active = displayPrefs.headphoneGesturesEnabled || connectedHeadphoneName != null,
+                                    onClick = { showHeadphoneSheet = true }
                                 )
                             }
                             item {
@@ -7033,6 +7202,16 @@ fun OmniBeatMovieCinemaPlayer(
             onDismiss = { showToolsSheet = false }
         )
     }
+
+    if (showHeadphoneSheet) {
+        MovieHeadphoneControlSheet(
+            displayPrefs = displayPrefs,
+            connectedHeadphoneName = connectedHeadphoneName,
+            isEn = isEn,
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
+            onDismiss = { showHeadphoneSheet = false }
+        )
+    }
 }
 
 // 3. OFFLINE DOWNLOADED MOVIE CINEMA PLAYER (Native VideoView + Saved SRT Subtitles!)
@@ -7086,6 +7265,7 @@ fun OmniBeatOfflineMoviePlayer(
     var activeSubIndex by remember { mutableIntStateOf(-1) }
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showHeadphoneSheet by remember { mutableStateOf(false) }
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.VolumeUp) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
@@ -7504,6 +7684,9 @@ fun OmniBeatOfflineMoviePlayer(
                         FrameLayout(ctx).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
                             val vv = VideoView(ctx).apply {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    runCatching { setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE) }
+                                }
                                 layoutParams = FrameLayout.LayoutParams(
                                     FrameLayout.LayoutParams.MATCH_PARENT,
                                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -7527,6 +7710,9 @@ fun OmniBeatOfflineMoviePlayer(
                                         } else {
                                             this@apply.seekTo((initialResumeSec * 1000L).toInt())
                                         }
+                                    }
+                                    if (isMuted) {
+                                        runCatching { mp.setVolume(0f, 0f) }
                                     }
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
                                         runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
@@ -7816,12 +8002,12 @@ fun OmniBeatOfflineMoviePlayer(
                                         .clip(RoundedCornerShape(50))
                                         .background(accent.copy(alpha = 0.22f))
                                         .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                                        .clickable { showToolsSheet = true }
+                                        .clickable { showHeadphoneSheet = true }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Rounded.Headphones, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(14.dp))
                                     Text(
                                         text = if (displayPrefs.headphoneGesturesEnabled) (if (isEn) "Gestures" else "מחוות") else (if (isEn) "Off" else "כבוי"),
                                         color = Color.White,
@@ -8042,6 +8228,14 @@ fun OmniBeatOfflineMoviePlayer(
                             }
                             item {
                                 CinemaToolChip(
+                                    icon = Icons.Rounded.Headphones,
+                                    label = if (isEn) "Headphones" else "שליטה באוזניות",
+                                    active = displayPrefs.headphoneGesturesEnabled || connectedHeadphoneName != null,
+                                    onClick = { showHeadphoneSheet = true }
+                                )
+                            }
+                            item {
+                                CinemaToolChip(
                                     icon = Icons.Rounded.Tune,
                                     label = if (isEn) "Pro Tools" else "כלים מתקדמים",
                                     active = displayPrefs.hasActiveDisplayAdjustments() || sleepRemainingMin > 0,
@@ -8114,6 +8308,16 @@ fun OmniBeatOfflineMoviePlayer(
             onSelectSleep = { sleepRemainingMin = it },
             onReload = {},
             onDismiss = { showToolsSheet = false }
+        )
+    }
+
+    if (showHeadphoneSheet) {
+        MovieHeadphoneControlSheet(
+            displayPrefs = displayPrefs,
+            connectedHeadphoneName = connectedHeadphoneName,
+            isEn = isEn,
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
+            onDismiss = { showHeadphoneSheet = false }
         )
     }
 }
@@ -8481,6 +8685,177 @@ private fun MovieSubtitlesSheet(
                                 CircleShape
                             )
                             .clickable { onUpdateStyle { it.copy(textColorArgb = argb) } }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MovieHeadphoneControlSheet(
+    displayPrefs: CinemaDisplayPrefs,
+    connectedHeadphoneName: String?,
+    isEn: Boolean,
+    onUpdateDisplayPrefs: ((CinemaDisplayPrefs) -> CinemaDisplayPrefs) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = lgAccent()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(
+                        Icons.Rounded.Headphones,
+                        null,
+                        tint = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else accent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            if (isEn) "Headphone Controls" else "שליטה באוזניות",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = if (connectedHeadphoneName != null) {
+                                if (isEn) "Connected: $connectedHeadphoneName" else "מחובר: $connectedHeadphoneName"
+                            } else {
+                                if (isEn) "Bluetooth TWS, wired & USB-C headsets" else "תומך באוזניות Bluetooth, חוטיות ו-USB-C"
+                            },
+                            color = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else SpotifySubtle,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Switch(
+                    checked = displayPrefs.headphoneGesturesEnabled,
+                    onCheckedChange = { en -> onUpdateDisplayPrefs { it.copy(headphoneGesturesEnabled = en) } }
+                )
+            }
+
+            if (displayPrefs.headphoneGesturesEnabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyCard)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        if (isEn) "1x Tap: Play / Pause" else "לחיצה 1: ניגון / השהיה",
+                        color = accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        if (isEn) "Double-Tap / Next Button:" else "לחיצה כפולה / כפתור הבא:",
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val doubleActions = remember { HeadphoneDoubleTapAction.values().toList() }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(doubleActions, key = { "hps2_${it.name}" }) { act ->
+                            FilterChip(
+                                selected = displayPrefs.headphoneDoubleTapAction == act,
+                                onClick = { onUpdateDisplayPrefs { it.copy(headphoneDoubleTapAction = act) } },
+                                label = { Text(act.label(isEn), fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        if (isEn) "Triple-Tap / Previous Button:" else "לחיצה משולשת / כפתור קודם:",
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val tripleActions = remember { HeadphoneTripleTapAction.values().toList() }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(tripleActions, key = { "hps3_${it.name}" }) { act ->
+                            FilterChip(
+                                selected = displayPrefs.headphoneTripleTapAction == act,
+                                onClick = { onUpdateDisplayPrefs { it.copy(headphoneTripleTapAction = act) } },
+                                label = { Text(act.label(isEn), fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Auto-Pause on Disconnect" else "השהה אוטומטית בניתוק אוזניות",
+                            color = SpotifyWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Prevents sound from blasting through speakers" else "מונע מהשמע להתנגן ברמקול כשהאוזניות מתנתקות",
+                            color = SpotifySubtle,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.pauseOnHeadphoneDisconnect,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(pauseOnHeadphoneDisconnect = on) } }
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Auto-Resume on Reconnect" else "המשך ניגון אוטומטית בחיבור חוזר",
+                            color = SpotifyWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Resumes playback when headphones reconnect" else "ממשיך אוטומטית מהמקום שבו הושהה",
+                            color = SpotifySubtle,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.resumeOnHeadphoneReconnect,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(resumeOnHeadphoneReconnect = on) } }
                     )
                 }
             }
