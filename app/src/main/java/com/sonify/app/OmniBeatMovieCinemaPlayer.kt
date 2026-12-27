@@ -145,7 +145,7 @@ private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
     "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "vidrock.net", "cineby.homes",
     "vidlink.pro", "moviesapi.club", "moviesapi.to", "videasy.net", "multiembed.mov", "smashystream.com", "smashy.stream",
     "111movies.com", "vidjoy.pro", "vidbinge.dev", "vidbinge.com",
-    "drive.google.com", "docs.google.com"
+    "drive.google.com", "docs.google.com", "drive.usercontent.google.com", "youtube.googleapis.com"
 )
 
 private fun isBlockedAdUrl(url: String): Boolean {
@@ -176,6 +176,11 @@ private fun isAllowedMainFrameTarget(targetUrl: String, currentEmbedUrl: String,
     if (targetHost.isBlank()) return false
     val currentRoot = rootDomainOf(currentEmbedUrl)
     if (currentRoot.isNotBlank() && (targetHost == currentRoot || targetHost.endsWith(".$currentRoot"))) {
+        return true
+    }
+    if ((currentEmbedUrl.contains("drive.google.com", true) || currentEmbedUrl.contains("docs.google.com", true)) &&
+        (targetHost == "accounts.google.com" || targetHost.endsWith(".googleusercontent.com") || targetHost.endsWith(".googlevideo.com"))
+    ) {
         return true
     }
     if (ALLOWED_PLAYER_ROOT_HOSTS.any { allowed -> targetHost == allowed || targetHost.endsWith(".$allowed") }) {
@@ -381,6 +386,10 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
 
         function scrubAdOverlays() {
             try {
+                var hostLow = (location.hostname || '').toLowerCase();
+                if (hostLow.indexOf('drive.google.com') !== -1 || hostLow.indexOf('docs.google.com') !== -1 || hostLow.indexOf('googleusercontent.com') !== -1) {
+                    return;
+                }
                 var badEls = document.querySelectorAll('ins.adsbygoogle, [id*="popunder" i], [class*="popunder" i], [id*="ad-overlay" i], [class*="ad-overlay" i], a[target="_blank"][style*="fixed"]');
                 for (var i = 0; i < badEls.length; i++) {
                     badEls[i].remove();
@@ -3035,8 +3044,13 @@ fun OmniBeatMovieCinemaPlayer(
                                     pathReq.endsWith(".jpeg") || pathReq.endsWith(".png") || pathReq.endsWith(".webp") ||
                                     pathReq.endsWith(".ico") || pathReq.endsWith(".svg") || pathReq.endsWith(".css") ||
                                     pathReq.endsWith(".js") || pathReq.endsWith(".map") || pathReq.endsWith(".woff2")
+                                val isGoogleDriveSubReq = lowReq.contains("drive.google.com") ||
+                                    lowReq.contains("docs.google.com") ||
+                                    lowReq.contains("googleusercontent.com") ||
+                                    lowReq.contains("google.com/")
                                 val isPlayerSubframeErr = request?.isForMainFrame == false &&
                                     !isAssetExt &&
+                                    !isGoogleDriveSubReq &&
                                     (code == 404 || code == 410) &&
                                     (lowReq.contains("/rcp/") || lowReq.contains("/prorcp/") || lowReq.contains("/embed/") ||
                                         lowReq.contains("/sources") || lowReq.contains("/media/") ||
@@ -3141,6 +3155,11 @@ fun OmniBeatMovieCinemaPlayer(
                                 showDownloadChoiceDialog = true
                             }
                         }
+                        val isDriveNow = safeExternalEmbedUrl.contains("drive.google.com", true) ||
+                            safeExternalEmbedUrl.contains("docs.google.com", true)
+                        runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(this, isDriveNow) }
+                        settings.cacheMode = if (isDriveNow) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+                        settings.databaseEnabled = isDriveNow
                         val loadKey = "$safeExternalEmbedUrl#$reloadNonce#$embedSessionToken"
                         tag = loadKey
                         if (safeExternalEmbedUrl.isNotBlank()) {
@@ -3154,6 +3173,11 @@ fun OmniBeatMovieCinemaPlayer(
                     if (wv.tag != loadKey) {
                         wv.tag = loadKey
                         wv.stopLoading()
+                        val isDriveNow = safeExternalEmbedUrl.contains("drive.google.com", true) ||
+                            safeExternalEmbedUrl.contains("docs.google.com", true)
+                        runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, isDriveNow) }
+                        wv.settings.cacheMode = if (isDriveNow) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+                        wv.settings.databaseEnabled = isDriveNow
                         if (safeExternalEmbedUrl.isNotBlank()) {
                             wv.loadUrl(safeExternalEmbedUrl)
                         } else {
@@ -3197,20 +3221,24 @@ fun OmniBeatMovieCinemaPlayer(
                                     FrameLayout.LayoutParams.MATCH_PARENT,
                                     android.view.Gravity.CENTER
                                 )
+                                val isLocalProxy = nativeVideoUrl.startsWith("http://127.0.0.1:", ignoreCase = true) ||
+                                    nativeVideoUrl.startsWith("http://localhost:", ignoreCase = true)
                                 val headers = mutableMapOf(
                                     "User-Agent" to DooPlayMoviesRepository.MOBILE_UA
                                 )
-                                if (nativeVideoReferer.isNotBlank()) {
-                                    headers["Referer"] = nativeVideoReferer
-                                    runCatching {
-                                        val refUri = Uri.parse(nativeVideoReferer)
-                                        if (!refUri.scheme.isNullOrBlank() && !refUri.authority.isNullOrBlank()) {
-                                            headers["Origin"] = "${refUri.scheme}://${refUri.authority}"
+                                if (!isLocalProxy) {
+                                    if (nativeVideoReferer.isNotBlank()) {
+                                        headers["Referer"] = nativeVideoReferer
+                                        runCatching {
+                                            val refUri = Uri.parse(nativeVideoReferer)
+                                            if (!refUri.scheme.isNullOrBlank() && !refUri.authority.isNullOrBlank()) {
+                                                headers["Origin"] = "${refUri.scheme}://${refUri.authority}"
+                                            }
                                         }
                                     }
+                                    runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
+                                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
                                 }
-                                runCatching { CookieManager.getInstance().getCookie(nativeVideoUrl) }
-                                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
 
                                 setOnPreparedListener { mp ->
                                     nativeMediaPlayerRef = mp
@@ -3252,6 +3280,7 @@ fun OmniBeatMovieCinemaPlayer(
                                     isNativeBuffering = false
                                     if (safeExternalEmbedUrl.isNotBlank()) {
                                         lastVerifiedEmbedUrl = safeExternalEmbedUrl
+                                        pageFinishedForServer = false
                                         nativeVideoUrl = ""
                                         stage = CinemaPlayerStage.CLEAN_EMBED
                                     } else {
