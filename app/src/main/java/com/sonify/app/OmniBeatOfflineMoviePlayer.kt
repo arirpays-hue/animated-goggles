@@ -120,6 +120,7 @@ fun OmniBeatOfflineMoviePlayer(
     record: DownloadedMovieRecord,
     initialResumeSec: Long = 0L,
     isEn: Boolean = false,
+    onPauseMusicIfPlaying: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -247,8 +248,12 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
-    LaunchedEffect(Unit) {
-        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+    DisposableEffect(Unit) {
+        onPauseMusicIfPlaying()
+        OmniBeatDynamicAppIcon.onCinemaPlayerEntered(context)
+        onDispose {
+            OmniBeatDynamicAppIcon.onCinemaPlayerClosed(context)
+        }
     }
 
     DisposableEffect(activity) {
@@ -263,7 +268,7 @@ fun OmniBeatOfflineMoviePlayer(
                             OmniBeatMoviesStore.saveWatchProgress(context, activeRecord.movie, currentPosSec, durationSec, 0)
                         }
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
                         runCatching {
                             if (videoViewRef?.isPlaying == true) {
                                 videoViewRef?.pause()
@@ -272,7 +277,11 @@ fun OmniBeatOfflineMoviePlayer(
                     }
                     Lifecycle.Event.ON_STOP -> {
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        onPauseMusicIfPlaying()
+                        OmniBeatDynamicAppIcon.onCinemaPlayerResumed(context)
                     }
                     else -> Unit
                 }
