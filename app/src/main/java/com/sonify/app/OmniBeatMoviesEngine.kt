@@ -188,7 +188,17 @@ object OmniBeatSecurityGuard {
         "onesignal.com", "pushwoosh", "gravitec.net", "izooto.com", "webpushr",
         "pushnami", "sendpulse", "notix.io", "tidio.co", "tawk.to", "crisp.chat",
         "jivosite.com", "intercom.io", "smartsupp.com",
-        // Anti-debugger & browser cryptominers
+        // Video ad servers (VAST / VPAID / IMA / pre-roll / mid-roll)
+        "imasdk.googleapis.com", "pubads.g.doubleclick.net", "pagead2.googlesyndication.com",
+        "ads.stickyadstv.com", "vid.springserve.com", "ads.exosrv.com", "a.magsrv.com",
+        "a.realsrv.com", "a.pemsrv.com", "pemsrv.com", "s.pemsrv.com", "a.exdynsrv.com",
+        "syndication.exdynsrv.com", "adtng.com", "oclasrv.com", "onclickmax", "onclickrev",
+        "onclickads", "popmyads", "directrev", "rtmark.net", "pushame.com", "pushprofit",
+        "voluum.com", "zeroredirect", "acint.net", "kadam.net", "clksite.com",
+        "liveadexchanger", "mybestclick", "deloton.com", "ero-advertising", "trafficfactory",
+        "doublepimp", "bncloudfl", "servebom", "vebadu", "zpush",
+        // Anti-adblock scripts, anti-debugger & browser cryptominers
+        "blockadblock", "fuckadblock", "detectadblock", "adblock-detector", "adblockdetect",
         "disable-devtool", "devtool-detect", "coinhive", "coin-hive", "cryptoloot",
         "crypto-loot", "jsecoin", "minero.cc", "webminepool", "monerominer",
         "authedmine", "deepminer", "coinimp", "mineralt", "browsermine"
@@ -197,8 +207,21 @@ object OmniBeatSecurityGuard {
     private val TRACKER_PATH_PATTERNS = listOf(
         "/g/collect", "/j/collect", "/r/collect", "/fbevents.js", "/gtag/js",
         "/gtm.js", "/analytics.js", "/fingerprint.js", "/fp.min.js",
-        "/sw.js", "/service-worker.js", "/serviceworker.js", "/push-sw.js"
+        "/sw.js", "/service-worker.js", "/serviceworker.js", "/push-sw.js",
+        "/popunder.js", "/pop.js", "/ads.js", "/adframe.js", "/show_ads.js",
+        "/vast.xml", "/vpaid.js", "/preroll.xml", "/clickunder.js",
+        "/blockadblock.js", "/fuckadblock.js", "/adblock.js"
     )
+
+    private val ANTI_ADBLOCK_OR_DEVTOOL_TOKENS = listOf(
+        "disable-devtool", "devtool-detect", "blockadblock", "fuckadblock",
+        "detectadblock", "adblock-detector", "adblockdetect", "/adblock.js", "/ads.js"
+    )
+
+    fun isAntiAdblockOrDevtoolUrl(url: String): Boolean {
+        val low = url.trim().lowercase()
+        return ANTI_ADBLOCK_OR_DEVTOOL_TOKENS.any { low.contains(it) }
+    }
 
     fun isDangerousPayloadUrl(url: String): Boolean {
         val clean = url.trim()
@@ -5213,6 +5236,55 @@ object DooPlayMoviesRepository {
         }
     }
 
+    private fun unpackDeanEdwardsPackers(html: String): String {
+        val sb = StringBuilder()
+        val packerRe = Regex(
+            """eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]{10,400}?\}\('((?:\\.|[^'\\])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:\\.|[^'\\])*)'\.split\('\|'\)""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in packerRe.findAll(html)) {
+            runCatching {
+                val payload = m.groupValues[1]
+                    .replace("\\'", "'")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                val radix = m.groupValues[2].toIntOrNull()?.coerceIn(2, 62) ?: 36
+                val symtab = m.groupValues[4].split('|')
+                val wordRe = Regex("""\b[0-9a-zA-Z]+\b""")
+                val unpacked = wordRe.replace(payload) { w ->
+                    val idx = decodeBaseRadix(w.value, radix)
+                    if (idx in symtab.indices && symtab[idx].isNotEmpty()) symtab[idx] else w.value
+                }
+                sb.append('\n').append(unpacked)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun decodeBaseRadix(token: String, radix: Int): Int {
+        var result = 0
+        for (ch in token) {
+            val digit = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'z' -> 10 + (ch - 'a')
+                in 'A'..'Z' -> 36 + (ch - 'A')
+                else -> return -1
+            }
+            if (digit >= radix) return -1
+            result = result * radix + digit
+        }
+        return result
+    }
+
+    private fun isCleanExtractedVideoUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean)) return false
+        if (OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(clean)) return false
+        val low = clean.lowercase()
+        val junk = listOf("trailer", "preview", "teaser", "sample", "promo", "banner", "sprite", "thumb", "logo", "intro", "preroll", "midroll", "vast")
+        return junk.none { low.contains(it) }
+    }
+
     suspend fun extractDirectMediaFromEmbed(embedUrl: String, referer: String): DetectedMovieMedia? =
         withContext(Dispatchers.IO) {
             val html = httpGet(embedUrl, referer = referer) ?: return@withContext null
@@ -5220,18 +5292,74 @@ object DooPlayMoviesRepository {
                 val u = Uri.parse(embedUrl)
                 "${u.scheme ?: "https"}://${u.authority.orEmpty()}"
             }.getOrDefault("")
-            val normalizedHtml = html.replace("\\/", "/")
+            val unpackedJs = unpackDeanEdwardsPackers(html)
+            val combined = (html + "\n" + unpackedJs)
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("&amp;", "&")
 
-            val mp4Match = Regex("""https?://[^\s"'<>\\]+\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
-            val m3u8Match = Regex("""https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
-            val webmMatch = Regex("""https?://[^\s"'<>\\]+\.webm(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).find(normalizedHtml)
+            val candidates = mutableListOf<String>()
 
-            val streamUrl = (mp4Match?.value ?: m3u8Match?.value ?: webmMatch?.value).orEmpty()
-            val subUrls = extractSubtitleUrlsFromHtml(normalizedHtml, parsedBase).map { it.url }.distinct()
+            // 1. OpenGraph og:video & Twitter player stream meta tags
+            val metaRe = Regex(
+                """<meta[^>]+(?:property|name)=["'](?:og:video(?::secure_url|:url)?|twitter:player:stream)["'][^>]+content=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            for (m in metaRe.findAll(combined)) {
+                val u = resolveUrl(m.groupValues[1], parsedBase)
+                if (isCleanExtractedVideoUrl(u)) candidates.add(u)
+            }
 
-            if (streamUrl.isBlank() && subUrls.isEmpty()) return@withContext null
+            // 2. HTML5 <video src> & <source src> tags
+            val tagSrcRe = Regex("""<(?:video|source)\b[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            for (m in tagSrcRe.findAll(combined)) {
+                val u = resolveUrl(m.groupValues[1], parsedBase)
+                if (isCleanExtractedVideoUrl(u)) candidates.add(u)
+            }
+
+            // 3. JSON-LD contentUrl & JS player config keys (file / hls / src / stream / url)
+            val jsonKeyRe = Regex(
+                """["'](?:contentUrl|hlsManifestUrl|file|hls|video_url|stream_url|play_url)["']\s*[:=]\s*["'](https?://[^"'\s<>\\]+)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            for (m in jsonKeyRe.findAll(combined)) {
+                val u = m.groupValues[1].trim()
+                if (isCleanExtractedVideoUrl(u) && (u.contains(".m3u8", true) || u.contains(".mp4", true) || u.contains(".webm", true) || u.contains(".mkv", true) || u.contains("/hls/", true) || u.contains("videoplayback", true))) {
+                    candidates.add(u)
+                }
+            }
+
+            // 4. Raw .m3u8 / .mp4 / .webm / .mkv URLs in HTML & unpacked Dean Edwards JS
+            val directRe = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|webm|mkv)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+            for (m in directRe.findAll(combined)) {
+                val u = m.value.trim()
+                if (isCleanExtractedVideoUrl(u)) candidates.add(u)
+            }
+
+            // 5. Base64-encoded http(s):// stream URLs ("aHR0c...") common on embed hosters
+            val b64Re = Regex("""["'](aHR0c[A-Za-z0-9+/=_-]{24,420})["']""")
+            for (m in b64Re.findAll(combined).take(12)) {
+                val decoded = runCatching {
+                    String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8).trim()
+                }.getOrDefault("")
+                if (isCleanExtractedVideoUrl(decoded) &&
+                    (decoded.contains(".m3u8", true) || decoded.contains(".mp4", true) || decoded.contains(".webm", true) || decoded.contains(".mkv", true))
+                ) {
+                    candidates.add(decoded)
+                }
+            }
+
+            val deduped = candidates.distinct()
+            val bestStream = deduped.firstOrNull { it.contains(".m3u8", true) && (it.contains("master", true) || it.contains("index", true)) }
+                ?: deduped.firstOrNull { it.contains(".mp4", true) }
+                ?: deduped.firstOrNull { it.contains(".m3u8", true) }
+                ?: deduped.firstOrNull().orEmpty()
+
+            val subUrls = extractSubtitleUrlsFromHtml(combined, parsedBase).map { it.url }.distinct()
+
+            if (bestStream.isBlank() && subUrls.isEmpty()) return@withContext null
             DetectedMovieMedia(
-                streamUrl = streamUrl,
+                streamUrl = bestStream,
                 referer = embedUrl,
                 subtitleUrls = subUrls
             )
@@ -6727,6 +6855,8 @@ object DooPlayMoviesRepository {
 
 enum class MovieStreamOrigin(val labelHe: String, val labelEn: String, val shortTag: String) {
     GOOGLE_DRIVE("Google Drive", "Google Drive", "Drive"),
+    CLOUD_STORAGE("אחסון ענן", "Cloud Storage", "Cloud"),
+    VIDEO_PLATFORM("פלטפורמת וידאו", "Video Platform", "Video"),
     TELEGRAM("טלגרם", "Telegram", "Telegram"),
     DIRECT_VIDEO("וידאו ישיר", "Direct Video", "MP4/MKV"),
     HLS_ADAPTIVE("הזרמת HLS", "HLS Stream", "HLS"),
@@ -7346,6 +7476,17 @@ object OmniBeatAdaptiveStreamRouter {
                     .trim()
                     .lowercase()
 
+                // Never falsely mark an active Cloudflare/DDoS-Guard browser verification challenge as dead media!
+                if (strippedText.contains("just a moment") ||
+                    strippedText.contains("checking your browser") ||
+                    strippedText.contains("verify you are human") ||
+                    body.contains("cf-turnstile", ignoreCase = true) ||
+                    body.contains("challenges.cloudflare.com", ignoreCase = true) ||
+                    body.contains("ddos-guard", ignoreCase = true)
+                ) {
+                    return@use null
+                }
+
                 for (sig in DEAD_MEDIA_SIGNATURES) {
                     if (strippedText.contains(sig)) return@use sig.uppercase()
                 }
@@ -7374,6 +7515,17 @@ object OmniBeatAdaptiveStreamRouter {
         }.getOrNull()
     }
 
+    private val CLOUD_STORAGE_HOSTS = listOf(
+        "dropbox.com", "dl.dropboxusercontent.com", "1drv.ms", "onedrive.live.com",
+        "pixeldrain.com", "gofile.io", "mediafire.com", "disk.yandex.ru",
+        "disk.yandex.com", "yadi.sk", "archive.org"
+    )
+
+    private val VIDEO_PLATFORM_HOSTS = listOf(
+        "vimeo.com", "player.vimeo.com", "streamable.com", "ok.ru", "odnoklassniki.ru",
+        "dailymotion.com", "dai.ly", "rumble.com"
+    )
+
     fun classifyOrigin(
         url: String,
         sourceBaseUrl: String = "",
@@ -7391,6 +7543,12 @@ object OmniBeatAdaptiveStreamRouter {
             low.contains("docs.google.com/file") || low.contains("googlevideo.com/videoplayback")
         ) {
             return MovieStreamOrigin.GOOGLE_DRIVE
+        }
+        if (CLOUD_STORAGE_HOSTS.any { low.contains(it) }) {
+            return MovieStreamOrigin.CLOUD_STORAGE
+        }
+        if (VIDEO_PLATFORM_HOSTS.any { low.contains(it) }) {
+            return MovieStreamOrigin.VIDEO_PLATFORM
         }
         if (low.startsWith("tg://") || low.contains("://t.me/") || low.contains("://telegram.me/") ||
             low.contains("://telegram.dog/") || low.contains("telesco.pe") || low.contains("cdn-telegram.org") ||
@@ -7419,11 +7577,13 @@ object OmniBeatAdaptiveStreamRouter {
 
     fun previewStrategyLabel(origin: MovieStreamOrigin, isEn: Boolean): String = when (origin) {
         MovieStreamOrigin.GOOGLE_DRIVE -> if (isEn) "Direct HD" else "הזרמה ישירה"
+        MovieStreamOrigin.CLOUD_STORAGE -> if (isEn) "Cloud Direct HD" else "הזרמת ענן ישירה"
+        MovieStreamOrigin.VIDEO_PLATFORM -> if (isEn) "Platform HD" else "הזרמת פלטפורמה HD"
         MovieStreamOrigin.TELEGRAM -> if (isEn) "Direct HD" else "הזרמה ישירה"
         MovieStreamOrigin.DIRECT_VIDEO -> if (isEn) "Native HD" else "נגן טבעי HD"
         MovieStreamOrigin.HLS_ADAPTIVE -> if (isEn) "Fast HLS" else "הזרמת HLS"
         MovieStreamOrigin.EMBED_PLAYER -> if (isEn) "Direct Player" else "נגן ישיר"
-        MovieStreamOrigin.WEBSITE_PAGE -> if (isEn) "Auto Stream" else "הזרמה אוטומטית"
+        MovieStreamOrigin.WEBSITE_PAGE -> if (isEn) "Universal Extractor" else "חילוץ אוטומטי"
         MovieStreamOrigin.LOCAL_OFFLINE -> if (isEn) "Native Offline Player" else "נגן מקומי ישיר"
     }
 
@@ -7471,6 +7631,10 @@ object OmniBeatAdaptiveStreamRouter {
             }
 
             MovieStreamOrigin.GOOGLE_DRIVE -> resolveGoogleDrivePlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.CLOUD_STORAGE -> resolveCloudStoragePlan(cleanUrl, referer, overrideMode, t0)
+
+            MovieStreamOrigin.VIDEO_PLATFORM -> resolveVideoPlatformPlan(cleanUrl, referer, overrideMode, t0)
 
             MovieStreamOrigin.TELEGRAM -> resolveTelegramPlan(cleanUrl, referer, t0)
 
@@ -7744,6 +7908,522 @@ object OmniBeatAdaptiveStreamRouter {
         return null
     }
 
+    private fun resolveCloudStoragePlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val low = url.lowercase()
+        val hostLabel = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("Cloud")
+
+        fun nativeCloudPlan(directUrl: String, hdrs: Map<String, String>, labelHe: String, labelEn: String): AdaptiveStreamPlan {
+            val proxied = OmniBeatLocalStreamProxy.registerDirectStream(directUrl, hdrs)
+            return if (proxied.isNotBlank()) {
+                AdaptiveStreamPlan(
+                    origin = MovieStreamOrigin.CLOUD_STORAGE,
+                    transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                    originalUrl = url,
+                    playableUrl = proxied,
+                    fallbackEmbedUrl = url,
+                    referer = hdrs["Referer"] ?: url,
+                    headers = hdrs,
+                    strategyLabelHe = labelHe,
+                    strategyLabelEn = labelEn,
+                    probeLatencyMs = System.currentTimeMillis() - t0
+                )
+            } else {
+                AdaptiveStreamPlan(
+                    origin = MovieStreamOrigin.CLOUD_STORAGE,
+                    transport = MovieStreamTransport.HARDENED_WEBVIEW,
+                    originalUrl = url,
+                    playableUrl = url,
+                    fallbackEmbedUrl = url,
+                    referer = referer,
+                    strategyLabelHe = hostLabel,
+                    strategyLabelEn = hostLabel,
+                    probeLatencyMs = System.currentTimeMillis() - t0
+                )
+            }
+        }
+
+        if (overrideMode != StreamEngineOverride.FORCE_WEBVIEW) {
+            // 1. Dropbox -> raw=1 / dl=1 direct stream
+            if (low.contains("dropbox.com") || low.contains("dl.dropboxusercontent.com")) {
+                val direct = when {
+                    low.contains("dl.dropboxusercontent.com") -> url
+                    url.contains("dl=0", true) -> url.replace("dl=0", "raw=1", true)
+                    url.contains("dl=1", true) -> url.replace("dl=1", "raw=1", true)
+                    url.contains("?") -> "$url&raw=1"
+                    else -> "$url?raw=1"
+                }
+                val hdrs = buildHeaders("https://www.dropbox.com/", direct)
+                return nativeCloudPlan(direct, hdrs, "Dropbox ישיר HD", "Dropbox Direct HD")
+            }
+
+            // 2. Pixeldrain -> /api/file/{id}
+            if (low.contains("pixeldrain.com")) {
+                val idM = Regex("""pixeldrain\.com/(?:u|api/file)/([A-Za-z0-9_-]{4,24})""", RegexOption.IGNORE_CASE).find(url)
+                val fileId = idM?.groupValues?.getOrNull(1).orEmpty()
+                if (fileId.isNotBlank()) {
+                    val apiUrl = "https://pixeldrain.com/api/file/$fileId"
+                    val hdrs = buildHeaders("https://pixeldrain.com/", apiUrl)
+                    return nativeCloudPlan(apiUrl, hdrs, "Pixeldrain ישיר HD", "Pixeldrain Direct HD")
+                }
+            }
+
+            // 3. OneDrive / 1drv.ms -> official Microsoft OneDrive Shares API direct stream
+            if (low.contains("1drv.ms") || low.contains("onedrive.live.com")) {
+                val shareApiUrl = runCatching {
+                    val b64 = Base64.encodeToString(url.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                    "https://api.onedrive.com/v1.0/shares/u!$b64/root/content"
+                }.getOrDefault("")
+                if (shareApiUrl.isNotBlank()) {
+                    val ct = probeContentType(shareApiUrl, "https://onedrive.live.com/")
+                    if (ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska")) {
+                        val hdrs = buildHeaders("https://onedrive.live.com/", shareApiUrl)
+                        return nativeCloudPlan(shareApiUrl, hdrs, "OneDrive ישיר HD", "OneDrive Direct HD")
+                    }
+                }
+            }
+
+            // 4. GoFile -> Guest Account Token + Contents API
+            if (low.contains("gofile.io/d/")) {
+                val contentId = Regex("""gofile\.io/d/([A-Za-z0-9_-]{4,24})""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (contentId.isNotBlank()) {
+                    val resolved = resolveGoFileDirectStream(contentId)
+                    if (resolved != null) {
+                        return nativeCloudPlan(resolved.first, resolved.second, "GoFile ישיר HD", "GoFile Direct HD")
+                    }
+                }
+            }
+
+            // 5. MediaFire -> Direct download link extraction
+            if (low.contains("mediafire.com")) {
+                val direct = runCatching {
+                    val req = Request.Builder().url(url).apply {
+                        buildHeaders("https://www.mediafire.com/", url).forEach { (k, v) -> header(k, v) }
+                    }.build()
+                    routerHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use ""
+                        val html = resp.body?.string().orEmpty().take(120_000)
+                        Regex("""href=["'](https?://download\d+\.mediafire\.com/[^"']+)["']""", RegexOption.IGNORE_CASE)
+                            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                    }
+                }.getOrDefault("")
+                if (direct.startsWith("http", true)) {
+                    val hdrs = buildHeaders(url, direct)
+                    return nativeCloudPlan(direct, hdrs, "MediaFire ישיר HD", "MediaFire Direct HD")
+                }
+            }
+
+            // 6. Yandex Disk -> Public API direct href
+            if (low.contains("disk.yandex.") || low.contains("yadi.sk")) {
+                val direct = runCatching {
+                    val ep = "https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${URLEncoder.encode(url, "UTF-8")}"
+                    val req = Request.Builder().url(ep).header("User-Agent", DooPlayMoviesRepository.MOBILE_UA).build()
+                    routerHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use ""
+                        JSONObject(resp.body?.string().orEmpty()).optString("href").trim()
+                    }
+                }.getOrDefault("")
+                if (direct.startsWith("http", true)) {
+                    val hdrs = buildHeaders("https://disk.yandex.com/", direct)
+                    return nativeCloudPlan(direct, hdrs, "Yandex Disk HD", "Yandex Disk HD")
+                }
+            }
+
+            // 7. Internet Archive -> Metadata API -> Highest-quality MP4/MKV/WebM
+            if (low.contains("archive.org/details/") || low.contains("archive.org/embed/")) {
+                val itemId = Regex("""archive\.org/(?:details|embed)/([^/?#]+)""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (itemId.isNotBlank()) {
+                    val direct = resolveArchiveOrgDirectVideo(itemId)
+                    if (direct.isNotBlank()) {
+                        val hdrs = buildHeaders("https://archive.org/", direct)
+                        return nativeCloudPlan(direct, hdrs, "Archive.org HD", "Archive.org HD")
+                    }
+                }
+            }
+        }
+
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.CLOUD_STORAGE,
+            transport = MovieStreamTransport.HARDENED_WEBVIEW,
+            originalUrl = url,
+            playableUrl = url,
+            fallbackEmbedUrl = url,
+            referer = referer,
+            strategyLabelHe = hostLabel,
+            strategyLabelEn = hostLabel,
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
+    private fun resolveGoFileDirectStream(contentId: String): Pair<String, Map<String, String>>? {
+        return runCatching {
+            val accReq = Request.Builder()
+                .url("https://api.gofile.io/accounts")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .build()
+            val token = routerHttp.newCall(accReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                JSONObject(resp.body?.string().orEmpty()).optJSONObject("data")?.optString("token").orEmpty()
+            }
+            if (token.isBlank()) return@runCatching null
+
+            val listReq = Request.Builder()
+                .url("https://api.gofile.io/contents/$contentId?wt=4fd6sg89d7s6")
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .build()
+            routerHttp.newCall(listReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val children = JSONObject(resp.body?.string().orEmpty())
+                    .optJSONObject("data")
+                    ?.optJSONObject("children") ?: return@use null
+                var bestLink = ""
+                var bestSize = -1L
+                val keys = children.keys()
+                while (keys.hasNext()) {
+                    val obj = children.optJSONObject(keys.next()) ?: continue
+                    val nameLow = obj.optString("name").lowercase()
+                    val link = obj.optString("link").trim()
+                    val size = obj.optLong("size", 0L)
+                    val isVideo = nameLow.endsWith(".mp4") || nameLow.endsWith(".mkv") || nameLow.endsWith(".webm") || nameLow.endsWith(".mov") ||
+                        obj.optString("mimetype").startsWith("video/", true)
+                    if (isVideo && link.startsWith("http", true) && size >= bestSize) {
+                        bestSize = size
+                        bestLink = link
+                    }
+                }
+                if (bestLink.isBlank()) return@use null
+                val hdrs = LinkedHashMap(buildHeaders("https://gofile.io/", bestLink))
+                hdrs["Cookie"] = "accountToken=$token"
+                bestLink to (hdrs as Map<String, String>)
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveArchiveOrgDirectVideo(itemId: String): String {
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://archive.org/metadata/$itemId")
+                .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                .build()
+            routerHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val files = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files") ?: return@use ""
+                var bestName = ""
+                var bestSize = -1L
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val name = f.optString("name").trim()
+                    val low = name.lowercase()
+                    val isVid = low.endsWith(".mp4") || low.endsWith(".mkv") || low.endsWith(".webm")
+                    if (!isVid || low.contains(".ia.mp4")) continue
+                    val sz = f.optString("size").toLongOrNull() ?: f.optLong("size", 0L)
+                    if (sz > bestSize) {
+                        bestSize = sz
+                        bestName = name
+                    }
+                }
+                if (bestName.isBlank()) return@use ""
+                val encodedPath = bestName.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                "https://archive.org/download/$itemId/$encodedPath"
+            }
+        }.getOrDefault("")
+    }
+
+    private fun resolveVideoPlatformPlan(
+        url: String,
+        referer: String,
+        overrideMode: StreamEngineOverride,
+        t0: Long
+    ): AdaptiveStreamPlan {
+        val low = url.lowercase()
+        val hostLabel = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("Video")
+        var fallbackEmbed = url
+
+        if (overrideMode != StreamEngineOverride.FORCE_WEBVIEW) {
+            // 1. Vimeo -> player config JSON (progressive MP4 or HLS)
+            if (low.contains("vimeo.com")) {
+                val vidId = Regex("""vimeo\.com/(?:video/|channels/[^/]+/|groups/[^/]+/videos/)?(\d{6,12})""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (vidId.isNotBlank()) {
+                    fallbackEmbed = "https://player.vimeo.com/video/$vidId"
+                    val vimeoRes = runCatching {
+                        val cfgReq = Request.Builder()
+                            .url("https://player.vimeo.com/video/$vidId/config")
+                            .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                            .header("Referer", "https://vimeo.com/")
+                            .build()
+                        routerHttp.newCall(cfgReq).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val files = JSONObject(resp.body?.string().orEmpty())
+                                .optJSONObject("request")
+                                ?.optJSONObject("files") ?: return@use null
+                            val prog = files.optJSONArray("progressive")
+                            var bestMp4 = ""
+                            var bestW = -1
+                            if (prog != null) {
+                                for (i in 0 until prog.length()) {
+                                    val o = prog.optJSONObject(i) ?: continue
+                                    val u = o.optString("url").trim()
+                                    val w = o.optInt("width", 0)
+                                    if (u.startsWith("http", true) && w > bestW) {
+                                        bestW = w
+                                        bestMp4 = u
+                                    }
+                                }
+                            }
+                            if (bestMp4.isNotBlank()) return@use (bestMp4 to false)
+                            val hlsCdns = files.optJSONObject("hls")?.optJSONObject("cdns")
+                            if (hlsCdns != null && hlsCdns.keys().hasNext()) {
+                                val firstCdn = hlsCdns.optJSONObject(hlsCdns.keys().next())
+                                val hlsUrl = firstCdn?.optString("url").orEmpty()
+                                if (hlsUrl.startsWith("http", true)) return@use (hlsUrl to true)
+                            }
+                            null
+                        }
+                    }.getOrNull()
+                    if (vimeoRes != null) {
+                        val hdrs = buildHeaders("https://vimeo.com/", vimeoRes.first)
+                        val proxied = if (vimeoRes.second) {
+                            OmniBeatLocalStreamProxy.registerHlsStream(vimeoRes.first, hdrs)
+                        } else {
+                            OmniBeatLocalStreamProxy.registerDirectStream(vimeoRes.first, hdrs)
+                        }
+                        if (proxied.isNotBlank()) {
+                            return AdaptiveStreamPlan(
+                                origin = MovieStreamOrigin.VIDEO_PLATFORM,
+                                transport = if (vimeoRes.second) MovieStreamTransport.HLS_PROXY_NATIVE else MovieStreamTransport.TURBO_PROXY_NATIVE,
+                                originalUrl = url,
+                                playableUrl = proxied,
+                                fallbackEmbedUrl = fallbackEmbed,
+                                referer = "https://vimeo.com/",
+                                headers = hdrs,
+                                strategyLabelHe = "Vimeo ישיר HD",
+                                strategyLabelEn = "Vimeo Direct HD",
+                                probeLatencyMs = System.currentTimeMillis() - t0
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Streamable -> public JSON API
+            if (low.contains("streamable.com")) {
+                val code = Regex("""streamable\.com/(?:e/|o/)?([A-Za-z0-9]{4,16})""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (code.isNotBlank()) {
+                    fallbackEmbed = "https://streamable.com/e/$code"
+                    val mp4 = runCatching {
+                        val req = Request.Builder().url("https://api.streamable.com/videos/$code")
+                            .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA).build()
+                        routerHttp.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            val files = JSONObject(resp.body?.string().orEmpty()).optJSONObject("files")
+                            val raw = files?.optJSONObject("mp4")?.optString("url").orEmpty()
+                                .ifBlank { files?.optJSONObject("mp4-mobile")?.optString("url").orEmpty() }
+                            if (raw.startsWith("//")) "https:$raw" else raw
+                        }
+                    }.getOrDefault("")
+                    if (mp4.startsWith("http", true)) {
+                        val hdrs = buildHeaders("https://streamable.com/", mp4)
+                        val proxied = OmniBeatLocalStreamProxy.registerDirectStream(mp4, hdrs)
+                        if (proxied.isNotBlank()) {
+                            return AdaptiveStreamPlan(
+                                origin = MovieStreamOrigin.VIDEO_PLATFORM,
+                                transport = MovieStreamTransport.TURBO_PROXY_NATIVE,
+                                originalUrl = url,
+                                playableUrl = proxied,
+                                fallbackEmbedUrl = fallbackEmbed,
+                                referer = "https://streamable.com/",
+                                headers = hdrs,
+                                strategyLabelHe = "Streamable HD",
+                                strategyLabelEn = "Streamable HD",
+                                probeLatencyMs = System.currentTimeMillis() - t0
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. OK.ru -> data-options HLS/MP4 extraction + clean videoembed fallback
+            if (low.contains("ok.ru") || low.contains("odnoklassniki.ru")) {
+                val vidId = Regex("""(?:video|videoembed)/(\d{6,16})""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (vidId.isNotBlank()) {
+                    fallbackEmbed = "https://ok.ru/videoembed/$vidId"
+                    val okStream = runCatching {
+                        val req = Request.Builder().url(fallbackEmbed).apply {
+                            buildHeaders("https://ok.ru/", fallbackEmbed).forEach { (k, v) -> header(k, v) }
+                        }.build()
+                        routerHttp.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val html = resp.body?.string().orEmpty()
+                            val optRaw = Regex("""data-options=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                                .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                                .replace("&quot;", "\"").replace("&amp;", "&")
+                            if (optRaw.isBlank()) return@use null
+                            val metaStr = JSONObject(optRaw).optJSONObject("flashvars")?.optString("metadata").orEmpty()
+                            if (metaStr.isBlank()) return@use null
+                            val meta = JSONObject(metaStr)
+                            val hls = meta.optString("hlsManifestUrl").trim()
+                            if (hls.startsWith("http", true)) return@use (hls to true)
+                            val vids = meta.optJSONArray("videos")
+                            var bestMp4 = ""
+                            if (vids != null && vids.length() > 0) {
+                                bestMp4 = vids.optJSONObject(vids.length() - 1)?.optString("url").orEmpty()
+                            }
+                            if (bestMp4.startsWith("http", true)) bestMp4 to false else null
+                        }
+                    }.getOrNull()
+                    if (okStream != null) {
+                        val hdrs = buildHeaders("https://ok.ru/", okStream.first)
+                        val proxied = if (okStream.second) {
+                            OmniBeatLocalStreamProxy.registerHlsStream(okStream.first, hdrs)
+                        } else {
+                            OmniBeatLocalStreamProxy.registerDirectStream(okStream.first, hdrs)
+                        }
+                        if (proxied.isNotBlank()) {
+                            return AdaptiveStreamPlan(
+                                origin = MovieStreamOrigin.VIDEO_PLATFORM,
+                                transport = if (okStream.second) MovieStreamTransport.HLS_PROXY_NATIVE else MovieStreamTransport.TURBO_PROXY_NATIVE,
+                                originalUrl = url,
+                                playableUrl = proxied,
+                                fallbackEmbedUrl = fallbackEmbed,
+                                referer = "https://ok.ru/",
+                                headers = hdrs,
+                                strategyLabelHe = "OK.ru HD",
+                                strategyLabelEn = "OK.ru HD",
+                                probeLatencyMs = System.currentTimeMillis() - t0
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Dailymotion -> metadata HLS manifest
+            if (low.contains("dailymotion.com") || low.contains("dai.ly")) {
+                val vidId = Regex("""(?:dailymotion\.com/(?:video|embed/video)/|dai\.ly/)([A-Za-z0-9]{5,14})""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.getOrNull(1).orEmpty()
+                if (vidId.isNotBlank()) {
+                    fallbackEmbed = "https://www.dailymotion.com/embed/video/$vidId"
+                    val hls = runCatching {
+                        val req = Request.Builder()
+                            .url("https://www.dailymotion.com/player/metadata/video/$vidId")
+                            .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                            .build()
+                        routerHttp.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            val quals = JSONObject(resp.body?.string().orEmpty()).optJSONObject("qualities")
+                            quals?.optJSONArray("auto")?.optJSONObject(0)?.optString("url").orEmpty()
+                        }
+                    }.getOrDefault("")
+                    if (hls.startsWith("http", true)) {
+                        val hdrs = buildHeaders("https://www.dailymotion.com/", hls)
+                        val proxied = OmniBeatLocalStreamProxy.registerHlsStream(hls, hdrs)
+                        if (proxied.isNotBlank()) {
+                            return AdaptiveStreamPlan(
+                                origin = MovieStreamOrigin.VIDEO_PLATFORM,
+                                transport = MovieStreamTransport.HLS_PROXY_NATIVE,
+                                originalUrl = url,
+                                playableUrl = proxied,
+                                fallbackEmbedUrl = fallbackEmbed,
+                                referer = "https://www.dailymotion.com/",
+                                headers = hdrs,
+                                strategyLabelHe = "Dailymotion HLS",
+                                strategyLabelEn = "Dailymotion HLS",
+                                probeLatencyMs = System.currentTimeMillis() - t0
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Rumble -> embedJS/u3 MP4/HLS API
+            if (low.contains("rumble.com")) {
+                val rumbleStream = runCatching {
+                    val pageReq = Request.Builder().url(url).apply {
+                        buildHeaders("https://rumble.com/", url).forEach { (k, v) -> header(k, v) }
+                    }.build()
+                    val embedId = routerHttp.newCall(pageReq).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use ""
+                        val html = resp.body?.string().orEmpty()
+                        Regex("""rumble\.com/embed/([a-z0-9]+)/""", RegexOption.IGNORE_CASE)
+                            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                    }
+                    if (embedId.isBlank()) return@runCatching null
+                    fallbackEmbed = "https://rumble.com/embed/$embedId/"
+                    val apiReq = Request.Builder()
+                        .url("https://rumble.com/embedJS/u3/?request=video&ver=2&v=$embedId")
+                        .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                        .build()
+                    routerHttp.newCall(apiReq).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val ua = JSONObject(resp.body?.string().orEmpty()).optJSONObject("ua") ?: return@use null
+                        val mp4Obj = ua.optJSONObject("mp4")
+                        var bestUrl = ""
+                        var bestQ = -1
+                        if (mp4Obj != null) {
+                            val keys = mp4Obj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val q = k.toIntOrNull() ?: 0
+                                val u = mp4Obj.optJSONObject(k)?.optString("url").orEmpty()
+                                if (u.startsWith("http", true) && q >= bestQ) {
+                                    bestQ = q
+                                    bestUrl = u
+                                }
+                            }
+                        }
+                        if (bestUrl.isNotBlank()) return@use (bestUrl to false)
+                        val hlsUrl = ua.optJSONObject("hls")?.optJSONObject("auto")?.optString("url").orEmpty()
+                        if (hlsUrl.startsWith("http", true)) hlsUrl to true else null
+                    }
+                }.getOrNull()
+                if (rumbleStream != null) {
+                    val hdrs = buildHeaders("https://rumble.com/", rumbleStream.first)
+                    val proxied = if (rumbleStream.second) {
+                        OmniBeatLocalStreamProxy.registerHlsStream(rumbleStream.first, hdrs)
+                    } else {
+                        OmniBeatLocalStreamProxy.registerDirectStream(rumbleStream.first, hdrs)
+                    }
+                    if (proxied.isNotBlank()) {
+                        return AdaptiveStreamPlan(
+                            origin = MovieStreamOrigin.VIDEO_PLATFORM,
+                            transport = if (rumbleStream.second) MovieStreamTransport.HLS_PROXY_NATIVE else MovieStreamTransport.TURBO_PROXY_NATIVE,
+                            originalUrl = url,
+                            playableUrl = proxied,
+                            fallbackEmbedUrl = fallbackEmbed,
+                            referer = "https://rumble.com/",
+                            headers = hdrs,
+                            strategyLabelHe = "Rumble HD",
+                            strategyLabelEn = "Rumble HD",
+                            probeLatencyMs = System.currentTimeMillis() - t0
+                        )
+                    }
+                }
+            }
+        }
+
+        return AdaptiveStreamPlan(
+            origin = MovieStreamOrigin.VIDEO_PLATFORM,
+            transport = MovieStreamTransport.HARDENED_WEBVIEW,
+            originalUrl = url,
+            playableUrl = fallbackEmbed,
+            fallbackEmbedUrl = fallbackEmbed,
+            referer = referer,
+            strategyLabelHe = hostLabel,
+            strategyLabelEn = hostLabel,
+            probeLatencyMs = System.currentTimeMillis() - t0
+        )
+    }
+
     private fun resolveTelegramPlan(
         url: String,
         referer: String,
@@ -7768,26 +8448,32 @@ object OmniBeatAdaptiveStreamRouter {
             )
         }
 
-        val postM = Regex("""https?://(?:t\.me|telegram\.me|telegram\.dog)/([A-Za-z0-9_]{3,64})/(\d{1,12})""", RegexOption.IGNORE_CASE).find(url)
-        if (postM != null) {
+        val postM = Regex("""https?://(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?([A-Za-z0-9_]{3,64})/(\d{1,12})""", RegexOption.IGNORE_CASE).find(url)
+        if (postM != null && !postM.groupValues[1].equals("c", ignoreCase = true)) {
             val channel = postM.groupValues[1]
             val postId = postM.groupValues[2]
             val embedPageUrl = "https://t.me/$channel/$postId?embed=1&mode=tme"
-            val extractedVideoUrl = runCatching {
-                val req = Request.Builder()
-                    .url(embedPageUrl)
-                    .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
-                    .header("Referer", "https://t.me/")
-                    .build()
-                routerHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use ""
-                    val html = resp.body?.string().orEmpty()
-                    val vMatch = Regex("""<video[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
-                        ?: Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
-                        ?: Regex("""https?://[^\s"'<>]+(?:telesco\.pe|cdn-telegram\.org)[^\s"'<>]+\.mp4(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE).find(html)
-                    vMatch?.groupValues?.getOrNull(1)?.ifBlank { vMatch.value } ?: vMatch?.value.orEmpty()
-                }
-            }.getOrDefault("").replace("&amp;", "&").trim()
+            val previewPages = listOf(embedPageUrl, "https://t.me/s/$channel/$postId")
+            var extractedVideoUrl = ""
+            for (pageU in previewPages) {
+                extractedVideoUrl = runCatching {
+                    val req = Request.Builder()
+                        .url(pageU)
+                        .header("User-Agent", DooPlayMoviesRepository.MOBILE_UA)
+                        .header("Referer", "https://t.me/")
+                        .header("Accept-Language", "en-US,en;q=0.9,he;q=0.8")
+                        .build()
+                    routerHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use ""
+                        val html = resp.body?.string().orEmpty()
+                        val vMatch = Regex("""<video[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                            ?: Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                            ?: Regex("""https?://[^\s"'<>]+(?:telesco\.pe|cdn-telegram\.org)[^\s"'<>]+\.mp4(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE).find(html)
+                        vMatch?.groupValues?.getOrNull(1)?.ifBlank { vMatch.value } ?: vMatch?.value.orEmpty()
+                    }
+                }.getOrDefault("").replace("&amp;", "&").trim()
+                if (extractedVideoUrl.startsWith("http", true)) break
+            }
 
             if (extractedVideoUrl.startsWith("http", true)) {
                 val hdrs = buildHeaders("https://t.me/", extractedVideoUrl)
@@ -8077,6 +8763,11 @@ object OmniBeatAdaptiveStreamRouter {
     private fun buildHeaders(referer: String, url: String): Map<String, String> {
         val map = LinkedHashMap<String, String>()
         map["User-Agent"] = DooPlayMoviesRepository.MOBILE_UA
+        map["Accept"] = "*/*"
+        map["Accept-Language"] = "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"
+        map["Sec-CH-UA"] = ""Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131""
+        map["Sec-CH-UA-Mobile"] = "?1"
+        map["Sec-CH-UA-Platform"] = ""Android""
         if (referer.isNotBlank()) {
             map["Referer"] = referer
             runCatching {
