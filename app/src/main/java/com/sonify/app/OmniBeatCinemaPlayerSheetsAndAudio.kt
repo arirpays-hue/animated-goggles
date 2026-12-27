@@ -186,6 +186,8 @@ internal fun CinemaHeadphoneMediaSessionEffect(
     displayPrefs: CinemaDisplayPrefs,
     isEn: Boolean,
     isWebViewStage: Boolean = false,
+    hasDirectVideoState: Boolean = true,
+    isMuted: Boolean = false,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -210,6 +212,8 @@ internal fun CinemaHeadphoneMediaSessionEffect(
     val latestPrefs by rememberUpdatedState(displayPrefs)
     val latestIsEn by rememberUpdatedState(isEn)
     val latestIsWebViewStage by rememberUpdatedState(isWebViewStage)
+    val latestHasDirectVideoState by rememberUpdatedState(hasDirectVideoState)
+    val latestIsMuted by rememberUpdatedState(isMuted)
     val latestOnPlay by rememberUpdatedState(onPlay)
     val latestOnPause by rememberUpdatedState(onPause)
     val latestOnToggle by rememberUpdatedState(onTogglePlayPause)
@@ -296,25 +300,48 @@ internal fun CinemaHeadphoneMediaSessionEffect(
             .build()
     }
 
-    // 1. MediaSession + Foreground Window KeyEvent Interceptor + Multi-Click Headset Handler + AudioFocus
+    fun isLivePlaybackActive(am: AudioManager?): Boolean {
+        return when {
+            !latestIsWebViewStage || latestHasDirectVideoState -> latestIsPlaying
+            !latestIsMuted && am != null -> runCatching { am.isMusicActive }.getOrDefault(latestIsPlaying)
+            else -> latestIsPlaying
+        }
+    }
+
+    // 1. MediaSession + Live-State-Reconciled Multi-Click Headset Handler + AudioFocus
     DisposableEffect(appCtx) {
         val mainHandler = Handler(Looper.getMainLooper())
+        val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var pendingClickCount = 0
         var lastHandledKeyCode = -1
         var lastHandledKeyAtMs = 0L
+
+        fun performReconciledPlayPause(requestedPlay: Boolean?) {
+            val currentlyPlaying = isLivePlaybackActive(audioManager)
+            val shouldPlay = when (requestedPlay) {
+                // Single-tap toggle: always invert the TRUE live playback state
+                null -> !currentlyPlaying
+                // Bluetooth AVRCP sends PAUSE if MediaSession had stale STATE_PLAYING after a manual pause inside the server;
+                // if the movie is ALREADY paused, treat that single tap as Play immediately so 1 tap always works!
+                false -> !currentlyPlaying && latestIsWebViewStage && isHostResumed
+                // Symmetrically, if AVRCP sends PLAY while movie is ALREADY playing (manual resume inside server), pause it!
+                true -> !(currentlyPlaying && latestIsWebViewStage && isHostResumed)
+            }
+            if (shouldPlay) {
+                latestOnPlay()
+                latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
+            } else {
+                latestOnPause()
+                latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
+            }
+        }
 
         val flushClicksRunnable = Runnable {
             val count = pendingClickCount
             pendingClickCount = 0
             if (!latestPrefs.headphoneGesturesEnabled) return@Runnable
             when {
-                count == 1 -> {
-                    latestOnToggle()
-                    latestOnHud(
-                        if (latestIsEn) "Headset • Play / Pause" else "אוזניות • ניגון / השהיה",
-                        Icons.Rounded.Headphones
-                    )
-                }
+                count == 1 -> performReconciledPlayPause(requestedPlay = null)
                 count == 2 -> executeDoubleTapAction()
                 count >= 3 -> executeTripleTapAction()
             }
@@ -356,13 +383,14 @@ internal fun CinemaHeadphoneMediaSessionEffect(
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    mainHandler.post {
-                        latestOnPlay()
-                        latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
-                    }
+                    mainHandler.post { performReconciledPlayPause(requestedPlay = true) }
                     return true
                 }
-                KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    mainHandler.post { performReconciledPlayPause(requestedPlay = false) }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
                     mainHandler.post {
                         latestOnPause()
                         latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
@@ -398,8 +426,6 @@ internal fun CinemaHeadphoneMediaSessionEffect(
         }
 
         // Zero-reflection MediaSession + AudioFocus controller
-
-        val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var pausedByTransientFocus = false
         val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
             // In WebView stage, Chromium requests audio focus inside the same process when <video> starts;
@@ -465,18 +491,12 @@ internal fun CinemaHeadphoneMediaSessionEffect(
 
                     override fun onPlay() {
                         if (!latestPrefs.headphoneGesturesEnabled) return
-                        mainHandler.post {
-                            latestOnPlay()
-                            latestOnHud(if (latestIsEn) "Headset • Play" else "אוזניות • ניגון", Icons.Rounded.Headphones)
-                        }
+                        mainHandler.post { performReconciledPlayPause(requestedPlay = true) }
                     }
 
                     override fun onPause() {
                         if (!latestPrefs.headphoneGesturesEnabled) return
-                        mainHandler.post {
-                            latestOnPause()
-                            latestOnHud(if (latestIsEn) "Headset • Paused" else "אוזניות • הושהה", Icons.Rounded.Headphones)
-                        }
+                        mainHandler.post { performReconciledPlayPause(requestedPlay = false) }
                     }
 
                     override fun onSkipToNext() {
@@ -510,7 +530,7 @@ internal fun CinemaHeadphoneMediaSessionEffect(
                         mainHandler.post { latestOnSeekTo((pos / 1000L).coerceAtLeast(0L)) }
                     }
                 }, mainHandler)
-                setPlaybackState(buildPlaybackState(true, latestPosSec, latestSpeed))
+                setPlaybackState(buildPlaybackState(isLivePlaybackActive(audioManager), latestPosSec, latestSpeed))
                 isActive = true
             }
         }.getOrNull()
@@ -644,7 +664,7 @@ internal fun CinemaHeadphoneMediaSessionEffect(
                         mediaSessionRef.value?.let { sess ->
                             runCatching {
                                 sess.isActive = true
-                                sess.setPlaybackState(buildPlaybackState(latestIsPlaying, latestPosSec, latestSpeed))
+                                sess.setPlaybackState(buildPlaybackState(isLivePlaybackActive(am), latestPosSec, latestSpeed))
                             }
                         }
                     }
