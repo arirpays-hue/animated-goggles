@@ -1172,6 +1172,8 @@ fun OmniBeatMoviesHubScreen(
                 val finalTitle = customTitle.trim().ifBlank {
                     when (detected) {
                         MovieStreamOrigin.GOOGLE_DRIVE -> if (isEn) "Google Drive Movie" else "סרט מ-Google Drive"
+                        MovieStreamOrigin.CLOUD_STORAGE -> if (isEn) "Cloud Movie Stream" else "סרט מאחסון ענן"
+                        MovieStreamOrigin.VIDEO_PLATFORM -> if (isEn) "Video Platform Stream" else "סרט מפלטפורמת וידאו"
                         MovieStreamOrigin.TELEGRAM -> if (isEn) "Telegram Stream" else "הזרמה מטלגרם"
                         MovieStreamOrigin.HLS_ADAPTIVE -> if (isEn) "HLS Stream" else "הזרמת HLS ישירה"
                         MovieStreamOrigin.DIRECT_VIDEO -> if (isEn) "Direct HD Video" else "וידאו ישיר HD"
@@ -1347,8 +1349,8 @@ internal fun DirectLinkStreamDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (isEn) "Paste a Google Drive, Telegram, MP4, HLS (.m3u8), or movie link."
-                    else "הדבק קישור מ-Google Drive, טלגרם, MP4, HLS או אתר סרטים.",
+                    if (isEn) "Paste any video link: Google Drive, Dropbox, OneDrive, Pixeldrain, GoFile, Archive, OK.ru, Vimeo, Telegram, MP4, HLS (.m3u8), or any site."
+                    else "הדבק כמעט כל קישור וידאו: Google Drive, Dropbox, OneDrive, Pixeldrain, GoFile, Archive, OK.ru, Vimeo, טלגרם, MP4, HLS או כל אתר.",
                     color = SpotifySubtle,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -1356,7 +1358,7 @@ internal fun DirectLinkStreamDialog(
                 OutlinedTextField(
                     value = linkInput,
                     onValueChange = { linkInput = it; errMsg = null },
-                    placeholder = { Text("https://drive.google.com/... / https://t.me/... / .m3u8 / .mp4") },
+                    placeholder = { Text("Drive / Dropbox / Pixeldrain / OK.ru / t.me / .m3u8 / .mp4") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1380,7 +1382,8 @@ internal fun DirectLinkStreamDialog(
                     ) {
                         Icon(
                             when (detectedOrigin) {
-                                MovieStreamOrigin.GOOGLE_DRIVE -> Icons.Rounded.Cloud
+                                MovieStreamOrigin.GOOGLE_DRIVE, MovieStreamOrigin.CLOUD_STORAGE -> Icons.Rounded.Cloud
+                                MovieStreamOrigin.VIDEO_PLATFORM -> Icons.Rounded.SmartDisplay
                                 MovieStreamOrigin.TELEGRAM -> Icons.Rounded.Send
                                 MovieStreamOrigin.HLS_ADAPTIVE, MovieStreamOrigin.DIRECT_VIDEO -> Icons.Rounded.Bolt
                                 MovieStreamOrigin.WEBSITE_PAGE -> Icons.Rounded.Language
