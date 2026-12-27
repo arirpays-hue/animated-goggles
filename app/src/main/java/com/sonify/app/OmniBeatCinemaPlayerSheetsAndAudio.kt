@@ -1310,6 +1310,13 @@ internal fun MovieProToolsSheet(
                 }
             }
 
+            // 0. Smart Movie Data Saver Category (enabled by default, zero feature loss!)
+            MovieDataSaverSettingsCategory(
+                displayPrefs = displayPrefs,
+                isEn = isEn,
+                onUpdateDisplayPrefs = onUpdateDisplayPrefs
+            )
+
             // 1. Lighting & Viewing Presets
             Text(
                 if (isEn) "Lighting & Viewing Presets" else "מצבי תאורה וצפייה מהירים",
@@ -1924,3 +1931,536 @@ internal fun CinemaToolChip(
     }
 }
 
+// =====================================================================
+// SMART MOVIE DATA SAVER SETTINGS CATEGORY & HUB SETTINGS SHEET
+// Reusable in Main Settings (SettingsScreen), Movies Hub, Series Hub & Cinema Player!
+// Enabled by default without removing any feature; every single option can be
+// switched off individually or reverted to Normal Mode in 1 tap.
+// =====================================================================
+@Composable
+fun MovieDataSaverSettingsCategory(
+    isEn: Boolean = false,
+    expandedByDefault: Boolean = false,
+    onStatusMessage: ((String) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { OmniBeatMoviesStore.ensureLoaded(context) }
+    val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
+    MovieDataSaverSettingsCategory(
+        displayPrefs = displayPrefs,
+        isEn = isEn,
+        expandedByDefault = expandedByDefault,
+        onStatusMessage = onStatusMessage,
+        onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) }
+    )
+}
+
+@Composable
+fun MovieDataSaverSettingsCategory(
+    displayPrefs: CinemaDisplayPrefs,
+    isEn: Boolean,
+    expandedByDefault: Boolean = false,
+    onStatusMessage: ((String) -> Unit)? = null,
+    onUpdateDisplayPrefs: ((CinemaDisplayPrefs) -> CinemaDisplayPrefs) -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val saverGreen = Color(0xFF2ED573)
+    var showDetails by remember(expandedByDefault) { mutableStateOf(expandedByDefault) }
+    var cacheSizeMb by remember { mutableDoubleStateOf(DooPlayMoviesRepository.getPosterDiskCacheSizeMb()) }
+
+    val activeSubCount = displayPrefs.activeDataSaverOptionsCount
+    val isNormalMode = displayPrefs.isNormalMovieNetworkMode
+
+    fun updateSingleOption(
+        enableOption: Boolean,
+        setField: (CinemaDisplayPrefs, Boolean) -> CinemaDisplayPrefs
+    ) {
+        onUpdateDisplayPrefs { cur ->
+            val base = if (!cur.movieDataSaverEnabled && enableOption) {
+                // Turning on a single option while in Normal Mode enables ONLY that option
+                cur.withAllMovieDataSaverOff().copy(movieDataSaverEnabled = true)
+            } else {
+                cur
+            }
+            val updated = setField(base, enableOption)
+            val remainingOn = listOf(
+                updated.dataSaverSkipBgStreamProbing,
+                updated.dataSaverSmartPrefetch,
+                updated.dataSaverLiteServerScan,
+                updated.dataSaverOptimizePosters,
+                updated.dataSaverSmartWebCache,
+                updated.dataSaverSmartQuality
+            ).any { it }
+            updated.copy(movieDataSaverEnabled = remainingOn)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SpotifyCard)
+            .border(
+                1.dp,
+                if (!isNormalMode) saverGreen.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                RoundedCornerShape(16.dp)
+            )
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (!isNormalMode) saverGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = if (!isNormalMode) saverGreen else SpotifySubtle,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (isEn) "Movie Data Saver" else "חיסכון בנתונים בסרטים",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (!isNormalMode) saverGreen.copy(alpha = 0.18f)
+                                    else Color.White.copy(alpha = 0.10f)
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isNormalMode -> if (isEn) "Normal Mode" else "מצב רגיל"
+                                    activeSubCount == 6 -> if (isEn) "Active (6/6)" else "פעיל (6/6)"
+                                    else -> if (isEn) "Custom ($activeSubCount/6)" else "מותאם ($activeSubCount/6)"
+                                },
+                                color = if (!isNormalMode) Color(0xFF8BE9B2) else SpotifySubtle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isNormalMode) {
+                            if (isEn) "Normal Mode active — all movie streaming, preloading & quality limits are off"
+                            else "מצב רגיל פעיל — כל אפשרויות החיסכון כבויות (ללא הגבלות נתונים בסרטים)"
+                        } else {
+                            if (isEn) "Cuts hidden background data & double-buffering while feeling identical to Normal Mode"
+                            else "מונע תעבורה כפולה ובזבוז נתונים ברקע — מרגיש זהה למצב הרגיל ובלי למחוק אף תכונה"
+                        },
+                        color = SpotifySubtle,
+                        fontSize = 11.sp,
+                        lineHeight = 14.5.sp
+                    )
+                }
+            }
+            Switch(
+                checked = !isNormalMode,
+                onCheckedChange = { on ->
+                    if (on) {
+                        onUpdateDisplayPrefs { it.withAllMovieDataSaverOn() }
+                        onStatusMessage?.invoke(if (isEn) "Movie Data Saver enabled (6/6)" else "חיסכון בנתונים בסרטים הופעל (6/6)")
+                    } else {
+                        onUpdateDisplayPrefs { it.withAllMovieDataSaverOff() }
+                        onStatusMessage?.invoke(if (isEn) "Returned to Normal Mode for movies" else "הוחזר למצב רגיל בסרטים (ללא חיסכון)")
+                    }
+                }
+            )
+        }
+
+        // Quick 1-Tap Mode Switcher Bar: Return to Normal Mode / Restore Recommended Saver
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!isNormalMode) {
+                OutlinedButton(
+                    onClick = {
+                        onUpdateDisplayPrefs { it.withAllMovieDataSaverOff() }
+                        onStatusMessage?.invoke(if (isEn) "Returned to Normal Mode" else "כל אפשרויות החיסכון כובו — חזרת למצב הרגיל")
+                    },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f).height(36.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, tint = SpotifyWhite, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (isEn) "Return to Normal Mode" else "החזר למצב הרגיל",
+                        color = SpotifyWhite,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (activeSubCount < 6) {
+                Button(
+                    onClick = {
+                        onUpdateDisplayPrefs { it.withAllMovieDataSaverOn() }
+                        onStatusMessage?.invoke(if (isEn) "Recommended Movie Data Saver restored (6/6)" else "הופעלו מחדש כל 6 אפשרויות החיסכון המומלצות")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f).height(36.dp)
+                ) {
+                    Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isEn) "Enable All (6/6)" else "הפעל הכל (מומלץ)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        if (!expandedByDefault) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .clickable { showDetails = !showDetails }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isEn) {
+                        if (showDetails) "Hide individual saving options" else "Control each saving option individually ($activeSubCount/6)"
+                    } else {
+                        if (showDetails) "הסתר שליטה בכל אפשרות בנפרד" else "שלוט בכל אחת מאפשרויות החיסכון בנפרד ($activeSubCount/6)"
+                    },
+                    color = accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Icon(
+                    if (showDetails) Icons.Rounded.Close else Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expandedByDefault || showDetails) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                DataSaverToggleRow(
+                    title = if (isEn) "Stop Duplicate Background Probing" else "מניעת סריקת זרמים כפולה ברקע",
+                    subtitleOn = if (isEn) "Saves stream links with 0 extra bytes; Download still works instantly on tap"
+                    else "חיסכון פעיל: שומר קישורי הורדה באפס נתונים נוספים (ההורדה פועלת כרגיל בלחיצה)",
+                    subtitleOff = if (isEn) "Normal Mode: probes stream links in background during playback"
+                    else "מצב רגיל: סורק כתובות זרם ברקע בזמן הצפייה",
+                    checked = displayPrefs.isBgProbingDisabled,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverSkipBgStreamProbing = v) }
+                    }
+                )
+                DataSaverToggleRow(
+                    title = if (isEn) "Smart Buffer & Prefetch" else "טעינה מקדימה חכמה (Smart Buffer)",
+                    subtitleOn = if (isEn) "Preloads 1 segment ahead instead of 3 — smooth playback, less waste on seeks"
+                    else "חיסכון פעיל: טוען מקטע 1 קדימה במקום 3 — ניגון חלק בלי בזבוז בדילוגים",
+                    subtitleOff = if (isEn) "Normal Mode: aggressive 3-segment HLS prefetch + 1.3MB head preload"
+                    else "מצב רגיל: טעינה מקדימה מלאה של 3 מקטעי HLS ו-1.3MB מראש",
+                    checked = displayPrefs.isSmartPrefetchActive,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverSmartPrefetch = v) }
+                    }
+                )
+                DataSaverToggleRow(
+                    title = if (isEn) "Lightweight Server Health Check" else "סריקת שרתים חסכונית",
+                    subtitleOn = if (isEn) "Probes top 10 servers first; all backup servers remain available anytime"
+                    else "חיסכון פעיל: בודק את 10 השרתים הראשיים תחילה ומשאיר את כל השאר זמינים לבחירה",
+                    subtitleOff = if (isEn) "Normal Mode: probes every available server in parallel on movie open"
+                    else "מצב רגיל: סורק את כל השרתים במקביל בכל פתיחת סרט",
+                    checked = displayPrefs.isLiteServerScanActive,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverLiteServerScan = v) }
+                    }
+                )
+                DataSaverToggleRow(
+                    title = if (isEn) "Smart Poster Sizing & Disk Cache" else "אופטימיזציה ומטמון פוסטרים מקומי",
+                    subtitleOn = if (isEn) "Crisp phone-sized posters cached locally so they aren't re-downloaded"
+                    else "חיסכון פעיל: פוסטרים חדים בגודל מותאם + מטמון מקומי למניעת הורדה חוזרת",
+                    subtitleOff = if (isEn) "Normal Mode: downloads full original-resolution posters"
+                    else "מצב רגיל: מוריד פוסטרים ברזולוציה המקורית המלאה",
+                    checked = displayPrefs.isPosterOptimizationActive,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverOptimizePosters = v) }
+                    }
+                )
+                DataSaverToggleRow(
+                    title = if (isEn) "Reuse Web Player Cache" else "מטמון נגן חכם (WebView Cache)",
+                    subtitleOn = if (isEn) "Reuses static player scripts instead of re-downloading them every movie"
+                    else "חיסכון פעיל: שומר קובצי נגן סטטיים במקום להוריד מחדש בכל סרט או פרק",
+                    subtitleOff = if (isEn) "Normal Mode: reloads player scripts fresh on every launch (LOAD_NO_CACHE)"
+                    else "מצב רגיל: טוען מחדש את סקריפטי הנגן בכל פתיחה (ללא מטמון)",
+                    checked = displayPrefs.isSmartWebCacheActive,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverSmartWebCache = v) }
+                    }
+                )
+                DataSaverToggleRow(
+                    title = if (isEn) "Balanced HD Quality (720p / Efficient)" else "איכות HD מאוזנת וחסכונית (720p)",
+                    subtitleOn = if (isEn) "Prefers crisp 720p/efficient HD on Drive & HLS downloads instead of huge 4K files"
+                    else "חיסכון פעיל: מעדיף HD חד וחסכוני (720p) ב-Drive ובהורדות HLS",
+                    subtitleOff = if (isEn) "Normal Mode: always prefers maximum available quality (1080p / 4K)"
+                    else "מצב רגיל: מעדיף תמיד את האיכות הגבוהה ביותר הזמינה (1080p / 4K)",
+                    checked = displayPrefs.isSmartQualityActive,
+                    isEn = isEn,
+                    onCheckedChange = { on ->
+                        updateSingleOption(on) { p, v -> p.copy(dataSaverSmartQuality = v) }
+                    }
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isEn) {
+                            "Poster cache: %.1f MB".format(cacheSizeMb)
+                        } else {
+                            "מטמון פוסטרים מקומי: %.1f MB".format(cacheSizeMb)
+                        },
+                        color = SpotifySubtle,
+                        fontSize = 11.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            DooPlayMoviesRepository.clearPosterDiskCache()
+                            cacheSizeMb = 0.0
+                            onStatusMessage?.invoke(if (isEn) "Poster cache cleared" else "מטמון הפוסטרים נוקה")
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, null, tint = accent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (isEn) "Clear" else "נקה מטמון",
+                            color = accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DataSaverToggleRow(
+    title: String,
+    subtitleOn: String,
+    subtitleOff: String,
+    checked: Boolean,
+    isEn: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = if (checked) 0.03f else 0.015f))
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = title,
+                    color = SpotifyWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (checked) Color(0xFF2ED573).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (checked) (if (isEn) "Saver" else "חיסכון") else (if (isEn) "Normal" else "רגיל"),
+                        color = if (checked) Color(0xFF8BE9B2) else SpotifySubtle,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Text(
+                text = if (checked) subtitleOn else subtitleOff,
+                color = SpotifySubtle,
+                fontSize = 10.5.sp,
+                lineHeight = 13.5.sp
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+internal fun MoviesHubSettingsSheet(
+    displayPrefs: CinemaDisplayPrefs,
+    isEn: Boolean,
+    onApplyPreset: (CinemaLightingPreset) -> Unit,
+    onUpdateDisplayPrefs: ((CinemaDisplayPrefs) -> CinemaDisplayPrefs) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = lgAccent()
+    val presets = remember { CinemaLightingPreset.values().toList() }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(21.dp))
+                    Text(
+                        text = if (isEn) "Movies & Series Settings" else "הגדרות סרטים וסדרות",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, "Close", tint = SpotifySubtle)
+                }
+            }
+
+            // Dedicated Movie Data Saver Category (ON by default, all individual toggles visible!)
+            MovieDataSaverSettingsCategory(
+                displayPrefs = displayPrefs,
+                isEn = isEn,
+                expandedByDefault = true,
+                onUpdateDisplayPrefs = onUpdateDisplayPrefs
+            )
+
+            // Quick Playback & Display Defaults (all existing features preserved!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (isEn) "Viewing & Playback Defaults" else "ברירות מחדל לנגן ולצפייה",
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(presets, key = { "hub_p_${it.name}" }) { preset ->
+                        FilterChip(
+                            selected = displayPrefs.preset == preset,
+                            onClick = { onApplyPreset(preset) },
+                            label = { Text(preset.label(isEn), fontSize = 12.sp) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Auto Night Comfort (21:00–06:00)" else "תאורת לילה אוטומטית (21:00–06:00)",
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Softens blue light automatically at night" else "מפעיל סינון אור כחול רך בשעות הלילה",
+                            color = SpotifySubtle,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.autoNightSchedule,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(autoNightSchedule = on) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Headphone Gestures" else "שליטה במחוות אוזניות",
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isEn) "Play/Pause, skip & auto-pause on disconnect" else "ניגון/השהיה, דילוג והשהיה אוטומטית בניתוק",
+                            color = SpotifySubtle,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Switch(
+                        checked = displayPrefs.headphoneGesturesEnabled,
+                        onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(headphoneGesturesEnabled = on) } }
+                    )
+                }
+            }
+        }
+    }
+}
