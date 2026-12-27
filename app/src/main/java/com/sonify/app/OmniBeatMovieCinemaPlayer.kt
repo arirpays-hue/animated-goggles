@@ -1436,8 +1436,8 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     LaunchedEffect(Unit) {
-        // Streaming a movie/episode means music is NOT playing; ensure launcher icon reflects idle state on exit.
-        OmniBeatDynamicAppIcon.syncPlaybackState(context, false)
+        // Sync launcher icon to actual music playback state (idle Play icon while streaming a movie).
+        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
     }
 
     DisposableEffect(activity) {
@@ -1452,7 +1452,7 @@ fun OmniBeatMovieCinemaPlayer(
                             OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
                         }
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, false)
+                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
                         runCatching {
                             webViewRef?.evaluateJavascript("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();", null)
                             webViewRef?.onPause()
@@ -1467,7 +1467,7 @@ fun OmniBeatMovieCinemaPlayer(
                     }
                     Lifecycle.Event.ON_STOP -> {
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, false)
+                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
                     }
                     Lifecycle.Event.ON_RESUME -> {
                         runCatching { webViewRef?.onResume() }
