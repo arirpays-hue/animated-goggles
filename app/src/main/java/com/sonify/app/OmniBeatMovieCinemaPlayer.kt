@@ -151,6 +151,7 @@ private fun isMuxedGoogleVideoPlaybackUrl(url: String): Boolean {
 }
 
 private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
+    val isDrive = isGoogleDriveEmbedUrl(targetUrl)
     val allowCrossDomainCookies = needsCloudOrChallengeCookies(targetUrl)
     runCatching {
         val cm = CookieManager.getInstance()
@@ -166,9 +167,11 @@ private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
         displayZoomControls = false
         cacheMode = if (allowCrossDomainCookies) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
         databaseEnabled = allowCrossDomainCookies
+        // On Google Drive /preview, Desktop UA + useWideViewPort + loadWithOverviewMode renders a crisp
+        // proportional 1280px desktop player with zero giant overlapping mobile touch pills!
         useWideViewPort = true
         loadWithOverviewMode = true
-        userAgentString = cleanMobileUa
+        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else cleanMobileUa
     }
     wv.setInitialScale(0)
 }
@@ -852,7 +855,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                     vp.name = 'viewport';
                     (document.head || document.documentElement).appendChild(vp);
                 }
-                var desired = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                var desired = 'width=1280, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
                 if (vp.getAttribute('content') !== desired) vp.setAttribute('content', desired);
                 if (!document.getElementById('__omni_drive_base_css')) {
                     var bst = document.createElement('style');
@@ -2391,12 +2394,13 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     // Native VideoView black-screen / stall watchdog:
-    // If VideoView fails to prepare or renders 0 frames at 00:00 for 6.5s, fall back to CLEAN_EMBED or switch server!
+    // Give large Google Drive MP4/MKV files 15s to fetch moov & decode first frame before falling back to WebView!
     LaunchedEffect(stage, nativeVideoUrl, nativeHasPrepared, nativeHasRenderedVideo, serverIdx, reloadNonce) {
         if (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeVideoUrl.isNotBlank() && !nativeHasRenderedVideo) {
             val watchedUrl = nativeVideoUrl
             val watchedIdx = serverIdx
-            delay(6_500L)
+            val watchdogMs = if (activeStreamPlan?.origin == MovieStreamOrigin.GOOGLE_DRIVE) 15_000L else 7_500L
+            delay(watchdogMs)
             if (stage == CinemaPlayerStage.NATIVE_VIDEO &&
                 nativeVideoUrl == watchedUrl &&
                 serverIdx == watchedIdx &&
@@ -2531,17 +2535,14 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    // Clean Pure-Video Cinema Takeover for Google Drive / Docs embeds:
-    // Hides Drive's duplicate pop-out/scrubber/pill controls while OmniBeat's own Cinema HUD is controlling the <video>,
-    // and immediately restores Drive's clean desktop controls if the user switches to "Player Touch" mode.
-    LaunchedEffect(webViewRef, stage, activeEmbedUrl, hasActiveEmbedVideo, interactiveSourceMode, aspectMode, pageFinishedForServer) {
+    // On Google Drive WebView embeds, keep Drive's native desktop player untouched (no CSS takeover or duplicate HUD!)
+    LaunchedEffect(webViewRef, stage, activeEmbedUrl, aspectMode, pageFinishedForServer) {
         val wv = webViewRef ?: return@LaunchedEffect
         val isDrive = isGoogleDriveEmbedUrl(activeEmbedUrl)
-        val enablePure = isDrive && stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode
         if (isDrive && (stage == CinemaPlayerStage.CLEAN_EMBED || pageFinishedForServer)) {
             wv.post {
                 wv.evaluateJavascript(
-                    "window.__omniVideoCtrl && window.__omniVideoCtrl.setPureVideoMode($enablePure, '${aspectMode.cssFit}');",
+                    "window.__omniVideoCtrl && window.__omniVideoCtrl.setPureVideoMode(false, '${aspectMode.cssFit}');",
                     null
                 )
             }
@@ -2976,7 +2977,8 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    val useFullCinemaHud = !isCleanScreen && (
+    val isDriveWebEmbed = stage == CinemaPlayerStage.CLEAN_EMBED && isGoogleDriveEmbedUrl(activeEmbedUrl)
+    val useFullCinemaHud = !isCleanScreen && !isDriveWebEmbed && (
         (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
             (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
         )
@@ -3409,10 +3411,12 @@ fun OmniBeatMovieCinemaPlayer(
                                         streamEngineOverride != StreamEngineOverride.FORCE_WEBVIEW
                                     if (canUpgradeDriveNative) {
                                         val cleanHdrs = LinkedHashMap<String, String>().apply {
-                                            put("User-Agent", DooPlayMoviesRepository.MOBILE_UA.replace("; wv)", ")"))
+                                            put("User-Agent", DRIVE_DESKTOP_UA)
                                             put("Referer", "https://drive.google.com/")
-                                            runCatching { CookieManager.getInstance().getCookie(u) }
-                                                .getOrNull()?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+                                            val c1 = runCatching { CookieManager.getInstance().getCookie(u) }.getOrNull().orEmpty()
+                                            val c2 = runCatching { CookieManager.getInstance().getCookie("https://drive.google.com/") }.getOrNull().orEmpty()
+                                            val merged = listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                                            if (merged.isNotBlank()) put("Cookie", merged)
                                         }
                                         val proxiedDriveUrl = OmniBeatLocalStreamProxy.registerDirectStream(u, cleanHdrs)
                                         if (proxiedDriveUrl.isNotBlank()) {
@@ -3907,7 +3911,7 @@ fun OmniBeatMovieCinemaPlayer(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = (if (controlsVisible) subStyle.bottomPaddingDp + 64f else subStyle.bottomPaddingDp).dp)
+                    .padding(bottom = (if (controlsVisible || isDriveWebEmbed) subStyle.bottomPaddingDp + 64f else subStyle.bottomPaddingDp).dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = subStyle.bgAlpha))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -3975,7 +3979,7 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        if (!isCleanScreen && stage == CinemaPlayerStage.CLEAN_EMBED && (!hasActiveEmbedVideo || interactiveSourceMode)) {
+        if (!isCleanScreen && stage == CinemaPlayerStage.CLEAN_EMBED && (isDriveWebEmbed || !hasActiveEmbedVideo || interactiveSourceMode)) {
             CinemaCleanEmbedTopBar(
                 isLandscape = isLandscape,
                 isEn = isEn,
@@ -3986,7 +3990,7 @@ fun OmniBeatMovieCinemaPlayer(
                 isDownloaded = downloadedRec != null,
                 subStyleEnabled = subStyle.enabled,
                 subtitleCount = subtitleTracks.size,
-                hasActiveEmbedVideo = hasActiveEmbedVideo,
+                hasActiveEmbedVideo = hasActiveEmbedVideo && !isDriveWebEmbed,
                 onClose = onClose,
                 onOpenHeadphones = { showHeadphoneSheet = true },
                 onOpenServers = { showServersSheet = true },
