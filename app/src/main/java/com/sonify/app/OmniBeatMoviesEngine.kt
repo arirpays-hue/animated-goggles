@@ -735,6 +735,15 @@ data class MovieSceneBookmark(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+enum class CinemaOrientationMode(val labelHe: String, val labelEn: String) {
+    LANDSCAPE("לרוחב", "Landscape"),
+    PORTRAIT("לאורך", "Portrait"),
+    AUTO_SENSOR("חיישן אוטומטי", "Auto Sensor");
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+    fun next(): CinemaOrientationMode = values()[(ordinal + 1) % values().size]
+}
+
 data class CinemaDisplayPrefs(
     val preset: CinemaLightingPreset = CinemaLightingPreset.STANDARD,
     val autoNightSchedule: Boolean = false,
@@ -745,6 +754,10 @@ data class CinemaDisplayPrefs(
     val playerBrightness: Float = -1f,
     val audioBoostPercent: Int = 100,
     val seekStepSec: Long = 10L,
+    val skipIntroSec: Long = 85L,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val videoMirrorFlip: Boolean = false,
+    val orientationMode: CinemaOrientationMode = CinemaOrientationMode.LANDSCAPE,
     val headphoneGesturesEnabled: Boolean = true,
     val pauseOnHeadphoneDisconnect: Boolean = true,
     val resumeOnHeadphoneReconnect: Boolean = false,
@@ -773,7 +786,8 @@ data class CinemaDisplayPrefs(
             kotlin.math.abs(saturation - 1.0f) > 0.02f ||
             playerBrightness >= 0f ||
             audioBoostPercent > 100 ||
-            autoNightSchedule
+            autoNightSchedule ||
+            videoMirrorFlip
 }
 
 data class MovieGenreOption(
@@ -1539,6 +1553,11 @@ object OmniBeatMoviesStore {
                         p.getString("disp_hp_triple", HeadphoneTripleTapAction.SKIP_BACKWARD.name).orEmpty()
                     )
                 }.getOrDefault(HeadphoneTripleTapAction.SKIP_BACKWARD)
+                val parsedOrient = runCatching {
+                    CinemaOrientationMode.valueOf(
+                        p.getString("disp_orient_mode", CinemaOrientationMode.LANDSCAPE.name).orEmpty()
+                    )
+                }.getOrDefault(CinemaOrientationMode.LANDSCAPE)
                 _displayPrefs.value = CinemaDisplayPrefs(
                     preset = parsedPreset,
                     autoNightSchedule = p.getBoolean("disp_auto_night", false),
@@ -1549,6 +1568,10 @@ object OmniBeatMoviesStore {
                     playerBrightness = p.getFloat("disp_brightness", -1f),
                     audioBoostPercent = p.getInt("disp_audio_boost", 100).coerceIn(100, 200),
                     seekStepSec = p.getLong("disp_seek_step", 10L).coerceIn(5L, 30L),
+                    skipIntroSec = p.getLong("disp_skip_intro", 85L).coerceIn(30L, 180L),
+                    defaultPlaybackSpeed = p.getFloat("disp_def_speed", 1.0f).coerceIn(0.5f, 2.0f),
+                    videoMirrorFlip = p.getBoolean("disp_mirror_flip", false),
+                    orientationMode = parsedOrient,
                     headphoneGesturesEnabled = p.getBoolean("disp_hp_enabled", true),
                     pauseOnHeadphoneDisconnect = p.getBoolean("disp_hp_pause_disc", true),
                     resumeOnHeadphoneReconnect = p.getBoolean("disp_hp_resume_reconn", false),
@@ -1707,9 +1730,24 @@ object OmniBeatMoviesStore {
         return false
     }
 
-    fun saveWatchProgress(context: Context, movie: MovieItem, positionSec: Long, durationSec: Long, serverIndex: Int = 0) {
+    fun saveWatchProgress(
+        context: Context,
+        movie: MovieItem,
+        positionSec: Long,
+        durationSec: Long,
+        serverIndex: Int = 0,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0
+    ) {
         if (isSeriesOrEpisodeItem(movie)) {
-            OmniBeatSeriesStore.updateActiveEpisodeProgress(context, movie, positionSec, durationSec)
+            OmniBeatSeriesStore.updateActiveEpisodeProgress(
+                context = context,
+                episodeMovie = movie,
+                positionSec = positionSec,
+                durationSec = durationSec,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber
+            )
             return
         }
         ensureLoaded(context)
@@ -1760,7 +1798,9 @@ object OmniBeatMoviesStore {
             saturation = raw.saturation.coerceIn(0.50f, 1.55f),
             playerBrightness = if (raw.playerBrightness < 0f) -1f else raw.playerBrightness.coerceIn(0.05f, 1.0f),
             audioBoostPercent = raw.audioBoostPercent.coerceIn(100, 200),
-            seekStepSec = raw.seekStepSec.coerceIn(5L, 30L)
+            seekStepSec = raw.seekStepSec.coerceIn(5L, 30L),
+            skipIntroSec = raw.skipIntroSec.coerceIn(30L, 180L),
+            defaultPlaybackSpeed = raw.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)
         )
         _displayPrefs.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -1773,6 +1813,10 @@ object OmniBeatMoviesStore {
             .putFloat("disp_brightness", next.playerBrightness)
             .putInt("disp_audio_boost", next.audioBoostPercent)
             .putLong("disp_seek_step", next.seekStepSec)
+            .putLong("disp_skip_intro", next.skipIntroSec)
+            .putFloat("disp_def_speed", next.defaultPlaybackSpeed)
+            .putBoolean("disp_mirror_flip", next.videoMirrorFlip)
+            .putString("disp_orient_mode", next.orientationMode.name)
             .putBoolean("disp_hp_enabled", next.headphoneGesturesEnabled)
             .putBoolean("disp_hp_pause_disc", next.pauseOnHeadphoneDisconnect)
             .putBoolean("disp_hp_resume_reconn", next.resumeOnHeadphoneReconnect)
@@ -4629,8 +4673,8 @@ object OmniBeatServerHealthEngine {
 
     private val fastHttp: OkHttpClient by lazy {
         val disp = Dispatcher().apply {
-            maxRequests = 44
-            maxRequestsPerHost = 6
+            maxRequests = 64
+            maxRequestsPerHost = 8
         }
         OkHttpClient.Builder()
             .dispatcher(disp)
@@ -4688,9 +4732,11 @@ object OmniBeatServerHealthEngine {
     )
 
     private val HEBREW_SUB_EMBED_HOSTS = listOf(
-        "vidsrcme.ru", "vidsrc-embed.ru", "vidsrc.to", "vidsrc.cc", "vidsrc.xyz", "vidsrc.vip",
-        "pstream.org", "vidfast.pro", "vidlink.pro", "autoembed.cc", "videasy.net",
-        "rivestream.org", "vixsrc.to", "111movies.com", "vidjoy.pro", "vidrock.net"
+        "vidsrcme.ru", "vidsrc-embed.ru", "vidsrc-embed.su", "vidsrc.to", "vidsrc.cc", "vidsrc.xyz",
+        "vidsrc.vip", "vidsrc.su", "vidsrc.pm", "vidsrc.pro", "pstream.org", "vidfast.pro",
+        "vidlink.pro", "vidplus.to", "vidora.su", "vidzee.wtf", "vidnest.fun", "autoembed.co",
+        "videasy.net", "rivestream.org", "vixsrc.to", "111movies.com", "vidjoy.pro", "vidrock.net",
+        "nontongo.win", "moviesapi.to"
     )
 
     private fun hostOf(url: String): String =
@@ -4702,10 +4748,14 @@ object OmniBeatServerHealthEngine {
         if (srv.directStreamUrl.isNotBlank()) return "direct_${host.substringBefore('.')}"
         return when {
             host.contains("vidsrcme") || host.contains("vidsrc-embed") || host.contains("vidsrc.xyz") || host.contains("vsrc.su") -> "vidsrc_ru"
-            host.contains("vidsrc.to") || host.contains("vidsrc.icu") -> "vidsrc_to"
-            host.contains("vidsrc.cc") || host.contains("vidsrc.vip") -> "vidsrc_cc"
+            host.contains("vidsrc.to") || host.contains("vidsrc.pm") || host.contains("vidsrc.pro") -> "vidsrc_to"
+            host.contains("vidsrc.cc") || host.contains("vidsrc.vip") || host.contains("vidsrc.su") -> "vidsrc_cc"
             host.contains("pstream") -> "pstream"
             host.contains("vidfast") -> "vidfast"
+            host.contains("vidplus") -> "vidplus"
+            host.contains("vidora") -> "vidora"
+            host.contains("vidzee") -> "vidzee"
+            host.contains("vidnest") -> "vidnest"
             host.contains("videasy") -> "videasy"
             host.contains("vidlink") -> "vidlink"
             host.contains("autoembed") -> "autoembed"
@@ -4715,10 +4765,11 @@ object OmniBeatServerHealthEngine {
             host.contains("vidjoy") -> "vidjoy"
             host.contains("smashy") -> "smashy"
             host.contains("vidrock") -> "vidrock"
+            host.contains("nontongo") -> "nontongo"
+            host.contains("hnembed") -> "hnembed"
             host.contains("multiembed") -> "multiembed"
             host.contains("2embed") -> "2embed"
             host.contains("moviesapi") -> "moviesapi"
-            host.contains("embed.su") -> "embedsu"
             else -> host.ifBlank { "other" }
         }
     }
@@ -4807,6 +4858,16 @@ object OmniBeatServerHealthEngine {
             hostFails.remove(h)
             hostWins[h] = ((hostWins[h] ?: 0) + 1).coerceAtMost(25)
         }
+    }
+
+    fun clearHealthCache() {
+        urlCache.clear()
+        hostFails.clear()
+    }
+
+    fun getCachedLatencyMs(url: String): Long {
+        val c = urlCache[url.trim()] ?: return 0L
+        return if (c.alive && c.latencyMs in 1L..8_999L) c.latencyMs else 0L
     }
 
     private fun isCircuitBreakerTripped(host: String): Boolean {
@@ -6262,6 +6323,12 @@ object DooPlayMoviesRepository {
                 else "https://vidfast.pro/movie/$tmdbId?autoPlay=true"
             )
             addSrv(
+                "direct_vidplus_$tmdbId",
+                "VidPlus Pro",
+                if (isSeries) "https://player.vidplus.to/embed/tv/$tmdbId/1/1?autoplay=true"
+                else "https://player.vidplus.to/embed/movie/$tmdbId?autoplay=true"
+            )
+            addSrv(
                 "direct_videasy_$tmdbId",
                 "Videasy HD",
                 if (isSeries) "https://player.videasy.net/tv/$tmdbId/1/1"
@@ -6273,13 +6340,24 @@ object DooPlayMoviesRepository {
                 if (isSeries) "https://vidlink.pro/tv/$tmdbId/1/1"
                 else "https://vidlink.pro/movie/$tmdbId"
             )
-        }
-        addSrv(
-            "direct_autoembed_$bestAnyId",
-            "AutoEmbed",
-            "https://player.autoembed.cc/embed/$media/$bestAnyId"
-        )
-        if (tmdbId.isNotBlank()) {
+            addSrv(
+                "direct_vidora_$tmdbId",
+                "VidOra HD",
+                if (isSeries) "https://vidora.su/tv/$tmdbId/1/1?autoplay=true"
+                else "https://vidora.su/movie/$tmdbId?autoplay=true"
+            )
+            addSrv(
+                "direct_vidzee_$tmdbId",
+                "VidZee 4K",
+                if (isSeries) "https://player.vidzee.wtf/embed/tv/$tmdbId/1/1"
+                else "https://player.vidzee.wtf/embed/movie/$tmdbId"
+            )
+            addSrv(
+                "direct_vidnest_$tmdbId",
+                "VidNest HD",
+                if (isSeries) "https://vidnest.fun/tv/$tmdbId/1/1"
+                else "https://vidnest.fun/movie/$tmdbId"
+            )
             addSrv(
                 "direct_rivestream_$tmdbId",
                 "RiveStream",
@@ -6305,16 +6383,16 @@ object DooPlayMoviesRepository {
                 else "https://vidsrc.cc/v2/embed/movie/$tmdbId"
             )
             addSrv(
+                "direct_vidsrcsu_$tmdbId",
+                "VidSrc SU",
+                if (isSeries) "https://vidsrc.su/embed/tv/$tmdbId/1/1"
+                else "https://vidsrc.su/embed/movie/$tmdbId"
+            )
+            addSrv(
                 "direct_vidjoy_$tmdbId",
                 "VidJoy Pro",
                 if (isSeries) "https://vidjoy.pro/embed/tv/$tmdbId/1/1"
                 else "https://vidjoy.pro/embed/movie/$tmdbId"
-            )
-            addSrv(
-                "direct_smashy_$tmdbId",
-                "SmashyStream",
-                if (isSeries) "https://player.smashy.stream/tv/$tmdbId?s=1&e=1"
-                else "https://player.smashy.stream/movie/$tmdbId"
             )
             addSrv(
                 "direct_vidrock_$tmdbId",
@@ -6322,11 +6400,38 @@ object DooPlayMoviesRepository {
                 if (isSeries) "https://vidrock.net/tv/$tmdbId/1/1"
                 else "https://vidrock.net/movie/$tmdbId"
             )
+            addSrv(
+                "direct_autoembedco_$tmdbId",
+                "AutoEmbed CO",
+                if (isSeries) "https://autoembed.co/tv/tmdb/$tmdbId-1-1"
+                else "https://autoembed.co/movie/tmdb/$tmdbId"
+            )
+            addSrv(
+                "direct_smashy_live_$tmdbId",
+                "SmashyStream",
+                if (isSeries) "https://embed.smashystream.com/playere.php?tmdb=$tmdbId&season=1&episode=1"
+                else "https://embed.smashystream.com/playere.php?tmdb=$tmdbId"
+            )
         }
         addSrv(
             "direct_vidsrc_to_$bestAnyId",
             "VidSrc TO",
             "https://vidsrc.to/embed/$media/$bestAnyId"
+        )
+        addSrv(
+            "direct_vidsrc_pm_$bestAnyId",
+            "VidSrc PM",
+            "https://vidsrc.pm/embed/$media/$bestAnyId"
+        )
+        addSrv(
+            "direct_vidsrc_pro_$bestAnyId",
+            "VidSrc Pro",
+            "https://vidsrc.pro/embed/$media/$bestAnyId"
+        )
+        addSrv(
+            "direct_nontongo_$bestAnyId",
+            "NontonGo HD",
+            "https://www.nontongo.win/embed/$media/$bestAnyId"
         )
         val multiEmbedUrl = buildString {
             append("https://multiembed.mov/directstream.php?video_id=").append(bestImdbFirst)
@@ -6341,6 +6446,13 @@ object DooPlayMoviesRepository {
             else "https://www.2embed.cc/embed/$bestImdbFirst",
             "גיבוי"
         )
+        addSrv(
+            "direct_2embedskin_$bestImdbFirst",
+            "2Embed Skin",
+            if (isSeries) "https://www.2embed.skin/embedtv/$bestImdbFirst&s=1&e=1"
+            else "https://www.2embed.skin/embed/$bestImdbFirst",
+            "גיבוי"
+        )
         if (tmdbId.isNotBlank()) {
             addSrv(
                 "direct_vidsrcvip_$tmdbId",
@@ -6350,24 +6462,17 @@ object DooPlayMoviesRepository {
                 "גיבוי"
             )
             addSrv(
-                "direct_moviesapi_$tmdbId",
-                "MoviesAPI",
-                if (isSeries) "https://moviesapi.club/tv/$tmdbId-1-1"
-                else "https://moviesapi.club/movie/$tmdbId",
+                "direct_moviesapito_$tmdbId",
+                "MoviesAPI TO",
+                if (isSeries) "https://moviesapi.to/tv/$tmdbId-1-1"
+                else "https://moviesapi.to/movie/$tmdbId",
                 "גיבוי"
             )
         }
         addSrv(
-            "direct_embedsu_$bestAnyId",
-            "EmbedSU",
-            if (isSeries) "https://embed.su/embed/tv/$bestAnyId/1/1"
-            else "https://embed.su/embed/movie/$bestAnyId",
-            "גיבוי"
-        )
-        addSrv(
-            "direct_vidsrc_icu_$bestAnyId",
-            "VidSrc ICU",
-            "https://vidsrc.icu/embed/$media/$bestAnyId",
+            "direct_hnembed_$bestImdbFirst",
+            "HnEmbed",
+            "https://hnembed.cc/embed/$media/$bestImdbFirst",
             "גיבוי"
         )
         addSrv(
@@ -6380,6 +6485,12 @@ object DooPlayMoviesRepository {
             "direct_vidsrc_embed_$bestImdbFirst",
             "VidSrc Embed",
             "https://vidsrc-embed.ru/embed/$media/$bestImdbFirst?ds_lang=he",
+            "גיבוי"
+        )
+        addSrv(
+            "direct_vidsrc_embedsu_$bestImdbFirst",
+            "VidSrc Embed SU",
+            "https://vidsrc-embed.su/embed/$media/$bestImdbFirst?ds_lang=he",
             "גיבוי"
         )
         return out
@@ -7141,16 +7252,18 @@ object OmniBeatAdaptiveStreamRouter {
 
     private val KNOWN_EMBED_HOST_TOKENS = listOf(
         "vidsrc", "vsrc.su", "vsembed", "pstream.org", "autoembed", "vidfast", "vidlink",
-        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc",
-        "videasy.net", "111movies.com", "vidjoy.pro", "smashy.stream", "smashystream",
-        "multiembed.mov", "moviesapi.club", "vidrock", "cineby", "vidbinge",
+        "vidplus.to", "vidora.su", "vidzee.wtf", "vidnest.fun", "nontongo.win", "hnembed.cc",
+        "cloudnestra", "cloudorchestranova", "rivestream", "2embed", "vixsrc",
+        "videasy.net", "111movies.com", "vidjoy.pro", "smashystream",
+        "multiembed.mov", "moviesapi.to", "vidrock", "cineby", "vidbinge",
         "filemoon", "streamwish", "dood", "voe.sx", "mixdrop", "streamtape", "upstream", "ok.ru"
     )
 
     private val JS_ONLY_EMBED_HOSTS = listOf(
         "vidsrc", "vsrc.su", "vsembed", "pstream.org", "autoembed", "vidfast", "vidlink",
-        "cloudnestra", "cloudorchestranova", "rivestream", "embed.su", "2embed", "vixsrc",
-        "moviesapi.club", "videasy.net", "111movies.com", "vidjoy.pro", "smashy.stream",
+        "vidplus.to", "vidora.su", "vidzee.wtf", "vidnest.fun", "nontongo.win", "hnembed.cc",
+        "cloudnestra", "cloudorchestranova", "rivestream", "2embed", "vixsrc",
+        "moviesapi.to", "videasy.net", "111movies.com", "vidjoy.pro", "smashystream",
         "multiembed.mov", "vidrock", "cineby"
     )
 
