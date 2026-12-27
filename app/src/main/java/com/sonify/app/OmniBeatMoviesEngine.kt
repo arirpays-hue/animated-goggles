@@ -3499,6 +3499,9 @@ object OmniBeatMovieDownloadManager {
                     activeJobs.remove(movie.id)
                     _activeDownloads.update { it - movie.id }
                 }
+                if (!hasActiveDownloads()) {
+                    OmniBeatDynamicAppIcon.flushPendingIfBackground(appCtx)
+                }
             }
         }
         activeJobs[movie.id] = job
