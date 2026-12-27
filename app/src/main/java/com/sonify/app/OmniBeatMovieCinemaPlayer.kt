@@ -1075,6 +1075,7 @@ fun OmniBeatMovieCinemaPlayer(
     seriesSeasons: List<SeriesSeason> = emptyList(),
     onEpisodeChanged: ((Int, Int) -> Unit)? = null,
     onRequestSourceLogin: () -> Unit = {},
+    onPauseMusicIfPlaying: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1435,9 +1436,13 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    LaunchedEffect(Unit) {
-        // Sync launcher icon to actual music playback state (idle Play icon while streaming a movie).
-        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+    DisposableEffect(Unit) {
+        // Activate dedicated Cinema Video launcher icon while movie/episode player is open
+        onPauseMusicIfPlaying()
+        OmniBeatDynamicAppIcon.onCinemaPlayerEntered(context)
+        onDispose {
+            OmniBeatDynamicAppIcon.onCinemaPlayerClosed(context)
+        }
     }
 
     DisposableEffect(activity) {
@@ -1452,7 +1457,7 @@ fun OmniBeatMovieCinemaPlayer(
                             OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
                         }
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
                         runCatching {
                             webViewRef?.evaluateJavascript("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();", null)
                             webViewRef?.onPause()
@@ -1467,9 +1472,13 @@ fun OmniBeatMovieCinemaPlayer(
                     }
                     Lifecycle.Event.ON_STOP -> {
                         isPlaying = false
-                        OmniBeatDynamicAppIcon.syncPlaybackState(context, WidgetActionBridge.isMusicPlayingNow())
+                        OmniBeatDynamicAppIcon.onCinemaPlayerBackgrounded(context)
                     }
                     Lifecycle.Event.ON_RESUME -> {
+                        // Returning to an open movie (even after playing music from the Home-Screen Widget):
+                        // pause background music & re-arm the Cinema icon guard!
+                        onPauseMusicIfPlaying()
+                        OmniBeatDynamicAppIcon.onCinemaPlayerResumed(context)
                         runCatching { webViewRef?.onResume() }
                     }
                     else -> Unit
