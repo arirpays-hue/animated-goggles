@@ -311,6 +311,7 @@ object WidgetActionBridge {
             applyPalette(defaultColors, isFromSong = false)
         }
 
+        lastPlaying = isPlaying
         // Sync dynamic home-screen app icon safely (deferred while app is in foreground so it NEVER kills MainActivity!)
         OmniBeatDynamicAppIcon.syncPlaybackState(context, isPlaying)
 
@@ -320,13 +321,14 @@ object WidgetActionBridge {
         lastTitle = nextTitle
         lastArtist = nextArtist
         lastArtworkUrl = artworkUrl
-        lastPlaying = isPlaying
         lastLiked = isLiked
         lastRenderedSignature = sig
         prefsLoaded = true
         persistLightweightState(context)
         refreshAllWidgets(context)
     }
+
+    fun isMusicPlayingNow(): Boolean = lastPlaying
 
     internal fun shouldAllowToggleBroadcast(): Boolean {
         val now = SystemClock.elapsedRealtime()
@@ -1059,20 +1061,35 @@ object OmniBeatDynamicAppIcon {
     private val pmLock = Any()
 
     private var pendingRunnable: Runnable? = null
+    private var pendingTargetPlaying: Boolean? = null
     @Volatile private var appInForeground: Boolean = false
     @Volatile private var desiredShowPauseIcon: Boolean = false
     @Volatile private var lastAppliedPlaying: Boolean? = null
 
-    private fun isBlockedFromSwitchingTo(showPauseIcon: Boolean): Boolean {
+    private fun isBlockedFromSwitchingTo(@Suppress("UNUSED_PARAMETER") showPauseIcon: Boolean): Boolean {
         // Never disrupt an active background movie download with PackageManager alias toggles.
-        if (OmniBeatMovieDownloadManager.hasActiveDownloads()) return true
-        // When switching TO the active-music Pause icon (||), avoid triggering while inside Movies/Series hubs.
-        // When resetting BACK to the idle Play icon (▶), ALWAYS allow it once in background so the icon
-        // never gets stuck showing "music playing" after pausing a movie and exiting the app!
-        if (showPauseIcon && (OmniBeatMoviesBridge.showMoviesHub.value || OmniBeatSeriesBridge.showSeriesHub.value)) {
-            return true
+        // Note: foreground protection is already enforced via `appInForeground`, so we MUST NOT block
+        // based on `showMoviesHub` / `showSeriesHub` (those remain true when the user leaves the app
+        // while a movie/series is open and then starts playing music from the home-screen widget!).
+        return OmniBeatMovieDownloadManager.hasActiveDownloads()
+    }
+
+    private fun scheduleApplyLocked(appCtx: Context, targetPlaying: Boolean, delayMs: Long) {
+        pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            val curTarget: Boolean
+            synchronized(this@OmniBeatDynamicAppIcon) {
+                pendingRunnable = null
+                pendingTargetPlaying = null
+                curTarget = desiredShowPauseIcon
+            }
+            if (!appInForeground && !isBlockedFromSwitchingTo(curTarget)) {
+                pmExecutor.execute { applyIconState(appCtx, showPauseIcon = curTarget) }
+            }
         }
-        return false
+        pendingRunnable = runnable
+        pendingTargetPlaying = targetPlaying
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     fun onAppForegroundChanged(context: Context, inForeground: Boolean) {
@@ -1081,18 +1098,12 @@ object OmniBeatDynamicAppIcon {
             appInForeground = inForeground
             pendingRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRunnable = null
+            pendingTargetPlaying = null
 
             val targetPlaying = desiredShowPauseIcon
             val needsSync = (lastAppliedPlaying != targetPlaying) || !targetPlaying
             if (!inForeground && needsSync && !isBlockedFromSwitchingTo(targetPlaying)) {
-                val runnable = Runnable {
-                    val curTarget = desiredShowPauseIcon
-                    if (!appInForeground && !isBlockedFromSwitchingTo(curTarget)) {
-                        pmExecutor.execute { applyIconState(appCtx, showPauseIcon = curTarget) }
-                    }
-                }
-                pendingRunnable = runnable
-                mainHandler.postDelayed(runnable, BG_ON_STOP_DELAY_MS)
+                scheduleApplyLocked(appCtx, targetPlaying, BG_ON_STOP_DELAY_MS)
             }
         }
     }
@@ -1103,15 +1114,7 @@ object OmniBeatDynamicAppIcon {
             if (appInForeground) return
             val targetPlaying = desiredShowPauseIcon
             if (isBlockedFromSwitchingTo(targetPlaying)) return
-            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
-            val runnable = Runnable {
-                val curTarget = desiredShowPauseIcon
-                if (!appInForeground && !isBlockedFromSwitchingTo(curTarget)) {
-                    pmExecutor.execute { applyIconState(appCtx, showPauseIcon = curTarget) }
-                }
-            }
-            pendingRunnable = runnable
-            mainHandler.postDelayed(runnable, BG_ON_STOP_DELAY_MS)
+            scheduleApplyLocked(appCtx, targetPlaying, BG_ON_STOP_DELAY_MS)
         }
     }
 
@@ -1119,23 +1122,27 @@ object OmniBeatDynamicAppIcon {
         val appCtx = context.applicationContext
         synchronized(this) {
             desiredShowPauseIcon = isPlaying
-            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingRunnable = null
 
             // CRITICAL: Never swap launcher <activity-alias> while the user is inside the app!
-            if (appInForeground) return
+            if (appInForeground) {
+                pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingRunnable = null
+                pendingTargetPlaying = null
+                return
+            }
+
+            // Avoid starving an already-scheduled debounce timer when widget progress ticks fire every ~300ms
+            if (pendingRunnable != null && pendingTargetPlaying == isPlaying) return
+
+            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRunnable = null
+            pendingTargetPlaying = null
+
             if (lastAppliedPlaying == isPlaying && isPlaying) return
             if (isBlockedFromSwitchingTo(isPlaying)) return
 
-            val runnable = Runnable {
-                val curTarget = desiredShowPauseIcon
-                if (!appInForeground && !isBlockedFromSwitchingTo(curTarget)) {
-                    pmExecutor.execute { applyIconState(appCtx, showPauseIcon = curTarget) }
-                }
-            }
-            pendingRunnable = runnable
             val delayMs = if (isPlaying) PLAY_DEBOUNCE_MS else PAUSE_DEBOUNCE_MS
-            mainHandler.postDelayed(runnable, delayMs)
+            scheduleApplyLocked(appCtx, isPlaying, delayMs)
         }
     }
 
