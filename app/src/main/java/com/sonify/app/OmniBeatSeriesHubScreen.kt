@@ -126,6 +126,7 @@ fun OmniBeatSeriesHubScreen(
     var transientBanner by remember { mutableStateOf<String?>(null) }
 
     var activePlayerData by remember { mutableStateOf<MovieDetailData?>(null) }
+    var activePlayerSeriesSeasons by remember { mutableStateOf<List<SeriesSeason>>(emptyList()) }
     var activePlayerServerIdx by remember { mutableIntStateOf(0) }
     var activePlayerResumeSec by remember { mutableLongStateOf(0L) }
     var activeOfflineRecord by remember { mutableStateOf<DownloadedMovieRecord?>(null) }
@@ -213,6 +214,7 @@ fun OmniBeatSeriesHubScreen(
                 durationSec = 0L
             )
             onPauseMusicIfPlaying()
+            activePlayerSeriesSeasons = detail.seasons
             activePlayerServerIdx = 0
             activePlayerResumeSec = resumeSec
             activePlayerData = playbackDetail
@@ -331,6 +333,12 @@ fun OmniBeatSeriesHubScreen(
             initialServerIndex = activePlayerServerIdx,
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
+            seriesSeasons = activePlayerSeriesSeasons,
+            onEpisodeChanged = { newSeason, _ ->
+                if (openedSeasonNumber != null) {
+                    openedSeasonNumber = newSeason
+                }
+            },
             onClose = { activePlayerData = null }
         )
         return
@@ -344,10 +352,14 @@ fun OmniBeatSeriesHubScreen(
         val activeSeason = currentDetail.seasons.firstOrNull { it.seasonNumber == currentSeasonNum }
             ?: currentDetail.seasons.firstOrNull()
         if (activeSeason != null) {
+            val seriesCwEntry = continueWatching.firstOrNull {
+                it.series.id == currentDetail.series.id || it.series.pageUrl == currentDetail.series.pageUrl
+            }
             SeasonEpisodesFullScreen(
                 detail = currentDetail,
                 season = activeSeason,
                 referer = activeSource.baseUrl,
+                continueEntry = seriesCwEntry,
                 downloadedEpisodes = downloadedEpisodes,
                 activeDownloads = activeDownloads,
                 isResolvingEpisode = isResolvingEpisode,
@@ -1638,6 +1650,7 @@ private fun SeasonEpisodesFullScreen(
     detail: SeriesDetailData,
     season: SeriesSeason,
     referer: String,
+    continueEntry: SeriesContinueEntry? = null,
     downloadedEpisodes: List<DownloadedMovieRecord>,
     activeDownloads: Map<String, MovieDownloadProgress>,
     isResolvingEpisode: Boolean,
@@ -1778,10 +1791,14 @@ private fun SeasonEpisodesFullScreen(
                         it.movie.id == epId || (ep.pageUrl.isNotBlank() && it.movie.pageUrl == ep.pageUrl)
                     }
                     val dlProg = activeDownloads[epId]
+                    val isLastWatched = continueEntry != null &&
+                        continueEntry.seasonNumber == season.seasonNumber &&
+                        continueEntry.episodeNumber == ep.episodeNumber
                     EpisodeRowCard(
                         episode = ep,
                         fallbackImage = season.posterUrl.ifBlank { detail.series.backdropUrl.ifBlank { detail.series.posterUrl } },
                         referer = referer,
+                        isLastWatched = isLastWatched,
                         isDownloaded = dlRec != null,
                         downloadProgress = dlProg,
                         isEn = isEn,
@@ -1799,6 +1816,7 @@ private fun EpisodeRowCard(
     episode: SeriesEpisode,
     fallbackImage: String,
     referer: String,
+    isLastWatched: Boolean = false,
     isDownloaded: Boolean,
     downloadProgress: MovieDownloadProgress?,
     isEn: Boolean,
@@ -1815,8 +1833,12 @@ private fun EpisodeRowCard(
             .then(
                 if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp)
                 else Modifier
-                    .background(SpotifyCard)
-                    .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
+                    .background(if (isLastWatched) accent.copy(alpha = 0.14f) else SpotifyCard)
+                    .border(
+                        if (isLastWatched) 1.5.dp else 1.dp,
+                        if (isLastWatched) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.06f),
+                        RoundedCornerShape(16.dp)
+                    )
             )
             .clickable(onClick = onPlay)
             .padding(10.dp),
@@ -1864,6 +1886,21 @@ private fun EpisodeRowCard(
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (isLastWatched) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent.copy(alpha = 0.24f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (isEn) "Last Watched" else "הפרק האחרון שהוצג",
+                        color = accent,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
             val cleanTitle = episode.title.ifBlank { if (isEn) "Episode ${episode.episodeNumber}" else "פרק ${episode.episodeNumber}" }
             Text(
                 text = cleanTitle,
