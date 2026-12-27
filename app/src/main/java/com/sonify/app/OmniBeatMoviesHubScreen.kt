@@ -220,8 +220,9 @@ private fun CinemaHeadphoneMediaSessionEffect(
                 latestOnHud(if (en) "Headset • +30s" else "אוזניות • +30s", Icons.Rounded.FastForward)
             }
             HeadphoneDoubleTapAction.SKIP_INTRO -> {
-                latestOnSeekBy(85L)
-                latestOnHud(if (en) "Headset • Skip Intro (+85s)" else "אוזניות • דילוג פתיח (+85s)", Icons.Rounded.SkipNext)
+                val introSec = prefs.skipIntroSec
+                latestOnSeekBy(introSec)
+                latestOnHud(if (en) "Headset • Skip Intro (+${introSec}s)" else "אוזניות • דילוג פתיח (+${introSec}s)", Icons.Rounded.SkipNext)
             }
             HeadphoneDoubleTapAction.NEXT_SERVER -> {
                 val switcher = latestOnNextServer
@@ -284,9 +285,25 @@ private fun CinemaHeadphoneMediaSessionEffect(
         }
 
         val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        var pausedByTransientFocus = false
         val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                if (latestIsPlaying) latestOnPause()
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    pausedByTransientFocus = false
+                    if (latestIsPlaying) latestOnPause()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (latestIsPlaying) {
+                        pausedByTransientFocus = true
+                        latestOnPause()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    if (pausedByTransientFocus && !latestIsPlaying) {
+                        pausedByTransientFocus = false
+                        latestOnPlay()
+                    }
+                }
             }
         }
         var focusReqObj: AudioFocusRequest? = null
@@ -550,6 +567,7 @@ private fun CinemaHeadphoneMediaSessionEffect(
                 PlaybackState.ACTION_REWIND or
                 PlaybackState.ACTION_SEEK_TO
             val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            if (!sess.isActive) sess.isActive = true
             val pbState = PlaybackState.Builder()
                 .setActions(actions)
                 .setState(stateCode, (currentPosSec * 1000L).coerceAtLeast(0L), if (isPlaying) playbackSpeed else 0f)
@@ -2751,11 +2769,12 @@ private val AD_HOST_KEYWORDS = listOf(
 
 private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
     "vidsrcme.ru", "vidsrcme.su", "vidsrc-me.su", "vidsrc-embed.ru", "vidsrc-embed.su", "vsrc.su", "vsembed.ru", "vsembed.su",
-    "vidsrc.to", "vidsrc.icu", "vidsrc.cc", "vidsrc.pm", "vidsrc.sh", "vidsrc.me", "vidsrc.xyz", "vidsrc.net", "vidsrc.vip", "vidsrc.in", "vidsrc.su", "vidsrc.win", "vidsrc.stream",
-    "pstream.org", "autoembed.cc", "cloudnestra.com", "cloudorchestranova.com", "nextgencloudfabric.com",
+    "vidsrc.to", "vidsrc.icu", "vidsrc.cc", "vidsrc.pm", "vidsrc.pro", "vidsrc.sh", "vidsrc.me", "vidsrc.xyz", "vidsrc.net", "vidsrc.vip", "vidsrc.in", "vidsrc.su", "vidsrc.win", "vidsrc.stream",
+    "pstream.org", "autoembed.cc", "autoembed.co", "cloudnestra.com", "cloudorchestranova.com", "nextgencloudfabric.com",
     "vidfast.pro", "vidfast.vc", "vidfast.in", "vidfast.io", "vidfast.xyz", "vixsrc.to",
+    "vidplus.to", "vidora.su", "vidzee.wtf", "vidnest.fun", "nontongo.win", "hnembed.cc",
     "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "vidrock.net", "cineby.homes",
-    "vidlink.pro", "moviesapi.club", "videasy.net", "multiembed.mov", "smashystream.com", "smashy.stream",
+    "vidlink.pro", "moviesapi.club", "moviesapi.to", "videasy.net", "multiembed.mov", "smashystream.com", "smashy.stream",
     "111movies.com", "vidjoy.pro", "vidbinge.dev", "vidbinge.com",
     "drive.google.com", "docs.google.com"
 )
@@ -2948,12 +2967,16 @@ private const val OMNI_WEBVIEW_SECURITY_SHIELD_JS = """
 })();
 """
 
-private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, bridgeSecret: String): String {
+private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, bridgeSecret: String, isSeries: Boolean = false): String {
     val safeSecret = bridgeSecret.replace("'", "")
+    val isSeriesJs = if (isSeries) "true" else "false"
     return OMNI_WEBVIEW_SECURITY_SHIELD_JS + """
     (function() {
         var SESSION = $sessionToken;
         var SECRET = '$safeSecret';
+        var IS_SERIES = $isSeriesJs;
+        var lastReportedUrl = window.location.href || '';
+        var lastReportedSE = '';
         if (window.__omniCinemaSession === SESSION) return;
         window.__omniCinemaSession = SESSION;
         var resumed = false;
@@ -3175,7 +3198,149 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
 
         scrubAdOverlays();
 
+        // In-Player Next Episode & Season/Episode Switch Detection for TV Series
+        if (IS_SERIES && window.OmniCinemaBridge) {
+            function reportUrlChange(u) {
+                if (!u || typeof u !== 'string') return;
+                if (u === lastReportedUrl) return;
+                lastReportedUrl = u;
+                try {
+                    if (window.OmniCinemaBridge.onEpisodeNavigated) {
+                        window.OmniCinemaBridge.onEpisodeNavigated(SECRET, SESSION, u);
+                    }
+                } catch(e) {}
+            }
+            function reportExplicitSE(s, e) {
+                var sn = parseInt(s, 10) || 0;
+                var en = parseInt(e, 10) || 0;
+                if (sn >= 1 && sn <= 60 && en >= 1 && en <= 999) {
+                    var key = sn + ':' + en;
+                    if (key !== lastReportedSE) {
+                        lastReportedSE = key;
+                        try {
+                            if (window.OmniCinemaBridge.onEpisodeChanged) {
+                                window.OmniCinemaBridge.onEpisodeChanged(SECRET, SESSION, sn, en);
+                            }
+                        } catch(err) {}
+                    }
+                }
+            }
+            // 1. Intercept SPA History API (VidFast, Videasy, VidLink, VidPlus, PStream, VidOra, etc.)
+            try {
+                if (!window.__omniHistHooked && window.history) {
+                    window.__omniHistHooked = true;
+                    var origPush = history.pushState;
+                    var origReplace = history.replaceState;
+                    history.pushState = function() {
+                        var ret = origPush.apply(this, arguments);
+                        setTimeout(function() { reportUrlChange(window.location.href); }, 50);
+                        return ret;
+                    };
+                    history.replaceState = function() {
+                        var ret = origReplace.apply(this, arguments);
+                        setTimeout(function() { reportUrlChange(window.location.href); }, 50);
+                        return ret;
+                    };
+                    window.addEventListener('popstate', function() { reportUrlChange(window.location.href); });
+                    window.addEventListener('hashchange', function() { reportUrlChange(window.location.href); });
+                }
+            } catch(e) {}
+
+            // 2. Intercept postMessage events emitted by TV embed players (MEDIA_DATA / PLAYER_EVENT / nextEpisode)
+            try {
+                if (!window.__omniMsgHooked) {
+                    window.__omniMsgHooked = true;
+                    window.addEventListener('message', function(ev) {
+                        try {
+                            var raw = ev && ev.data;
+                            var obj = (typeof raw === 'string' && raw.charAt(0) === '{') ? JSON.parse(raw) : raw;
+                            if (!obj || typeof obj !== 'object') return;
+                            var d = obj.data && typeof obj.data === 'object' ? obj.data : obj;
+                            var s = d.season || d.seasonNumber || d.last_season_watched || d.currentSeason || obj.season || 0;
+                            var ep = d.episode || d.episodeNumber || d.last_episode_watched || d.currentEpisode || obj.episode || 0;
+                            if (s && ep) {
+                                reportExplicitSE(s, ep);
+                                return;
+                            }
+                            var evName = ((obj.type || obj.event || d.event || '') + '').toLowerCase();
+                            if (evName.indexOf('next') !== -1 && evName.indexOf('ep') !== -1) {
+                                if (window.OmniCinemaBridge.onNextEpisodeButtonClicked) {
+                                    window.OmniCinemaBridge.onNextEpisodeButtonClicked(SECRET, SESSION, 0, 0);
+                                }
+                            }
+                        } catch(err) {}
+                    });
+                }
+            } catch(e) {}
+
+            // 3. Intercept direct clicks on Next Episode or Episode Selector buttons inside the player DOM
+            try {
+                if (!window.__omniNextClickHooked) {
+                    window.__omniNextClickHooked = true;
+                    document.addEventListener('click', function(ev) {
+                        try {
+                            var el = ev.target;
+                            for (var depth = 0; el && depth < 6; depth++, el = el.parentElement) {
+                                var tag = (el.tagName || '').toUpperCase();
+                                var role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+                                var cls = ((el.className && typeof el.className === 'string') ? el.className : '').toLowerCase();
+                                var idStr = (el.id || '').toLowerCase();
+                                var aria = ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '').toLowerCase();
+                                var txt = ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim();
+                                var txtLow = txt.toLowerCase();
+                                var dataS = el.getAttribute && (el.getAttribute('data-season') || el.getAttribute('data-s'));
+                                var dataE = el.getAttribute && (el.getAttribute('data-episode') || el.getAttribute('data-ep') || el.getAttribute('data-e'));
+                                if (dataS && dataE) {
+                                    reportExplicitSE(dataS, dataE);
+                                    return;
+                                }
+                                var isInteractive = tag === 'BUTTON' || tag === 'A' || role === 'button' || cls.indexOf('btn') !== -1 || cls.indexOf('ep') !== -1 || cls.indexOf('next') !== -1;
+                                if (!isInteractive) continue;
+                                var combined = aria + ' ' + cls + ' ' + idStr + ' ' + (txtLow.length <= 45 ? txtLow : '');
+                                var isNextBtn = (combined.indexOf('next episode') !== -1) ||
+                                    (combined.indexOf('next-episode') !== -1) ||
+                                    (combined.indexOf('next_episode') !== -1) ||
+                                    (combined.indexOf('nextep') !== -1) ||
+                                    (combined.indexOf('הפרק הבא') !== -1) ||
+                                    (combined.indexOf('פרק הבא') !== -1) ||
+                                    (combined.indexOf('לפרק הבא') !== -1) ||
+                                    (txtLow === 'next ep' || txtLow === 'next episode' || txtLow === 'next >' || txtLow === 'הבא');
+                                if (isNextBtn) {
+                                    var seM = txt.match(/s(\d{1,2})\s*e(\d{1,3})/i) || txt.match(/season\s*(\d{1,2})\D+ep(?:isode)?\s*(\d{1,3})/i);
+                                    if (seM) {
+                                        window.OmniCinemaBridge.onNextEpisodeButtonClicked(SECRET, SESSION, parseInt(seM[1], 10) || 0, parseInt(seM[2], 10) || 0);
+                                    } else {
+                                        var epOnlyM = txt.match(/(?:episode|ep\.?|פרק)\s*(\d{1,3}) /i);
+                                        window.OmniCinemaBridge.onNextEpisodeButtonClicked(SECRET, SESSION, 0, epOnlyM ? (parseInt(epOnlyM[1], 10) || 0) : 0);
+                                    }
+                                    return;
+                                }
+                                if (txt.length > 0 && txt.length <= 42) {
+                                    var pickSE = txt.match(/ S(\d{1,2})\s*[:.\-]?\s*E(\d{1,3}) /i);
+                                    if (pickSE) {
+                                        reportExplicitSE(pickSE[1], pickSE[2]);
+                                        return;
+                                    }
+                                    if (dataE && parseInt(dataE, 10) > 0) {
+                                        window.OmniCinemaBridge.onNextEpisodeButtonClicked(SECRET, SESSION, 0, parseInt(dataE, 10));
+                                        return;
+                                    }
+                                }
+                            }
+                        } catch(err) {}
+                    }, true);
+                }
+            } catch(e) {}
+        }
+
         setInterval(function() {
+            if (IS_SERIES && window.OmniCinemaBridge && window.OmniCinemaBridge.onEpisodeNavigated) {
+                var curHref = window.location.href || '';
+                if (curHref && curHref !== lastReportedUrl) {
+                    lastReportedUrl = curHref;
+                    try { window.OmniCinemaBridge.onEpisodeNavigated(SECRET, SESSION, curHref); } catch(e) {}
+                }
+            }
             if (window.__omniCinemaSession !== SESSION) return;
             ticks++;
             scrubAdOverlays();
@@ -3464,6 +3629,8 @@ fun OmniBeatMovieCinemaPlayer(
     initialServerIndex: Int = 0,
     initialResumeSec: Long = 0L,
     isEn: Boolean = false,
+    seriesSeasons: List<SeriesSeason> = emptyList(),
+    onEpisodeChanged: ((Int, Int) -> Unit)? = null,
     onRequestSourceLogin: () -> Unit = {},
     onClose: () -> Unit
 ) {
@@ -3558,9 +3725,16 @@ fun OmniBeatMovieCinemaPlayer(
     val bgProbedUrls = remember(detail.movie.pageUrl) { ConcurrentHashMap<String, Boolean>() }
     var userPickedServerManually by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     val webSessionRef = remember(detail.movie.pageUrl) { AtomicInteger(1) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember(detail.movie.pageUrl) { mutableFloatStateOf(displayPrefs.defaultPlaybackSpeed) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
-    var isLandscape by remember { mutableStateOf(true) }
+    var orientationMode by remember { mutableStateOf(displayPrefs.orientationMode) }
+    val isLandscape = orientationMode != CinemaOrientationMode.PORTRAIT
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosSec by remember { mutableLongStateOf(initialResumeSec) }
+    var trackedSeasonNum by remember(detail.movie.pageUrl) { mutableIntStateOf(detail.seasonNumber) }
+    var trackedEpisodeNum by remember(detail.movie.pageUrl) { mutableIntStateOf(detail.episodeNumber) }
+    var lastEpisodeSwitchAtMs by remember(detail.movie.pageUrl) { mutableLongStateOf(0L) }
+    var isRescanningServers by remember { mutableStateOf(false) }
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isCleanScreen by remember(detail.movie.pageUrl) { mutableStateOf(false) }
@@ -3669,6 +3843,61 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
+    fun handleInPlayerEpisodeSwitch(newSeason: Int, newEpisode: Int, isButtonFallback: Boolean = false) {
+        if (!OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeMovie)) return
+        val safeS = newSeason.coerceAtLeast(1)
+        val safeE = newEpisode.coerceAtLeast(1)
+        if (safeS == trackedSeasonNum && safeE == trackedEpisodeNum) return
+        val now = System.currentTimeMillis()
+        if (isButtonFallback && (now - lastEpisodeSwitchAtMs) < 3_200L) return
+        lastEpisodeSwitchAtMs = now
+        trackedSeasonNum = safeS
+        trackedEpisodeNum = safeE
+
+        val baseSeriesTitle = activeMovie.title.substringBefore(" • עונה ").trim()
+        val baseSeriesId = activeMovie.id.replace(Regex("""_s\d+e\d+$""", RegexOption.IGNORE_CASE), "")
+        val matchedEp = seriesSeasons.firstOrNull { it.seasonNumber == safeS }
+            ?.episodes?.firstOrNull { it.episodeNumber == safeE }
+        val epTitleDisplay = matchedEp?.title?.takeIf { it.isNotBlank() } ?: "עונה $safeS • פרק $safeE"
+        val updatedMovie = activeMovie.copy(
+            id = if (baseSeriesId.isNotBlank()) "${baseSeriesId}_s${safeS}e${safeE}" else activeMovie.id,
+            title = if (baseSeriesTitle.isNotBlank()) "$baseSeriesTitle • עונה $safeS פרק $safeE" else activeMovie.title,
+            pageUrl = matchedEp?.pageUrl?.takeIf { it.isNotBlank() } ?: activeMovie.pageUrl
+        )
+        resolvedDetail = resolvedDetail.copy(
+            movie = updatedMovie,
+            seasonNumber = safeS,
+            episodeNumber = safeE
+        )
+        currentPosSec = 0L
+        durationSec = 0L
+        loopPointASec = -1L
+        loopPointBSec = -1L
+
+        // Immediately persist as the LAST WATCHED episode in SeriesStore!
+        OmniBeatSeriesStore.updateActiveEpisodeSelection(
+            context = context,
+            episodeMovie = updatedMovie,
+            newSeason = safeS,
+            newEpisode = safeE,
+            episodeTitle = epTitleDisplay,
+            episodePageUrl = matchedEp?.pageUrl.orEmpty(),
+            positionSec = 0L,
+            durationSec = 0L
+        )
+        onEpisodeChanged?.invoke(safeS, safeE)
+
+        // Refresh subtitles automatically for the new episode
+        subtitleTracks = emptyList()
+        activeSubIndex = -1
+        failedSubUrls = emptySet()
+        userManuallySelectedSub = false
+        liveDomSubCue = ""
+        publicSubsNonce++
+
+        cinemaBannerText = if (isEn) "Next Episode • S${safeS} E${safeE}" else "עבר לפרק הבא • עונה $safeS פרק $safeE"
+    }
+
     fun applyAdaptivePlan(plan: AdaptiveStreamPlan, fallbackPageUrl: String) {
         if (plan.isUnavailable) {
             tryAutoAdvanceServer(
@@ -3687,13 +3916,27 @@ fun OmniBeatMovieCinemaPlayer(
         when (plan.transport) {
             MovieStreamTransport.TURBO_PROXY_NATIVE, MovieStreamTransport.HLS_PROXY_NATIVE -> {
                 offscreenExtractPageUrl = ""
+                val safeNativeUrl = plan.playableUrl.trim()
+                val safeFallbackEmbed = plan.fallbackEmbedUrl.takeIf { it.isNotBlank() && !isSourceWebPageUrl(it, source.baseUrl) }.orEmpty()
+                if (safeNativeUrl.isBlank()) {
+                    if (safeFallbackEmbed.isNotBlank()) {
+                        nativeVideoUrl = ""
+                        activeEmbedUrl = safeFallbackEmbed
+                    } else {
+                        tryAutoAdvanceServer(
+                            reasonHe = "קישור הווידאו בשרת זה נחסם או ריק. עובר לשרת הבא...",
+                            reasonEn = "Stream URL unavailable on this server. Switching..."
+                        )
+                    }
+                    return
+                }
                 nativeHasPrepared = false
                 nativeHasRenderedVideo = false
                 isNativeBuffering = true
                 liveDomSubCue = ""
-                nativeVideoUrl = plan.playableUrl
+                nativeVideoUrl = safeNativeUrl
                 nativeVideoReferer = plan.referer.ifBlank { fallbackPageUrl }
-                activeEmbedUrl = plan.fallbackEmbedUrl.takeIf { it.isNotBlank() && !isSourceWebPageUrl(it, source.baseUrl) }.orEmpty()
+                activeEmbedUrl = safeFallbackEmbed
                 OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, plan.originalUrl, plan.referer.ifBlank { fallbackPageUrl })
                 stage = CinemaPlayerStage.NATIVE_VIDEO
             }
@@ -3756,7 +3999,7 @@ fun OmniBeatMovieCinemaPlayer(
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {
                         if (currentPosSec > 5L) {
-                            OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                            OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
                         }
                         runCatching { webViewRef?.onPause() }
                         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
@@ -3779,13 +4022,13 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    DisposableEffect(activity, isLandscape) {
+    DisposableEffect(activity, orientationMode) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        activity?.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity?.requestedOrientation = when (orientationMode) {
+            CinemaOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            CinemaOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            CinemaOrientationMode.AUTO_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             activity?.window?.attributes = activity?.window?.attributes?.apply {
@@ -3815,7 +4058,7 @@ fun OmniBeatMovieCinemaPlayer(
                 activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             }
             if (currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
             runCatching { nativeVideoViewRef?.stopPlayback() }
         }
@@ -4250,7 +4493,7 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     // Automatically stream subtitles from verified keyless sources (Wizdom API, Wizdom Stremio, OpenSubtitles v3 & REST)
-    LaunchedEffect(resolvedDetail.movie.pageUrl, resolvedDetail.imdbId, resolvedDetail.tmdbId, isFetchingDetails, publicSubsNonce) {
+    LaunchedEffect(resolvedDetail.movie.pageUrl, resolvedDetail.imdbId, resolvedDetail.tmdbId, trackedSeasonNum, trackedEpisodeNum, isFetchingDetails, publicSubsNonce) {
         if (isFetchingDetails) return@LaunchedEffect
         val imdb = resolvedDetail.imdbId
         val tmdb = resolvedDetail.tmdbId
@@ -4262,8 +4505,8 @@ fun OmniBeatMovieCinemaPlayer(
             originalTitle = resolvedDetail.originalTitle.ifBlank { resolvedDetail.movie.originalTitle },
             hebrewTitle = resolvedDetail.movie.title,
             isSeries = resolvedDetail.movie.isSeries,
-            seasonNumber = resolvedDetail.seasonNumber.coerceAtLeast(1),
-            episodeNumber = resolvedDetail.episodeNumber.coerceAtLeast(1)
+            seasonNumber = trackedSeasonNum.coerceAtLeast(1),
+            episodeNumber = trackedEpisodeNum.coerceAtLeast(1)
         ).filter { it.url !in failedSubUrls && !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(it.url) }
         if (found.isNotEmpty()) {
             val merged = (subtitleTracks + found)
@@ -4329,11 +4572,11 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, interactiveSourceMode, stage, isEmbedBuffering, currentPosSec) {
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, isScrubbing, interactiveSourceMode, stage, isEmbedBuffering, currentPosSec) {
         val hudActive = (stage == CinemaPlayerStage.NATIVE_VIDEO) ||
             (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo && !interactiveSourceMode)
         val actuallyPlaying = isPlaying && !isEmbedBuffering && !(stage == CinemaPlayerStage.CLEAN_EMBED && currentPosSec == 0L)
-        if (hudActive && controlsVisible && actuallyPlaying && !isLocked) {
+        if (hudActive && controlsVisible && actuallyPlaying && !isLocked && !isScrubbing) {
             delay(4_500L)
             controlsVisible = false
         }
@@ -4443,13 +4686,13 @@ fun OmniBeatMovieCinemaPlayer(
             runCatching {
                 if (vv.isPlaying) vv.pause()
                 isPlaying = false
-                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         } else {
             execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.pause();")
             isPlaying = false
             if (currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         }
     }
@@ -4462,7 +4705,7 @@ fun OmniBeatMovieCinemaPlayer(
                 if (vv.isPlaying) {
                     vv.pause()
                     isPlaying = false
-                    if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                    if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
                 } else {
                     vv.start()
                     isPlaying = true
@@ -4472,7 +4715,7 @@ fun OmniBeatMovieCinemaPlayer(
             execJs("window.__omniVideoCtrl && window.__omniVideoCtrl.toggle();")
             isPlaying = !isPlaying
             if (!isPlaying && currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         }
     }
@@ -4577,8 +4820,11 @@ fun OmniBeatMovieCinemaPlayer(
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 runCatching {
+                    val vv = nativeVideoViewRef
+                    val wasPlaying = vv?.isPlaying ?: isPlaying
                     nativeMediaPlayerRef?.let { mp ->
                         mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                        if (!wasPlaying && vv?.isPlaying == true) vv.pause()
                     }
                 }
             }
@@ -4633,7 +4879,18 @@ fun OmniBeatMovieCinemaPlayer(
         if (hasLoadedParsedTrack) parsedSubText else safeDomCue
     } else ""
 
-    val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken, bridgeSecret) { buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken, bridgeSecret) }
+    val isSeriesMedia = OmniBeatMoviesStore.isSeriesOrEpisodeItem(activeMovie)
+    val cleanEmbedBridgeJs = remember(initialResumeSec, embedSessionToken, bridgeSecret, isSeriesMedia) {
+        buildCleanEmbedBridgeJs(initialResumeSec, embedSessionToken, bridgeSecret, isSeries = isSeriesMedia)
+    }
+
+    // Prevent stuck 2.0x hold speed if screen is locked or server/stage changes mid-press
+    LaunchedEffect(isLocked, serverIdx, stage) {
+        if (isHold2xActive) {
+            isHold2xActive = false
+            applySpeed(preHoldSpeed)
+        }
+    }
 
     // A-B Scene Loop enforcement
     LaunchedEffect(currentPosSec, loopPointASec, loopPointBSec, isPlaying) {
@@ -4643,11 +4900,11 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     // Periodic progress auto-save heartbeat every 15s
-    LaunchedEffect(isPlaying, activeMovie.pageUrl) {
+    LaunchedEffect(isPlaying, activeMovie.pageUrl, trackedSeasonNum, trackedEpisodeNum) {
         while (isPlaying) {
             delay(15_000L)
             if (currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx)
+                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         }
     }
@@ -4705,6 +4962,10 @@ fun OmniBeatMovieCinemaPlayer(
     val latestSessionToken by rememberUpdatedState(embedSessionToken)
     val latestBridgeSecret by rememberUpdatedState(bridgeSecret)
     val latestMoviePageUrl by rememberUpdatedState(activeMovie.pageUrl)
+    val latestIsSeries by rememberUpdatedState(isSeriesMedia)
+    val latestTrackedSeason by rememberUpdatedState(trackedSeasonNum)
+    val latestTrackedEpisode by rememberUpdatedState(trackedEpisodeNum)
+    val latestSeriesSeasons by rememberUpdatedState(seriesSeasons)
 
     // SPA hydration guard: re-inject bridge JS cleanly after 1.5s & 3.5s in case an embed SPA hydrates after onPageFinished
     LaunchedEffect(safeExternalEmbedUrl, embedSessionToken, reloadNonce) {
@@ -4730,9 +4991,9 @@ fun OmniBeatMovieCinemaPlayer(
         // LAYER A: PERSISTENT SINGLE EXTERNAL PLAYER EMBED (Zero Zombie WebViews + Zero-Ad Popup Firewall)
         // ------------------------------------------------------------------
         if (stage != CinemaPlayerStage.ERROR_OR_LOGIN && stage != CinemaPlayerStage.NATIVE_VIDEO) {
-            val scaleMod = if (aspectMode != CinemaAspectMode.FIT) {
+            val scaleMod = if (aspectMode != CinemaAspectMode.FIT || displayPrefs.videoMirrorFlip) {
                 Modifier.graphicsLayer {
-                    scaleX = aspectMode.scale
+                    scaleX = aspectMode.scale * (if (displayPrefs.videoMirrorFlip) -1f else 1f)
                     scaleY = aspectMode.scale
                 }
             } else {
@@ -4860,6 +5121,45 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
+                            fun onEpisodeNavigated(secret: String, session: Int, newUrl: String) {
+                                if (secret != latestBridgeSecret) return
+                                val cleanUrl = newUrl.trim()
+                                post {
+                                    if (session != latestSessionToken || !latestIsSeries) return@post
+                                    OmniBeatEpisodeSwitchDetector.extractSeasonEpisodeFromUrl(cleanUrl)?.let { (s, e) ->
+                                        handleInPlayerEpisodeSwitch(s, e, isButtonFallback = false)
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onEpisodeChanged(secret: String, session: Int, season: Int, episode: Int) {
+                                if (secret != latestBridgeSecret) return
+                                post {
+                                    if (session != latestSessionToken || !latestIsSeries) return@post
+                                    handleInPlayerEpisodeSwitch(season, episode, isButtonFallback = false)
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onNextEpisodeButtonClicked(secret: String, session: Int, explicitSeason: Int, explicitEpisode: Int) {
+                                if (secret != latestBridgeSecret) return
+                                post {
+                                    if (session != latestSessionToken || !latestIsSeries) return@post
+                                    val (targetS, targetE) = when {
+                                        explicitSeason > 0 && explicitEpisode > 0 -> explicitSeason to explicitEpisode
+                                        explicitEpisode > 0 -> latestTrackedSeason.coerceAtLeast(1) to explicitEpisode
+                                        else -> OmniBeatEpisodeSwitchDetector.computeNextEpisode(
+                                            currentSeason = latestTrackedSeason,
+                                            currentEpisode = latestTrackedEpisode,
+                                            seasons = latestSeriesSeasons
+                                        )
+                                    }
+                                    handleInPlayerEpisodeSwitch(targetS, targetE, isButtonFallback = true)
+                                }
+                            }
+
+                            @JavascriptInterface
                             fun onServerError(secret: String, session: Int, reason: String) {
                                 if (secret != latestBridgeSecret) return
                                 val safeReason = reason.take(80).trim()
@@ -4958,7 +5258,16 @@ fun OmniBeatMovieCinemaPlayer(
                                 }
                                 if (isBlockedAdUrl(u)) return true
                                 if (request?.isForMainFrame == true) {
+                                    val sameEmbedRoot = rootDomainOf(u).isNotBlank() && rootDomainOf(u) == rootDomainOf(latestSafeEmbedUrl)
+                                    val parsedEpNav = if (latestIsSeries) OmniBeatEpisodeSwitchDetector.extractSeasonEpisodeFromUrl(u) else null
                                     if (request.hasGesture()) {
+                                        // Allow clicked in-player Next Episode / Season navigation on the SAME embed root domain!
+                                        if (latestIsSeries && sameEmbedRoot && parsedEpNav != null &&
+                                            (parsedEpNav.first != latestTrackedSeason || parsedEpNav.second != latestTrackedEpisode)
+                                        ) {
+                                            view?.post { handleInPlayerEpisodeSwitch(parsedEpNav.first, parsedEpNav.second, isButtonFallback = false) }
+                                            return false
+                                        }
                                         if (isSniffableVideoUrl(u) || u.contains("export=download", true) || u.contains("download=", true)) {
                                             val ref = request.requestHeaders?.get("Referer").orEmpty().ifBlank { latestSafeEmbedUrl.ifBlank { activeMovie.pageUrl } }
                                             OmniBeatDetectedStreamCache.recordStream(activeMovie.pageUrl, u, ref, request.requestHeaders.orEmpty())
@@ -4973,6 +5282,11 @@ fun OmniBeatMovieCinemaPlayer(
                                     // BLOCK any main-frame navigation to unknown / non-player / DooPlay domains!
                                     if (!isAllowedMainFrameTarget(u, latestSafeEmbedUrl, source.baseUrl)) {
                                         return true
+                                    }
+                                    if (latestIsSeries && parsedEpNav != null &&
+                                        (parsedEpNav.first != latestTrackedSeason || parsedEpNav.second != latestTrackedEpisode)
+                                    ) {
+                                        view?.post { handleInPlayerEpisodeSwitch(parsedEpNav.first, parsedEpNav.second, isButtonFallback = false) }
                                     }
                                 }
                                 return false
@@ -5003,6 +5317,26 @@ fun OmniBeatMovieCinemaPlayer(
                                 val acceptHdr = reqHdrs.keys.firstOrNull { it.equals("Accept", true) }?.let { reqHdrs[it] }.orEmpty().lowercase()
                                 val isGetMethod = request?.method.isNullOrBlank() || request?.method.equals("GET", ignoreCase = true)
 
+                                // Detect Next-Episode API / cross-origin iframe loads even when top URL stays unchanged!
+                                if (latestIsSeries && isGetMethod && !isStaticUiOrTrackingUrl(u) && !isLikelyRealSubtitleUrl(u)) {
+                                    val reqHost = runCatching { Uri.parse(u).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+                                    val isPlayerDomain = (rootDomainOf(u).isNotBlank() && rootDomainOf(u) == rootDomainOf(latestSafeEmbedUrl)) ||
+                                        ALLOWED_PLAYER_ROOT_HOSTS.any { h -> reqHost == h || reqHost.endsWith(".$h") }
+                                    if (isPlayerDomain && (pageFinishedAtMs > 0L && (System.currentTimeMillis() - pageFinishedAtMs) > 2_000L)) {
+                                        OmniBeatEpisodeSwitchDetector.extractSeasonEpisodeFromUrl(u)?.let { (detS, detE) ->
+                                            val curS = latestTrackedSeason
+                                            val curE = latestTrackedEpisode
+                                            if ((detS != curS || detE != curE) && (detS > 0 && detE > 0)) {
+                                                val isReasonableJump = (detS == curS && detE in (curE + 1)..(curE + 3)) ||
+                                                    (detS == curS + 1 && detE == 1) ||
+                                                    (request?.isForMainFrame == true)
+                                                if (isReasonableJump) {
+                                                    view?.post { handleInPlayerEpisodeSwitch(detS, detE, isButtonFallback = false) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (isLikelyRealSubtitleUrl(u)) {
                                     view?.post { ingestSniffedSubtitleUrl(u) }
                                 } else if (isSniffableVideoUrl(u) || hasRangeHdr || fetchDest == "video" || fetchDest == "audio") {
@@ -5141,7 +5475,16 @@ fun OmniBeatMovieCinemaPlayer(
                                 if (mainFrameErrorHit) return
                                 pageFinishedForServer = true
                                 if (pageFinishedAtMs == 0L) pageFinishedAtMs = System.currentTimeMillis()
+                                if (latestIsSeries) {
+                                    OmniBeatEpisodeSwitchDetector.extractSeasonEpisodeFromUrl(loadedUrl)?.let { (detS, detE) ->
+                                        if (detS != latestTrackedSeason || detE != latestTrackedEpisode) {
+                                            view?.post { handleInPlayerEpisodeSwitch(detS, detE, isButtonFallback = false) }
+                                        }
+                                    }
+                                }
                                 view?.evaluateJavascript(latestBridgeJs, null)
+                                if (isMuted) view?.evaluateJavascript("window.__omniVideoCtrl && window.__omniVideoCtrl.setMuted(true);", null)
+                                if (playbackSpeed != 1.0f) view?.evaluateJavascript("window.__omniVideoCtrl && window.__omniVideoCtrl.setSpeed($playbackSpeed);", null)
                             }
 
                             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -5253,6 +5596,12 @@ fun OmniBeatMovieCinemaPlayer(
                                         seekGraceUntilMs = System.currentTimeMillis() + 1_500L
                                         this@apply.seekTo((initialResumeSec * 1000L).toInt())
                                     }
+                                    if (isMuted) {
+                                        runCatching { mp.setVolume(0f, 0f) }
+                                    }
+                                    if (isMuted) {
+                                        runCatching { mp.setVolume(0f, 0f) }
+                                    }
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
                                         runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
                                     }
@@ -5303,7 +5652,7 @@ fun OmniBeatMovieCinemaPlayer(
                                 CinemaAspectMode.STRETCH -> 1.08f
                                 CinemaAspectMode.ZOOM -> 1.28f
                             }
-                            scaleX = sc
+                            scaleX = sc * (if (displayPrefs.videoMirrorFlip) -1f else 1f)
                             scaleY = sc
                         }
                 )
@@ -5465,7 +5814,13 @@ fun OmniBeatMovieCinemaPlayer(
                                 Text(if (isEn) "Switch Server" else "החלף שרת", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        IconButton(onClick = { isLandscape = !isLandscape }) {
+                        IconButton(onClick = {
+                            val nextO = orientationMode.next()
+                            orientationMode = nextO
+                            OmniBeatMoviesStore.updateDisplayPrefs(context) { it.copy(orientationMode = nextO) }
+                            gestureHudIcon = Icons.Rounded.ScreenRotation
+                            gestureHudLabel = nextO.label(isEn)
+                        }) {
                             Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White)
                         }
                     }
@@ -5715,6 +6070,18 @@ fun OmniBeatMovieCinemaPlayer(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (connectedHeadphoneName != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(accent.copy(alpha = 0.22f))
+                                .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                .clickable { showToolsSheet = true }
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                        ) {
+                            Icon(Icons.Rounded.Headphones, "Headphones", tint = accent, modifier = Modifier.size(14.dp))
+                        }
+                    }
                     if (resolvedDetail.servers.size > 1) {
                         Box(
                             modifier = Modifier
@@ -5726,7 +6093,26 @@ fun OmniBeatMovieCinemaPlayer(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Icon(Icons.Rounded.Dns, null, tint = accent, modifier = Modifier.size(14.dp))
-                                Text(if (isEn) "Servers" else "שרתים", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Servers (${resolvedDetail.servers.size})" else "שרתים (${resolvedDetail.servers.size})", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                .clickable {
+                                    userPickedServerManually = true
+                                    val nextIdx = (serverIdx + 1) % resolvedDetail.servers.size
+                                    triedServers = triedServers - nextIdx
+                                    serverIdx = nextIdx
+                                    reloadNonce++
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(Icons.Rounded.SkipNext, null, tint = accent, modifier = Modifier.size(14.dp))
+                                Text(if (isEn) "Next" else "הבא", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -5842,7 +6228,13 @@ fun OmniBeatMovieCinemaPlayer(
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.62f))
-                            .clickable { isLandscape = !isLandscape },
+                            .clickable {
+                            val nextO = orientationMode.next()
+                            orientationMode = nextO
+                            OmniBeatMoviesStore.updateDisplayPrefs(context) { it.copy(orientationMode = nextO) }
+                            gestureHudIcon = Icons.Rounded.ScreenRotation
+                            gestureHudLabel = nextO.label(isEn)
+                        },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(16.dp))
@@ -6029,7 +6421,13 @@ fun OmniBeatMovieCinemaPlayer(
                                     Icon(Icons.Rounded.Dns, "Servers", tint = Color.White)
                                 }
                             }
-                            IconButton(onClick = { isLandscape = !isLandscape }) {
+                            IconButton(onClick = {
+                                val nextO = orientationMode.next()
+                                orientationMode = nextO
+                                OmniBeatMoviesStore.updateDisplayPrefs(context) { it.copy(orientationMode = nextO) }
+                                gestureHudIcon = Icons.Rounded.ScreenRotation
+                                gestureHudLabel = nextO.label(isEn)
+                            }) {
                                 Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White)
                             }
                         }
@@ -6040,11 +6438,18 @@ fun OmniBeatMovieCinemaPlayer(
                         horizontalArrangement = Arrangement.spacedBy(34.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { seekBy(-displayPrefs.seekStepSec) },
-                            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .clickable { seekBy(-displayPrefs.seekStepSec) },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Rounded.FastRewind, "-${displayPrefs.seekStepSec}s", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Text("-${displayPrefs.seekStepSec}s", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                         IconButton(
                             onClick = { togglePlayPause() },
@@ -6057,11 +6462,18 @@ fun OmniBeatMovieCinemaPlayer(
                                 modifier = Modifier.size(38.dp)
                             )
                         }
-                        IconButton(
-                            onClick = { seekBy(displayPrefs.seekStepSec) },
-                            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .clickable { seekBy(displayPrefs.seekStepSec) },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Rounded.FastForward, "+${displayPrefs.seekStepSec}s", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Text("+${displayPrefs.seekStepSec}s", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                     }
 
@@ -6074,9 +6486,10 @@ fun OmniBeatMovieCinemaPlayer(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (durationSec > 0L) {
-                            val remainingSec = (durationSec - currentPosSec).coerceAtLeast(0L)
+                            val shownPosSec = (if (isScrubbing) scrubPosSec else currentPosSec).coerceIn(0L, durationSec)
+                            val remainingSec = (durationSec - shownPosSec).coerceAtLeast(0L)
                             val endClock = formatEstimatedEndTime(remainingSec, playbackSpeed)
-                            if (endClock.isNotBlank()) {
+                            if (endClock.isNotBlank() || loopPointASec >= 0L) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -6085,18 +6498,22 @@ fun OmniBeatMovieCinemaPlayer(
                                     Text(
                                         text = if (loopPointASec >= 0L && loopPointBSec > loopPointASec) {
                                             "A-B: ${formatCinemaTime(loopPointASec)} – ${formatCinemaTime(loopPointBSec)}"
+                                        } else if (loopPointASec >= 0L) {
+                                            "A: ${formatCinemaTime(loopPointASec)}…"
                                         } else "",
                                         color = accent,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Text(
-                                        text = if (isEn) "-${formatCinemaTime(remainingSec)} • Ends $endClock"
-                                        else "נותרו ${formatCinemaTime(remainingSec)} • מסתיים ב-$endClock",
-                                        color = Color.White.copy(alpha = 0.72f),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    if (endClock.isNotBlank()) {
+                                        Text(
+                                            text = if (isEn) "-${formatCinemaTime(remainingSec)} • Ends $endClock"
+                                            else "נותרו ${formatCinemaTime(remainingSec)} • מסתיים ב-$endClock",
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -6105,10 +6522,18 @@ fun OmniBeatMovieCinemaPlayer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(formatCinemaTime(currentPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(formatCinemaTime(shownPosSec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     Slider(
-                                        value = currentPosSec.coerceIn(0L, durationSec).toFloat(),
-                                        onValueChange = { seekTo(it.toLong()) },
+                                        value = shownPosSec.toFloat(),
+                                        onValueChange = { nextVal ->
+                                            isScrubbing = true
+                                            scrubPosSec = nextVal.toLong()
+                                        },
+                                        onValueChangeFinished = {
+                                            val target = scrubPosSec
+                                            isScrubbing = false
+                                            seekTo(target)
+                                        },
                                         valueRange = 0f..durationSec.toFloat(),
                                         colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
                                         modifier = Modifier.weight(1f)
@@ -6125,9 +6550,9 @@ fun OmniBeatMovieCinemaPlayer(
                             item {
                                 CinemaToolChip(
                                     icon = Icons.Rounded.SkipNext,
-                                    label = if (isEn) "Skip +85s" else "דלג פתיח",
+                                    label = if (isEn) "Skip +${displayPrefs.skipIntroSec}s" else "דלג פתיח (+${displayPrefs.skipIntroSec}s)",
                                     active = false,
-                                    onClick = { seekBy(85L) }
+                                    onClick = { seekBy(displayPrefs.skipIntroSec) }
                                 )
                             }
                             item {
@@ -6482,22 +6907,56 @@ fun OmniBeatMovieCinemaPlayer(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (isEn) "Switch Server (${resolvedDetail.servers.size})" else "החלפת שרת (${resolvedDetail.servers.size})",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    if (resolvedDetail.filteredServersCount > 0) {
+                    Column {
                         Text(
-                            text = if (isEn) "${resolvedDetail.filteredServersCount} filtered" else "סוננו ${resolvedDetail.filteredServersCount}",
-                            color = Color(0xFF8BE9B2),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
+                            if (isEn) "Switch Server (${resolvedDetail.servers.size})" else "החלפת שרת (${resolvedDetail.servers.size})",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
+                        if (resolvedDetail.filteredServersCount > 0) {
+                            Text(
+                                text = if (isEn) "${resolvedDetail.filteredServersCount} dead/slow filtered" else "סוננו ${resolvedDetail.filteredServersCount} שרתים לא תקינים",
+                                color = Color(0xFF8BE9B2),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    TextButton(
+                        enabled = !isRescanningServers,
+                        onClick = {
+                            scope.launch {
+                                isRescanningServers = true
+                                OmniBeatServerHealthEngine.clearHealthCache()
+                                val refreshed = OmniBeatServerHealthEngine.filterAndRankServersDetailed(
+                                    servers = resolvedDetail.servers,
+                                    referer = activeMovie.pageUrl,
+                                    sourceBaseUrl = source.baseUrl
+                                )
+                                if (refreshed.servers.isNotEmpty()) {
+                                    resolvedDetail = resolvedDetail.copy(
+                                        servers = refreshed.servers,
+                                        filteredServersCount = refreshed.filteredOutCount
+                                    )
+                                    serverIdx = serverIdx.coerceIn(0, refreshed.servers.lastIndex)
+                                }
+                                isRescanningServers = false
+                            }
+                        }
+                    ) {
+                        if (isRescanningServers) {
+                            CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                        } else {
+                            Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isEn) "Rescan" else "סרוק מחדש", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 resolvedDetail.servers.forEachIndexed { idx, srv ->
                     val sel = idx == serverIdx
+                    val srvUrlPreview = srv.directStreamUrl.ifBlank { srv.embedUrl }
+                    val latencyMs = OmniBeatServerHealthEngine.getCachedLatencyMs(srvUrlPreview)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -6514,12 +6973,12 @@ fun OmniBeatMovieCinemaPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val srvUrlPreview = srv.directStreamUrl.ifBlank { srv.embedUrl }
                         val srvOrigin = OmniBeatAdaptiveStreamRouter.classifyOrigin(srvUrlPreview, source.baseUrl, srv.isHeadlessPageExtractor)
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(srv.label, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val latTag = if (latencyMs > 0L) " • ${latencyMs}ms" else ""
                             Text(
-                                "${srvOrigin.shortTag} • ${OmniBeatAdaptiveStreamRouter.previewStrategyLabel(srvOrigin, isEn)}",
+                                "${srvOrigin.shortTag} • ${OmniBeatAdaptiveStreamRouter.previewStrategyLabel(srvOrigin, isEn)}$latTag",
                                 color = if (sel) accent else SpotifySubtle,
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -6612,9 +7071,10 @@ fun OmniBeatOfflineMoviePlayer(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var seekGraceUntilMs by remember { mutableLongStateOf(0L) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember(record.videoFilePath) { mutableFloatStateOf(displayPrefs.defaultPlaybackSpeed) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
-    var isLandscape by remember { mutableStateOf(true) }
+    var orientationMode by remember { mutableStateOf(displayPrefs.orientationMode) }
+    val isLandscape = orientationMode != CinemaOrientationMode.PORTRAIT
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isCleanScreen by remember(record.videoFilePath) { mutableStateOf(false) }
@@ -6734,13 +7194,13 @@ fun OmniBeatOfflineMoviePlayer(
         }
     }
 
-    DisposableEffect(activity, isLandscape) {
+    DisposableEffect(activity, orientationMode) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        activity?.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity?.requestedOrientation = when (orientationMode) {
+            CinemaOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            CinemaOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            CinemaOrientationMode.AUTO_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             activity?.window?.attributes = activity?.window?.attributes?.apply {
@@ -6965,8 +7425,11 @@ fun OmniBeatOfflineMoviePlayer(
         playbackSpeed = speed
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
+                val vv = videoViewRef
+                val wasPlaying = vv?.isPlaying ?: isPlaying
                 mediaPlayerRef?.let { mp ->
                     mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                    if (!wasPlaying && vv?.isPlaying == true) vv.pause()
                 }
             }
         }
@@ -6978,6 +7441,13 @@ fun OmniBeatOfflineMoviePlayer(
             MovieSubtitleParser.activeCueAt(trk.cues, currentPosSec * 1000L, subStyle.syncOffsetMs)
                 .takeUnless { MovieSubtitleParser.isThumbnailSpriteCueText(it) }
         }.orEmpty()
+    }
+
+    LaunchedEffect(isLocked) {
+        if (isLocked && isHold2xActive) {
+            isHold2xActive = false
+            applySpeed(preHoldSpeed)
+        }
     }
 
     LaunchedEffect(currentPosSec, loopPointASec, loopPointBSec, isPlaying) {
@@ -7078,7 +7548,7 @@ fun OmniBeatOfflineMoviePlayer(
                                 CinemaAspectMode.STRETCH -> 1.08f
                                 CinemaAspectMode.ZOOM -> 1.28f
                             }
-                            scaleX = sc
+                            scaleX = sc * (if (displayPrefs.videoMirrorFlip) -1f else 1f)
                             scaleY = sc
                         }
                 )
@@ -7369,7 +7839,13 @@ fun OmniBeatOfflineMoviePlayer(
                                     )
                                 }
                             }
-                            IconButton(onClick = { isLandscape = !isLandscape }) {
+                            IconButton(onClick = {
+                                val nextO = orientationMode.next()
+                                orientationMode = nextO
+                                OmniBeatMoviesStore.updateDisplayPrefs(context) { it.copy(orientationMode = nextO) }
+                                gestureHudIcon = Icons.Rounded.ScreenRotation
+                                gestureHudLabel = nextO.label(isEn)
+                            }) {
                                 Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White)
                             }
                         }
@@ -7380,14 +7856,34 @@ fun OmniBeatOfflineMoviePlayer(
                         horizontalArrangement = Arrangement.spacedBy(34.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { seekBy(-displayPrefs.seekStepSec) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
-                            Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .clickable { seekBy(-displayPrefs.seekStepSec) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Rounded.FastRewind, "-${displayPrefs.seekStepSec}s", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Text("-${displayPrefs.seekStepSec}s", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                         IconButton(onClick = { togglePlayPause() }, modifier = Modifier.size(66.dp).clip(CircleShape).background(accent)) {
                             Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = onAccent, modifier = Modifier.size(38.dp))
                         }
-                        IconButton(onClick = { seekBy(displayPrefs.seekStepSec) }, modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
-                            Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .clickable { seekBy(displayPrefs.seekStepSec) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Rounded.FastForward, "+${displayPrefs.seekStepSec}s", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Text("+${displayPrefs.seekStepSec}s", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                     }
 
@@ -7401,6 +7897,35 @@ fun OmniBeatOfflineMoviePlayer(
                     ) {
                         if (durationSec > 0L) {
                             val displaySec = (if (isScrubbing) scrubPosSec else currentPosSec).coerceIn(0L, durationSec)
+                            val remainingSec = (durationSec - displaySec).coerceAtLeast(0L)
+                            val endClock = formatEstimatedEndTime(remainingSec, playbackSpeed)
+                            if (endClock.isNotBlank() || loopPointASec >= 0L) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (loopPointASec >= 0L && loopPointBSec > loopPointASec) {
+                                            "A-B: ${formatCinemaTime(loopPointASec)} – ${formatCinemaTime(loopPointBSec)}"
+                                        } else if (loopPointASec >= 0L) {
+                                            "A: ${formatCinemaTime(loopPointASec)}…"
+                                        } else "",
+                                        color = accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (endClock.isNotBlank()) {
+                                        Text(
+                                            text = if (isEn) "-${formatCinemaTime(remainingSec)} • Ends $endClock"
+                                            else "נותרו ${formatCinemaTime(remainingSec)} • מסתיים ב-$endClock",
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(formatCinemaTime(displaySec), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
@@ -7428,9 +7953,9 @@ fun OmniBeatOfflineMoviePlayer(
                             item {
                                 CinemaToolChip(
                                     icon = Icons.Rounded.SkipNext,
-                                    label = if (isEn) "Skip +85s" else "דלג פתיח",
+                                    label = if (isEn) "Skip +${displayPrefs.skipIntroSec}s" else "דלג פתיח (+${displayPrefs.skipIntroSec}s)",
                                     active = false,
-                                    onClick = { seekBy(85L) }
+                                    onClick = { seekBy(displayPrefs.skipIntroSec) }
                                 )
                             }
                             item {
@@ -8008,7 +8533,7 @@ private fun MovieProToolsSheet(
                 Text(if (isEn) "Night Lighting & Cinema Tools" else "התאמת תאורה ללילה וכלים מתקדמים", fontSize = 17.5.sp, fontWeight = FontWeight.ExtraBold)
                 if (displayPrefs.hasActiveDisplayAdjustments()) {
                     TextButton(
-                        onClick = { onApplyPreset(CinemaLightingPreset.STANDARD); onUpdateDisplayPrefs { it.copy(autoNightSchedule = false, audioBoostPercent = 100) } },
+                        onClick = { onApplyPreset(CinemaLightingPreset.STANDARD); onUpdateDisplayPrefs { it.copy(autoNightSchedule = false, audioBoostPercent = 100, videoMirrorFlip = false) } },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(if (isEn) "Reset" else "איפוס", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -8427,7 +8952,7 @@ private fun MovieProToolsSheet(
                 }
             }
 
-            // 5. Custom Quick-Seek Step & Sleep Timer
+            // 5. Custom Quick-Seek Step, Skip Intro, Default Speed, Orientation & Mirror Flip
             Text(if (isEn) "Double-Tap & Skip Step" else "קפיצת זמן בדילוג מהיר", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(5L, 10L, 15L, 30L)) { sec ->
@@ -8437,6 +8962,59 @@ private fun MovieProToolsSheet(
                         label = { Text("${sec}s", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     )
                 }
+            }
+
+            Text(if (isEn) "Skip Intro Duration" else "אורך דילוג פתיח", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(60L, 85L, 90L, 120L)) { sec ->
+                    FilterChip(
+                        selected = displayPrefs.skipIntroSec == sec,
+                        onClick = { onUpdateDisplayPrefs { it.copy(skipIntroSec = sec) } },
+                        label = { Text("+${sec}s", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    )
+                }
+            }
+
+            Text(if (isEn) "Default Playback Speed" else "מהירות ניגון ברירת מחדל", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(0.75f, 1.0f, 1.25f, 1.5f)) { sp ->
+                    FilterChip(
+                        selected = kotlin.math.abs(displayPrefs.defaultPlaybackSpeed - sp) < 0.01f,
+                        onClick = { onUpdateDisplayPrefs { it.copy(defaultPlaybackSpeed = sp) } },
+                        label = { Text("${sp}x", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    )
+                }
+            }
+
+            Text(if (isEn) "Screen Orientation" else "כיוון מסך", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            val orientModes = remember { CinemaOrientationMode.values().toList() }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(orientModes, key = { "ori_${it.name}" }) { om ->
+                    FilterChip(
+                        selected = displayPrefs.orientationMode == om,
+                        onClick = { onUpdateDisplayPrefs { it.copy(orientationMode = om) } },
+                        label = { Text(om.label(isEn), fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(if (isEn) "Horizontal Mirror Flip" else "היפוך תמונה אופקי (מראה)", color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Text(if (isEn) "Flip video horizontally for projection/mirroring" else "הופך את הווידאו לרוחב לצפייה במראה או הקרנה", color = SpotifySubtle, fontSize = 10.5.sp)
+                }
+                Switch(
+                    checked = displayPrefs.videoMirrorFlip,
+                    onCheckedChange = { on -> onUpdateDisplayPrefs { it.copy(videoMirrorFlip = on) } }
+                )
             }
 
             Text(if (isEn) "Sleep Timer" else "טיימר כיבוי אוטומטי", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
