@@ -2133,7 +2133,7 @@ private fun TapBpmMatcherPanel(
 }
 
 // =========================================================================
-// TOOL 5: LYRICS & SONG QUOTE CARD STUDIO (NATIVE 1080x1350 PNG GENERATOR)
+// TOOL 5: LYRICS SHEET & QUOTE CARD STUDIO (NATIVE HIGH-RES PNG GENERATOR WITH OMNIBEAT VECTOR LOGO)
 // =========================================================================
 private data class QuoteCardTheme(
     val id: String,
@@ -2141,7 +2141,8 @@ private data class QuoteCardTheme(
     val nameEn: String,
     val startColor: Long,
     val endColor: Long,
-    val accentColor: Long
+    val accentColor: Long,
+    val isLight: Boolean = false
 )
 
 @Composable
@@ -2155,18 +2156,47 @@ private fun QuoteCardStudioPanel(
     val seedTrack by SonifyCoolLabController.seedTrackForQuote.collectAsState()
     val activeTrack = seedTrack ?: state.currentTrack ?: state.likedTracks.firstOrNull()
 
-    val themes = remember {
-        listOf(
-            QuoteCardTheme("emerald", "ברקת לילה", "Midnight Emerald", 0xFF064E3B, 0xFF0A0F14, 0xFF4ADE80),
-            QuoteCardTheme("sunset", "שקיעה", "Sunset Coral", 0xFF9A3412, 0xFF1F1016, 0xFFFB923C),
-            QuoteCardTheme("cyber", "סייבר ניאון", "Cyber Neon", 0xFF3B0764, 0xFF090D16, 0xFFE879F9),
-            QuoteCardTheme("ocean", "אוקיינוס", "Deep Ocean", 0xFF0C4A6E, 0xFF080D16, 0xFF38BDF8),
-            QuoteCardTheme("gold", "זהב אובסידיאן", "Obsidian Gold", 0xFF422006, 0xFF0C0A09, 0xFFFACC15),
-            QuoteCardTheme("rose", "ארגמן", "Crimson Rose", 0xFF881337, 0xFF14090E, 0xFFFB7185)
-        )
+    val themes = remember(state.dynamicAccentColor) {
+        buildList {
+            if (state.dynamicAccentColor != 0L) {
+                val baseArgb = state.dynamicAccentColor.toInt()
+                val hsv = FloatArray(3)
+                android.graphics.Color.colorToHSV(baseArgb, hsv)
+                val darkStart = android.graphics.Color.HSVToColor(
+                    255,
+                    floatArrayOf(hsv[0], hsv[1].coerceIn(0.32f, 0.85f), hsv[2].coerceIn(0.28f, 0.46f))
+                )
+                val darkEnd = android.graphics.Color.HSVToColor(
+                    255,
+                    floatArrayOf(hsv[0], (hsv[1] * 0.72f).coerceIn(0.18f, 0.65f), 0.08f)
+                )
+                val brightAcc = android.graphics.Color.HSVToColor(
+                    255,
+                    floatArrayOf(hsv[0], hsv[1].coerceIn(0.42f, 0.90f), 0.96f)
+                )
+                add(
+                    QuoteCardTheme(
+                        id = "song_dynamic",
+                        nameHe = "צבע השיר",
+                        nameEn = "Song Color",
+                        startColor = darkStart.toLong() and 0xFFFFFFFFL,
+                        endColor = darkEnd.toLong() and 0xFFFFFFFFL,
+                        accentColor = brightAcc.toLong() and 0xFFFFFFFFL
+                    )
+                )
+            }
+            add(QuoteCardTheme("emerald", "ברקת לילה", "Midnight Emerald", 0xFF064E3B, 0xFF0A0F14, 0xFF4ADE80))
+            add(QuoteCardTheme("paper", "דף מילים לבן", "Editorial White", 0xFFF8F6F1, 0xFFEAE6DC, 0xFF141418, isLight = true))
+            add(QuoteCardTheme("sunset", "שקיעה", "Sunset Coral", 0xFF9A3412, 0xFF1F1016, 0xFFFB923C))
+            add(QuoteCardTheme("cyber", "סייבר ניאון", "Cyber Neon", 0xFF3B0764, 0xFF090D16, 0xFFE879F9))
+            add(QuoteCardTheme("ocean", "אוקיינוס", "Deep Ocean", 0xFF0C4A6E, 0xFF080D16, 0xFF38BDF8))
+            add(QuoteCardTheme("gold", "זהב אובסידיאן", "Obsidian Gold", 0xFF422006, 0xFF0C0A09, 0xFFFACC15))
+            add(QuoteCardTheme("rose", "ארגמן", "Crimson Rose", 0xFF881337, 0xFF14090E, 0xFFFB7185))
+        }
     }
 
-    var selectedTheme by remember { mutableStateOf(themes.first()) }
+    var selectedThemeId by remember(activeTrack?.id) { mutableStateOf(themes.first().id) }
+    val selectedTheme = themes.firstOrNull { it.id == selectedThemeId } ?: themes.first()
     var selectedLyricIndices by remember(activeTrack?.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var quoteText by remember(activeTrack?.id) {
         val defaultLine = state.lyrics
@@ -2178,13 +2208,19 @@ private fun QuoteCardStudioPanel(
         mutableStateOf(defaultLine)
     }
     var isRendering by remember { mutableStateOf(false) }
+    var isExportingFullSheet by remember { mutableStateOf(false) }
+
+    val hasFullLyricsForTrack = state.lyrics.isNotEmpty() && activeTrack?.id == state.currentTrack?.id
+    val cardTextColor = if (selectedTheme.isLight) Color(0xFF121216) else Color.White
+    val cardSubTextColor = if (selectedTheme.isLight) Color(0xFF3A3A44) else Color.White.copy(alpha = 0.76f)
+    val previewMarkStyle = if (selectedTheme.isLight) OmniBeatMonoMarkStyle.SOLID_INVERTED else OmniBeatMonoMarkStyle.GLASS_OUTLINE
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Live Styled Quote Card Preview
+        // Live Styled Quote / Lyrics Card Preview
         item {
             Surface(
                 shape = RoundedCornerShape(26.dp),
@@ -2197,7 +2233,11 @@ private fun QuoteCardStudioPanel(
                             listOf(Color(selectedTheme.startColor), Color(selectedTheme.endColor))
                         )
                     )
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
+                    .border(
+                        1.dp,
+                        if (selectedTheme.isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f),
+                        RoundedCornerShape(26.dp)
+                    )
             ) {
                 Column(
                     modifier = Modifier.padding(22.dp),
@@ -2218,7 +2258,7 @@ private fun QuoteCardStudioPanel(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = activeTrack?.title ?: if (isEn) "Your Track" else "השיר שלך",
-                                color = Color.White,
+                                color = cardTextColor,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
@@ -2226,17 +2266,26 @@ private fun QuoteCardStudioPanel(
                             )
                             Text(
                                 text = activeTrack?.artist ?: "OmniBeat",
-                                color = Color.White.copy(alpha = 0.76f),
+                                color = cardSubTextColor,
                                 fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        androidx.compose.foundation.Canvas(modifier = Modifier.size(28.dp)) {
+                            drawOmniBeatVectorMarkMonochrome(
+                                isLightBackground = selectedTheme.isLight,
+                                style = previewMarkStyle,
+                                primaryColor = Color(selectedTheme.startColor),
+                                secondaryColor = Color(selectedTheme.endColor),
+                                accentColor = Color(selectedTheme.accentColor)
                             )
                         }
                     }
 
                     Text(
                         text = quoteText.ifBlank { if (isEn) "Write your quote below..." else "כתוב ציטוט או בחר שורות למטה..." },
-                        color = Color.White,
+                        color = cardTextColor,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.ExtraBold,
                         lineHeight = 29.sp
@@ -2249,10 +2298,24 @@ private fun QuoteCardStudioPanel(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Icon(Icons.Rounded.GraphicEq, null, tint = Color(selectedTheme.accentColor), modifier = Modifier.size(16.dp))
-                            Text("OMNIBEAT", color = Color(selectedTheme.accentColor), fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+                            androidx.compose.foundation.Canvas(modifier = Modifier.size(18.dp)) {
+                                drawOmniBeatVectorMarkMonochrome(
+                                    isLightBackground = selectedTheme.isLight,
+                                    style = previewMarkStyle,
+                                    primaryColor = Color(selectedTheme.startColor),
+                                    secondaryColor = Color(selectedTheme.endColor),
+                                    accentColor = Color(selectedTheme.accentColor)
+                                )
+                            }
+                            Text(
+                                "OMNIBEAT",
+                                color = Color(selectedTheme.accentColor),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.4.sp
+                            )
                         }
                         Box(
                             modifier = Modifier
@@ -2278,11 +2341,11 @@ private fun QuoteCardStudioPanel(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(Brush.linearGradient(listOf(Color(th.startColor), Color(th.endColor))))
-                            .clickable { selectedTheme = th }
+                            .clickable { selectedThemeId = th.id }
                     ) {
                         Text(
                             text = if (isEn) th.nameEn else th.nameHe,
-                            color = Color.White,
+                            color = if (th.isLight) Color(0xFF121216) else Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -2304,22 +2367,21 @@ private fun QuoteCardStudioPanel(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
-                    focusedBorderColor = Color(selectedTheme.accentColor),
+                    focusedBorderColor = if (selectedTheme.isLight) Color.White else Color(selectedTheme.accentColor),
                     unfocusedBorderColor = Color.White.copy(alpha = 0.2f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
-        // Save & Share Buttons
+        // Save & Share Quote Card + Export Full Lyrics Sheet Buttons
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            val primaryBtnBg = if (selectedTheme.isLight) Color.White else Color(selectedTheme.accentColor)
+            val primaryBtnFg = Color.Black
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
-                        if (isRendering || quoteText.isBlank()) return@Button
+                        if (isRendering || isExportingFullSheet || quoteText.isBlank()) return@Button
                         isRendering = true
                         scope.launch {
                             val uri = renderAndSaveQuoteCardPng(
@@ -2330,38 +2392,87 @@ private fun QuoteCardStudioPanel(
                             )
                             isRendering = false
                             if (uri != null) {
-                                vm.notifyStatus(if (isEn) "Saved PNG card to Gallery!" else "כרטיסיית הציטוט נשמרה בגלריה!")
+                                vm.notifyStatus(if (isEn) "Saved PNG card to Gallery!" else "כרטיסיית המילים נשמרה בגלריה!")
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "image/png"
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, if (isEn) "Share Quote Card" else "שתף כרטיסיית ציטוט"))
+                                    context.startActivity(Intent.createChooser(shareIntent, if (isEn) "Share Lyrics Card" else "שתף כרטיסיית מילים"))
                                 }
                             } else {
                                 vm.notifyStatus(if (isEn) "Could not save image" else "לא ניתן היה לשמור את התמונה")
                             }
                         }
                     },
-                    enabled = !isRendering && quoteText.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(selectedTheme.accentColor), contentColor = Color.Black),
+                    enabled = !isRendering && !isExportingFullSheet && quoteText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryBtnBg, contentColor = primaryBtnFg),
                     shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
                     if (isRendering) {
-                        CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                        CircularProgressIndicator(color = primaryBtnFg, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                     } else {
                         Icon(Icons.Rounded.Share, null, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isEn) "Save & Share PNG" else "שמור ושתף תמונה (PNG)", fontWeight = FontWeight.ExtraBold)
+                        Text(if (isEn) "Save & Share Lyrics Card (PNG)" else "שמור ושתף כרטיסיית ציטוט (PNG)", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+
+                if (hasFullLyricsForTrack) {
+                    OutlinedButton(
+                        onClick = {
+                            if (isRendering || isExportingFullSheet) return@OutlinedButton
+                            isExportingFullSheet = true
+                            scope.launch {
+                                val allLines = state.lyrics.map { it.text.trim() }.filter { it.isNotBlank() }
+                                val uri = renderAndSaveFullLyricsSheetPng(
+                                    context = context,
+                                    track = activeTrack,
+                                    lyricLines = allLines,
+                                    theme = selectedTheme
+                                )
+                                isExportingFullSheet = false
+                                if (uri != null) {
+                                    vm.notifyStatus(if (isEn) "Full lyrics sheet saved to Gallery!" else "דף המילים המלא נשמר בגלריה!")
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, if (isEn) "Share Full Lyrics Sheet" else "שתף דף מילים מלא"))
+                                    }
+                                } else {
+                                    vm.notifyStatus(if (isEn) "Could not export lyrics sheet" else "לא ניתן היה לייצא את דף המילים")
+                                }
+                            }
+                        },
+                        enabled = !isRendering && !isExportingFullSheet,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.2.dp, primaryBtnBg.copy(alpha = 0.72f)),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        if (isExportingFullSheet) {
+                            CircularProgressIndicator(color = primaryBtnBg, strokeWidth = 2.2.dp, modifier = Modifier.size(18.dp))
+                        } else {
+                            Icon(Icons.Rounded.Description, null, tint = primaryBtnBg, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Export Full Lyrics Sheet (${state.lyrics.size} lines)" else "ייצא דף מילים מלא (${state.lyrics.size} שורות)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
         }
 
         // Pick lines directly from current track's synced lyrics (if available)
-        if (state.lyrics.isNotEmpty() && activeTrack?.id == state.currentTrack?.id) {
+        if (hasFullLyricsForTrack) {
             item {
                 Text(
                     text = if (isEn) "Tap lines from song lyrics (up to 4):" else "או בחר עד 4 שורות מתוך מילות השיר:",
@@ -2373,7 +2484,7 @@ private fun QuoteCardStudioPanel(
             itemsIndexed(state.lyrics.take(60)) { idx, line ->
                 val picked = idx in selectedLyricIndices
                 Surface(
-                    color = if (picked) Color(selectedTheme.accentColor).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f),
+                    color = if (picked) (if (selectedTheme.isLight) Color.White.copy(alpha = 0.20f) else Color(selectedTheme.accentColor).copy(alpha = 0.22f)) else Color.White.copy(alpha = 0.05f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                         val next = if (picked) {
@@ -2400,6 +2511,45 @@ private fun QuoteCardStudioPanel(
     }
 }
 
+private fun loadTrackArtworkForExport(context: Context, track: Track?): Bitmap? {
+    return track?.let { t ->
+        val localFile: File? = OfflineArtworkStore.getLocalArtworkFile(context, t.id)
+        localFile?.takeIf { it.exists() && it.length() > 256L }?.let { BitmapFactory.decodeFile(it.absolutePath) }
+            ?: t.artworkUrl.takeIf { it.startsWith("http") }?.let { url ->
+                runCatching {
+                    val conn = URL(url).openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 6_000
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                    }
+                    conn.getInputStream().use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+            }
+    }
+}
+
+private fun saveExportBitmapToGallery(context: Context, bmp: Bitmap, fileName: String): Uri? {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OmniBeat")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val resolver = context.applicationContext.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    resolver.openOutputStream(uri)?.use { out ->
+        bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    return uri
+}
+
 private suspend fun renderAndSaveQuoteCardPng(
     context: Context,
     track: Track?,
@@ -2411,6 +2561,10 @@ private suspend fun renderAndSaveQuoteCardPng(
         val h = 1350
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        val isLight = theme.isLight
+        val primaryInk = if (isLight) android.graphics.Color.rgb(18, 18, 22) else android.graphics.Color.WHITE
+        val secondaryInk = if (isLight) android.graphics.Color.argb(190, 28, 28, 36) else android.graphics.Color.argb(200, 255, 255, 255)
+        val markStyle = if (isLight) OmniBeatMonoMarkStyle.SOLID_INVERTED else OmniBeatMonoMarkStyle.GLASS_OUTLINE
 
         // 1. Sleek Gradient Background
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2426,32 +2580,18 @@ private suspend fun renderAndSaveQuoteCardPng(
         // 2. Subtle Elevated Glass Inner Card
         val cardRect = RectF(72f, 96f, w - 72f, h - 96f)
         val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(46, 255, 255, 255)
+            color = if (isLight) android.graphics.Color.argb(215, 255, 255, 255) else android.graphics.Color.argb(46, 255, 255, 255)
         }
         canvas.drawRoundRect(cardRect, 56f, 56f, cardPaint)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 3f
-            color = android.graphics.Color.argb(65, 255, 255, 255)
+            color = if (isLight) android.graphics.Color.argb(38, 16, 16, 22) else android.graphics.Color.argb(65, 255, 255, 255)
         }
         canvas.drawRoundRect(cardRect, 56f, 56f, borderPaint)
 
-        // 3. Load Artwork Thumbnail (offline cache first, then network)
-        val artBmp: Bitmap? = track?.let { t ->
-            val localFile: File? = OfflineArtworkStore.getLocalArtworkFile(context, t.id)
-            localFile?.takeIf { it.exists() && it.length() > 256L }?.let { BitmapFactory.decodeFile(it.absolutePath) }
-                ?: t.artworkUrl.takeIf { it.startsWith("http") }?.let { url ->
-                    runCatching {
-                        val conn = URL(url).openConnection().apply {
-                            connectTimeout = 5_000
-                            readTimeout = 6_000
-                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
-                        }
-                        conn.getInputStream().use { BitmapFactory.decodeStream(it) }
-                    }.getOrNull()
-                }
-        }
-
+        // 3. Load Artwork Thumbnail
+        val artBmp = loadTrackArtworkForExport(context, track)
         val padX = 132f
         val artTop = 166f
         val artSize = 156f
@@ -2467,27 +2607,38 @@ private suspend fun renderAndSaveQuoteCardPng(
             if (scaled !== artBmp) scaled.recycle()
         }
 
-        // 4. Track Title & Artist
+        // 4. Track Title, Artist & Adapted Vector OmniBeat Emblem (Top-Right)
         val textLeft = if (artBmp != null) padX + artSize + 36f else padX
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
+            color = primaryInk
             textSize = 44f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(200, 255, 255, 255)
+            color = secondaryInk
             textSize = 34f
         }
-        val titleStr = (track?.title ?: "OmniBeat").take(34)
-        val artistStr = (track?.artist ?: "").take(38)
+        val titleStr = (track?.title ?: "OmniBeat").take(28)
+        val artistStr = (track?.artist ?: "").take(34)
         canvas.drawText(titleStr, textLeft, artTop + 66f, titlePaint)
         if (artistStr.isNotBlank()) {
             canvas.drawText(artistStr, textLeft, artTop + 120f, artistPaint)
         }
+        drawOmniBeatVectorMarkMonochromeNative(
+            canvas = canvas,
+            cx = w - padX - 42f,
+            cy = artTop + 76f,
+            radius = 40f,
+            isLightBackground = isLight,
+            style = markStyle,
+            primaryColorArgb = theme.startColor.toInt(),
+            secondaryColorArgb = theme.endColor.toInt(),
+            accentColorArgb = theme.accentColor.toInt()
+        )
 
         // 5. Quote / Lyrics Body (StaticLayout handles RTL Hebrew & multiline cleanly!)
         val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
+            color = primaryInk
             textSize = if (quote.length > 120) 54f else 66f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -2504,37 +2655,191 @@ private suspend fun renderAndSaveQuoteCardPng(
         layout.draw(canvas)
         canvas.restore()
 
-        // 6. Accent Footer Branding
+        // 6. Adapted Footer Branding with New Monochrome OmniBeat Vector Logo
+        val footerCy = h - 178f
+        drawOmniBeatVectorMarkMonochromeNative(
+            canvas = canvas,
+            cx = padX + 26f,
+            cy = footerCy,
+            radius = 26f,
+            isLightBackground = isLight,
+            style = markStyle,
+            primaryColorArgb = theme.startColor.toInt(),
+            secondaryColorArgb = theme.endColor.toInt(),
+            accentColorArgb = theme.accentColor.toInt()
+        )
         val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = theme.accentColor.toInt()
-            textSize = 36f
+            textSize = 34f
             letterSpacing = 0.14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("OMNIBEAT", padX, h - 166f, accentPaint)
-        val barRect = RectF(w - padX - 140f, h - 184f, w - padX, h - 172f)
+        canvas.drawText("OMNIBEAT", padX + 70f, footerCy + 12f, accentPaint)
+        val barRect = RectF(w - padX - 140f, footerCy - 6f, w - padX, footerCy + 6f)
         canvas.drawRoundRect(barRect, 6f, 6f, accentPaint)
 
-        // 7. Save to Gallery via MediaStore (zero permissions on Android 10+, zero FileProvider needed!)
-        val fileName = "Sonify_Quote_${System.currentTimeMillis()}.png"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OmniBeat")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
+        val uri = saveExportBitmapToGallery(context, bmp, "OmniBeat_Lyrics_Card_${System.currentTimeMillis()}.png")
+        bmp.recycle()
+        uri
+    }.getOrNull()
+}
+
+private suspend fun renderAndSaveFullLyricsSheetPng(
+    context: Context,
+    track: Track?,
+    lyricLines: List<String>,
+    theme: QuoteCardTheme
+): Uri? = withContext(Dispatchers.IO) {
+    runCatching {
+        if (lyricLines.isEmpty()) return@runCatching null
+        val w = 1080
+        val padX = 112f
+        val bodyWidth = (w - (padX * 2f).toInt()).coerceAtLeast(400)
+        val isLight = theme.isLight
+        val primaryInk = if (isLight) android.graphics.Color.rgb(18, 18, 22) else android.graphics.Color.WHITE
+        val secondaryInk = if (isLight) android.graphics.Color.argb(190, 28, 28, 36) else android.graphics.Color.argb(200, 255, 255, 255)
+        val markStyle = if (isLight) OmniBeatMonoMarkStyle.SOLID_INVERTED else OmniBeatMonoMarkStyle.GLASS_OUTLINE
+
+        val bodyText = lyricLines.take(120).joinToString("\n")
+        val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = primaryInk
+            textSize = when {
+                lyricLines.size > 65 -> 34f
+                lyricLines.size > 38 -> 38f
+                else -> 44f
             }
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val resolver = context.applicationContext.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
-        resolver.openOutputStream(uri)?.use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+        val bodyLayout = StaticLayout.Builder
+            .obtain(bodyText, 0, bodyText.length, lyricPaint, bodyWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(16f, 1.0f)
+            .build()
+
+        val headerBottom = 380f
+        val footerHeight = 190f
+        val totalHeight = (headerBottom + bodyLayout.height + footerHeight).toInt().coerceIn(1350, 6400)
+
+        val bmp = Bitmap.createBitmap(w, totalHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        // 1. Background
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), totalHeight.toFloat(),
+                theme.startColor.toInt(),
+                theme.endColor.toInt(),
+                Shader.TileMode.CLAMP
+            )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+        canvas.drawRect(0f, 0f, w.toFloat(), totalHeight.toFloat(), bgPaint)
+
+        // 2. Crisp Sheet Card
+        val cardRect = RectF(56f, 64f, w - 56f, totalHeight - 64f)
+        canvas.drawRoundRect(
+            cardRect, 48f, 48f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight) android.graphics.Color.argb(228, 255, 255, 255) else android.graphics.Color.argb(42, 255, 255, 255)
+            }
+        )
+        canvas.drawRoundRect(
+            cardRect, 48f, 48f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                color = if (isLight) android.graphics.Color.argb(38, 16, 16, 22) else android.graphics.Color.argb(62, 255, 255, 255)
+            }
+        )
+
+        // 3. Header: Artwork + Song Title/Artist + New Monochrome Vector OmniBeat Logo
+        val artBmp = loadTrackArtworkForExport(context, track)
+        val artTop = 128f
+        val artSize = 148f
+        if (artBmp != null) {
+            val scaled = Bitmap.createScaledBitmap(artBmp, artSize.toInt(), artSize.toInt(), true)
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(RectF(padX, artTop, padX + artSize, artTop + artSize), 24f, 24f, android.graphics.Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clipPath)
+            canvas.drawBitmap(scaled, padX, artTop, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            canvas.restore()
+            if (scaled !== artBmp) scaled.recycle()
         }
+
+        val textLeft = if (artBmp != null) padX + artSize + 32f else padX
+        canvas.drawText(
+            (track?.title ?: "OmniBeat").take(30),
+            textLeft,
+            artTop + 62f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = primaryInk
+                textSize = 42f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+        )
+        val artistStr = (track?.artist ?: "").take(36)
+        if (artistStr.isNotBlank()) {
+            canvas.drawText(
+                artistStr,
+                textLeft,
+                artTop + 112f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = secondaryInk
+                    textSize = 32f
+                }
+            )
+        }
+        drawOmniBeatVectorMarkMonochromeNative(
+            canvas = canvas,
+            cx = w - padX - 40f,
+            cy = artTop + 74f,
+            radius = 38f,
+            isLightBackground = isLight,
+            style = markStyle,
+            primaryColorArgb = theme.startColor.toInt(),
+            secondaryColorArgb = theme.endColor.toInt(),
+            accentColorArgb = theme.accentColor.toInt()
+        )
+
+        // Divider line beneath header
+        canvas.drawLine(
+            padX, 326f, w - padX, 326f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight) android.graphics.Color.argb(38, 16, 16, 22) else android.graphics.Color.argb(60, 255, 255, 255)
+                strokeWidth = 2.5f
+            }
+        )
+
+        // 4. Full Lyrics Body
+        canvas.save()
+        canvas.translate(padX, headerBottom)
+        bodyLayout.draw(canvas)
+        canvas.restore()
+
+        // 5. Footer with Adapted Monochrome OmniBeat Vector Logo
+        val footerCy = totalHeight - 130f
+        drawOmniBeatVectorMarkMonochromeNative(
+            canvas = canvas,
+            cx = padX + 24f,
+            cy = footerCy,
+            radius = 24f,
+            isLightBackground = isLight,
+            style = markStyle,
+            primaryColorArgb = theme.startColor.toInt(),
+            secondaryColorArgb = theme.endColor.toInt(),
+            accentColorArgb = theme.accentColor.toInt()
+        )
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.accentColor.toInt()
+            textSize = 32f
+            letterSpacing = 0.14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("OMNIBEAT • LYRICS", padX + 64f, footerCy + 11f, accentPaint)
+        canvas.drawRoundRect(RectF(w - padX - 120f, footerCy - 5f, w - padX, footerCy + 5f), 5f, 5f, accentPaint)
+
+        val uri = saveExportBitmapToGallery(context, bmp, "OmniBeat_Lyrics_Sheet_${System.currentTimeMillis()}.png")
         bmp.recycle()
         uri
     }.getOrNull()
