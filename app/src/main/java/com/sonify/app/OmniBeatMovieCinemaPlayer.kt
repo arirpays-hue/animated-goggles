@@ -129,20 +129,38 @@ private fun isGoogleDriveEmbedUrl(url: String): Boolean {
         url.contains("docs.google.com", ignoreCase = true)
 }
 
+private fun needsCloudOrChallengeCookies(url: String): Boolean {
+    val low = url.lowercase()
+    return isGoogleDriveEmbedUrl(low) ||
+        low.contains("dropbox.com") || low.contains("onedrive.live.com") || low.contains("1drv.ms") ||
+        low.contains("gofile.io") || low.contains("pixeldrain.com") || low.contains("mediafire.com") ||
+        low.contains("ok.ru") || low.contains("vimeo.com") || low.contains("dailymotion.com") ||
+        low.contains("vidsrc") || low.contains("vidfast") || low.contains("pstream") ||
+        low.contains("autoembed") || low.contains("videasy") || low.contains("vidlink") ||
+        low.contains("rivestream") || low.contains("cloudnestra")
+}
+
 private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
     val isDrive = isGoogleDriveEmbedUrl(targetUrl)
-    runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, isDrive) }
+    val allowCrossDomainCookies = needsCloudOrChallengeCookies(targetUrl)
+    runCatching {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(wv, allowCrossDomainCookies)
+    }
+    // Strip Android WebView's `; wv)` token from UA so legitimate WAF/Cloudflare rules don't falsely trigger bot checks!
+    val cleanMobileUa = DooPlayMoviesRepository.MOBILE_UA.replace("; wv)", ")")
     wv.settings.apply {
         textZoom = 100
         setSupportZoom(false)
         builtInZoomControls = false
         displayZoomControls = false
-        cacheMode = if (isDrive) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
-        databaseEnabled = isDrive
+        cacheMode = if (allowCrossDomainCookies) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+        databaseEnabled = allowCrossDomainCookies
         // On Google Drive /preview, Desktop Chrome UA + 1:1 CSS viewport prevents Drive's broken oversized mobile touch pills!
         useWideViewPort = !isDrive
         loadWithOverviewMode = !isDrive
-        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else DooPlayMoviesRepository.MOBILE_UA
+        userAgentString = if (isDrive) DRIVE_DESKTOP_UA else cleanMobileUa
     }
     if (isDrive) {
         wv.setInitialScale(0)
@@ -173,7 +191,12 @@ private val ALLOWED_PLAYER_ROOT_HOSTS = listOf(
     "rivestream.org", "embed.su", "2embed.cc", "2embed.skin", "vidrock.ru", "vidrock.net", "cineby.homes",
     "vidlink.pro", "moviesapi.club", "moviesapi.to", "videasy.net", "multiembed.mov", "smashystream.com", "smashy.stream",
     "111movies.com", "vidjoy.pro", "vidbinge.dev", "vidbinge.com",
-    "drive.google.com", "docs.google.com", "drive.usercontent.google.com", "youtube.googleapis.com"
+    "drive.google.com", "docs.google.com", "drive.usercontent.google.com", "youtube.googleapis.com",
+    "dropbox.com", "dl.dropboxusercontent.com", "onedrive.live.com", "1drv.ms",
+    "pixeldrain.com", "gofile.io", "mediafire.com", "disk.yandex.ru", "disk.yandex.com", "yadi.sk", "archive.org",
+    "vimeo.com", "player.vimeo.com", "streamable.com", "ok.ru", "odnoklassniki.ru", "dailymotion.com", "dai.ly", "rumble.com",
+    "filemoon.sx", "filemoon.to", "streamwish.to", "voe.sx", "mixdrop.ag", "streamtape.com",
+    "challenges.cloudflare.com"
 )
 
 private fun isBlockedAdUrl(url: String): Boolean {
@@ -304,7 +327,33 @@ private const val OMNI_WEBVIEW_SECURITY_SHIELD_JS = """
 (function() {
     if (window.__omniSecShieldInstalled) return;
     window.__omniSecShieldInstalled = true;
-    try { window.open = function() { return null; }; } catch(e) {}
+    // 1. Authentic browser fingerprint shim (reduces false-positive bot checks on legitimate streaming hosts)
+    try {
+        Object.defineProperty(navigator, 'webdriver', { get: function() { return false; }, configurable: true });
+    } catch(e) {}
+    try {
+        if (!navigator.languages || navigator.languages.length === 0) {
+            Object.defineProperty(navigator, 'languages', { get: function() { return ['he-IL', 'he', 'en-US', 'en']; }, configurable: true });
+        }
+    } catch(e) {}
+    try {
+        if (!window.chrome) { window.chrome = { runtime: {}, app: {} }; }
+    } catch(e) {}
+    // 2. Neutralize anti-adblock detection flags so streams never show "Disable AdBlock" nags
+    try {
+        window.canRunAds = true;
+        window.isAdBlockActive = false;
+        window.adblock = false;
+        window.adBlockEnabled = false;
+        window.DisableDevtool = function() {};
+    } catch(e) {}
+    // 3. Block popups & popunders
+    try {
+        window.open = function() {
+            try { if (window.__omniReportAdBlocked) window.__omniReportAdBlocked(); } catch(err) {}
+            return null;
+        };
+    } catch(e) {}
     try {
         window.alert = function() {};
         window.confirm = function() { return false; };
@@ -414,21 +463,112 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             }
         } catch(e) {}
 
+        var lastBotState = '';
+        window.__omniReportAdBlocked = function() {
+            try {
+                if (window.OmniCinemaBridge && window.OmniCinemaBridge.onAdBlocked) {
+                    window.OmniCinemaBridge.onAdBlocked(SECRET);
+                }
+            } catch(e) {}
+        };
+
+        function injectCosmeticAdShieldCss(doc) {
+            if (!doc || doc.getElementById('__omni_adblock_css')) return;
+            try {
+                var hostLow = (doc.location && doc.location.hostname || '').toLowerCase();
+                if (hostLow.indexOf('drive.google.com') !== -1 || hostLow.indexOf('docs.google.com') !== -1 || hostLow.indexOf('cloudflare') !== -1) return;
+                var st = doc.createElement('style');
+                st.id = '__omni_adblock_css';
+                st.textContent =
+                    'ins.adsbygoogle, [id*="popunder" i], [class*="popunder" i], [id*="ad-overlay" i], [class*="ad-overlay" i], ' +
+                    '[class*="ad-banner" i], [id*="ad-banner" i], [class*="sticky-ad" i], [class*="floating-ad" i], ' +
+                    '[class*="adblock-modal" i], [id*="adblock-modal" i], [class*="anti-adblock" i], [id*="anti-adblock" i], ' +
+                    '.ima-ad-container, .jw-ad-label, .vjs-ad-overlay, a[target="_blank"][style*="fixed"] ' +
+                    '{ display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }';
+                (doc.head || doc.documentElement).appendChild(st);
+            } catch(e) {}
+        }
+
+        function autoSkipVideoAds() {
+            try {
+                var docs = collectDocs();
+                for (var d = 0; d < docs.length; d++) {
+                    var doc = docs[d];
+                    // 1. Auto-click standard Skip Ad / Close Ad Overlay buttons
+                    var skipSelectors = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .jw-skip, .vjs-skip-ad-button, [class*="skip-ad" i], [id*="skip-ad" i], [class*="ad-skip" i], [class*="ad-close" i], [aria-label*="Skip Ad" i]';
+                    var skipBtns = doc.querySelectorAll(skipSelectors);
+                    for (var s = 0; s < skipBtns.length; s++) {
+                        var b = skipBtns[s];
+                        var r = b.getBoundingClientRect();
+                        if (r.width > 4 && r.height > 4) {
+                            try { b.click(); window.__omniReportAdBlocked(); } catch(e) {}
+                        }
+                    }
+                    // 2. Fast-forward & mute short ad <video> elements inside ad containers (VAST / IMA / pre-roll)
+                    var adContainers = doc.querySelectorAll('.ima-ad-container, .ad-showing, .vjs-ad-playing, .jw-flag-ads, [class*="preroll" i], [class*="vast-ad" i]');
+                    for (var c = 0; c < adContainers.length; c++) {
+                        var adVids = adContainers[c].querySelectorAll('video');
+                        for (var av = 0; av < adVids.length; av++) {
+                            var vAd = adVids[av];
+                            if (isFinite(vAd.duration) && vAd.duration > 0 && vAd.duration <= 95 && vAd.currentTime < vAd.duration - 0.3) {
+                                try {
+                                    vAd.muted = true;
+                                    vAd.currentTime = vAd.duration;
+                                    window.__omniReportAdBlocked();
+                                } catch(e) {}
+                            }
+                        }
+                    }
+                }
+            } catch(e) {}
+        }
+
+        function detectBotChallenge() {
+            try {
+                var titleLow = (document.title || '').toLowerCase();
+                var bodyLow = ((document.body && document.body.innerText) ? document.body.innerText : '').toLowerCase();
+                var hasTurnstile = !!document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha"], iframe[src*="recaptcha"], .cf-turnstile, #cf-turnstile, .g-recaptcha, .h-captcha');
+                var isCfAuto = titleLow.indexOf('just a moment') !== -1 ||
+                    titleLow.indexOf('attention required') !== -1 ||
+                    titleLow.indexOf('ddos-guard') !== -1 ||
+                    bodyLow.indexOf('checking your browser') !== -1 ||
+                    bodyLow.indexOf('checking if the site connection is secure') !== -1 ||
+                    bodyLow.indexOf('please wait while we verify') !== -1;
+                var isHumanCheck = hasTurnstile ||
+                    bodyLow.indexOf('verify you are human') !== -1 ||
+                    bodyLow.indexOf('confirm you are human') !== -1 ||
+                    bodyLow.indexOf('complete the security check') !== -1 ||
+                    bodyLow.indexOf('i am not a robot') !== -1;
+                if (isHumanCheck) return 'interactive';
+                if (isCfAuto) return 'auto';
+            } catch(e) {}
+            return '';
+        }
+
         function scrubAdOverlays() {
             try {
                 var hostLow = (location.hostname || '').toLowerCase();
-                if (hostLow.indexOf('drive.google.com') !== -1 || hostLow.indexOf('docs.google.com') !== -1 || hostLow.indexOf('googleusercontent.com') !== -1) {
+                if (hostLow.indexOf('drive.google.com') !== -1 || hostLow.indexOf('docs.google.com') !== -1 || hostLow.indexOf('googleusercontent.com') !== -1 || hostLow.indexOf('cloudflare') !== -1) {
                     return;
                 }
-                var badEls = document.querySelectorAll('ins.adsbygoogle, [id*="popunder" i], [class*="popunder" i], [id*="ad-overlay" i], [class*="ad-overlay" i], a[target="_blank"][style*="fixed"]');
+                var docs = collectDocs();
+                for (var d = 0; d < docs.length; d++) {
+                    injectCosmeticAdShieldCss(docs[d]);
+                }
+                var removedAny = 0;
+                var badEls = document.querySelectorAll('ins.adsbygoogle, [id*="popunder" i], [class*="popunder" i], [id*="ad-overlay" i], [class*="ad-overlay" i], [class*="adblock-modal" i], [id*="adblock-modal" i], [class*="anti-adblock" i], a[target="_blank"][style*="fixed"]');
                 for (var i = 0; i < badEls.length; i++) {
                     badEls[i].remove();
+                    removedAny++;
                 }
                 var tinyFrames = document.querySelectorAll('iframe');
                 for (var tf = 0; tf < tinyFrames.length; tf++) {
+                    var fSrc = (tinyFrames[tf].src || '').toLowerCase();
+                    if (fSrc.indexOf('cloudflare') !== -1 || fSrc.indexOf('captcha') !== -1) continue;
                     var tr = tinyFrames[tf].getBoundingClientRect();
                     if ((tr.width > 0 && tr.width <= 3 && tr.height > 0 && tr.height <= 3) || tinyFrames[tf].style.display === 'none') {
                         tinyFrames[tf].remove();
+                        removedAny++;
                     }
                 }
                 // Remove invisible click-trap full-screen overlays covering the player
@@ -440,15 +580,19 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                     if (node.querySelector('video, iframe, button, input, svg')) continue;
                     var cs = window.getComputedStyle(node);
                     var z = parseInt(cs.zIndex || '0', 10);
-                    if (z >= 9999) {
+                    if (z >= 999) {
                         var rect = node.getBoundingClientRect();
                         var txt = (node.innerText || '').trim();
-                        if (rect.width >= vw * 0.7 && rect.height >= vh * 0.7 && txt.length < 4) {
+                        var op = parseFloat(cs.opacity || '1');
+                        if (rect.width >= vw * 0.65 && rect.height >= vh * 0.65 && (txt.length < 4 || op < 0.08)) {
                             node.style.pointerEvents = 'none';
                             node.style.display = 'none';
+                            removedAny++;
                         }
                     }
                 }
+                if (removedAny > 0) window.__omniReportAdBlocked();
+                autoSkipVideoAds();
             } catch(e) {}
         }
 
@@ -930,6 +1074,20 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             ticks++;
             scrubAdOverlays();
 
+            var botState = detectBotChallenge();
+            if (botState !== lastBotState) {
+                lastBotState = botState;
+                try {
+                    if (window.OmniCinemaBridge && window.OmniCinemaBridge.onBotChallengeState) {
+                        window.OmniCinemaBridge.onBotChallengeState(SECRET, SESSION, botState);
+                    }
+                } catch(e) {}
+            }
+            if (botState) {
+                // Do not treat an active security/bot verification interstitial as a dead server or blank page!
+                return;
+            }
+
             if (!reportedError && window.OmniCinemaBridge) {
                 var err = detectDeadServerError();
                 if (err) {
@@ -1328,6 +1486,7 @@ fun OmniBeatMovieCinemaPlayer(
     var controlsVisible by remember { mutableStateOf(true) }
     var isCleanScreen by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     var interactiveSourceMode by remember { mutableStateOf(false) }
+    var botChallengeState by remember(detail.movie.pageUrl) { mutableStateOf("") }
     var isTranslatingSub by remember { mutableStateOf(false) }
     var translateSubPct by remember { mutableIntStateOf(0) }
     var sleepRemainingMin by remember { mutableIntStateOf(0) }
@@ -1893,6 +2052,7 @@ fun OmniBeatMovieCinemaPlayer(
         lastVerifiedEmbedUrl = ""
         mainFrameErrorHit = false
         pageFinishedForServer = false
+        botChallengeState = ""
         lastAutoAdvancedServer = -1
         val nextSession = webSessionRef.incrementAndGet()
         embedSessionToken = nextSession
@@ -1964,7 +2124,7 @@ fun OmniBeatMovieCinemaPlayer(
                 }
             } else {
                 delay(11_000L)
-                if (stage == CinemaPlayerStage.EXTRACTING && serverIdx == watchedIdx && embedSessionToken == watchedSession && activeEmbedUrl.isNotBlank()) {
+                if (stage == CinemaPlayerStage.EXTRACTING && serverIdx == watchedIdx && embedSessionToken == watchedSession && activeEmbedUrl.isNotBlank() && botChallengeState.isBlank()) {
                     tryAutoAdvanceServer(
                         reasonHe = "השרת לא הגיב בזמן. עובר אוטומטית לשרת הבא...",
                         reasonEn = "Server timed out. Switching automatically...",
@@ -2947,6 +3107,40 @@ fun OmniBeatMovieCinemaPlayer(
                             }
 
                             @JavascriptInterface
+                            fun onAdBlocked(secret: String) {
+                                if (secret != latestBridgeSecret) return
+                                OmniBeatSecurityGuard.recordBlocked()
+                            }
+
+                            @JavascriptInterface
+                            fun onBotChallengeState(secret: String, session: Int, challengeType: String) {
+                                if (secret != latestBridgeSecret) return
+                                val cleanType = challengeType.trim().lowercase()
+                                post {
+                                    if (session != webSessionRef.get() || stage == CinemaPlayerStage.NATIVE_VIDEO) return@post
+                                    botChallengeState = cleanType
+                                    when (cleanType) {
+                                        "auto" -> {
+                                            extractorStatusText = if (isEn) "Verifying server connection..." else "מאמת חיבור מול השרת..."
+                                        }
+                                        "interactive" -> {
+                                            // Surface the verification checkbox cleanly so user can tap once if required
+                                            if (stage == CinemaPlayerStage.EXTRACTING && latestSafeEmbedUrl.isNotBlank()) {
+                                                lastVerifiedEmbedUrl = latestSafeEmbedUrl
+                                                stage = CinemaPlayerStage.CLEAN_EMBED
+                                            }
+                                            interactiveSourceMode = true
+                                        }
+                                        "" -> {
+                                            if (interactiveSourceMode && hasActiveEmbedVideo) {
+                                                interactiveSourceMode = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
                             fun onServerError(secret: String, session: Int, reason: String) {
                                 if (secret != latestBridgeSecret) return
                                 val safeReason = reason.take(80).trim()
@@ -3089,8 +3283,8 @@ fun OmniBeatMovieCinemaPlayer(
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
                                 if (isBlockedAdUrl(u)) {
-                                    if (u.contains("disable-devtool", true) || u.contains("devtool-detect", true)) {
-                                        val noopJs = "window.DisableDevtool=function(){};".toByteArray(Charsets.UTF_8)
+                                    if (OmniBeatSecurityGuard.isAntiAdblockOrDevtoolUrl(u)) {
+                                        val noopJs = "window.canRunAds=true;window.isAdBlockActive=false;window.adblock=false;window.adBlockEnabled=false;window.DisableDevtool=function(){};".toByteArray(Charsets.UTF_8)
                                         return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(noopJs))
                                     }
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -4192,6 +4386,35 @@ fun OmniBeatMovieCinemaPlayer(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = !isCleanScreen && stage == CinemaPlayerStage.CLEAN_EMBED && botChallengeState == "interactive",
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp, start = 18.dp, end = 18.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xEE141824))
+                    .border(1.dp, accent.copy(alpha = 0.78f), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.VerifiedUser, null, tint = accent, modifier = Modifier.size(16.dp))
+                Text(
+                    text = if (isEn) "One-tap server check — tap the box to resume"
+                    else "אימות שרת חד-פעמי — סמן את התיבה והסרט ימשיך אוטומטית",
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         AnimatedVisibility(
             visible = !isCleanScreen && cinemaBannerText != null,
             enter = fadeIn(),
