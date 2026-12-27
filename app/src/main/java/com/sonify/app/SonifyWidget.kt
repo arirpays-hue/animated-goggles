@@ -1,5 +1,7 @@
 package com.sonify.app
 
+import android.app.Activity
+import android.app.Application
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -1067,7 +1069,7 @@ object OmniBeatDynamicAppIcon {
     private const val PLAY_ALIAS_CLASS = "com.sonify.app.LauncherPlayAlias"
     private const val PAUSE_ALIAS_CLASS = "com.sonify.app.LauncherPauseAlias"
     private const val CINEMA_ALIAS_CLASS = "com.sonify.app.LauncherCinemaAlias"
-    private const val BG_ON_STOP_DELAY_MS = 280L
+    private const val BG_ON_STOP_DELAY_MS = 220L
     private const val PLAY_DEBOUNCE_MS = 450L
     private const val PAUSE_DEBOUNCE_MS = 2000L
 
@@ -1077,11 +1079,39 @@ object OmniBeatDynamicAppIcon {
 
     private var pendingRunnable: Runnable? = null
     private var pendingTargetMode: AppIconMode? = null
+    @Volatile private var lifecycleRegistered: Boolean = false
     @Volatile private var appInForeground: Boolean = false
     @Volatile private var desiredMode: AppIconMode = AppIconMode.PLAY
     @Volatile private var lastAppliedMode: AppIconMode? = null
     @Volatile private var cinemaPlayerMounted: Boolean = false
     @Volatile private var cinemaModeActive: Boolean = false
+
+    private fun ensureLifecycleRegistered(context: Context) {
+        if (lifecycleRegistered) return
+        val app = context.applicationContext as? Application ?: return
+        synchronized(this) {
+            if (lifecycleRegistered) return
+            lifecycleRegistered = true
+            app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: Activity) {
+                    if (activity.javaClass.simpleName == "OmniBeatLauncherEntryActivity") return
+                    onAppForegroundChanged(activity, inForeground = true)
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    if (activity.javaClass.simpleName == "OmniBeatLauncherEntryActivity") return
+                    if (activity.isChangingConfigurations) return
+                    onAppForegroundChanged(activity, inForeground = false)
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {}
+            })
+        }
+    }
 
     private fun isBlockedFromSwitchingTo(targetMode: AppIconMode): Boolean {
         // Never disrupt an active background movie download with PackageManager alias toggles.
@@ -1094,6 +1124,7 @@ object OmniBeatDynamicAppIcon {
 
     fun onCinemaPlayerEntered(context: Context) {
         val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             cinemaPlayerMounted = true
             cinemaModeActive = true
@@ -1109,11 +1140,23 @@ object OmniBeatDynamicAppIcon {
     }
 
     fun onCinemaPlayerResumed(context: Context) {
-        onCinemaPlayerEntered(context)
+        val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
+        synchronized(this) {
+            appInForeground = true
+            cinemaPlayerMounted = true
+            cinemaModeActive = true
+            WidgetActionBridge.markMusicPausedForCinema()
+            desiredMode = AppIconMode.CINEMA
+            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRunnable = null
+            pendingTargetMode = null
+        }
     }
 
     fun onCinemaPlayerBackgrounded(context: Context) {
         val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             cinemaModeActive = true
             WidgetActionBridge.markMusicPausedForCinema()
@@ -1121,16 +1164,29 @@ object OmniBeatDynamicAppIcon {
             if (!appInForeground && !isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
                 if (pendingRunnable != null && pendingTargetMode == AppIconMode.CINEMA) return
                 scheduleApplyLocked(appCtx, AppIconMode.CINEMA, BG_ON_STOP_DELAY_MS)
-            } else {
-                pendingRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingRunnable = null
-                pendingTargetMode = null
+            }
+        }
+    }
+
+    fun onCinemaPlayerStopped(context: Context) {
+        val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
+        synchronized(this) {
+            appInForeground = false
+            cinemaPlayerMounted = true
+            cinemaModeActive = true
+            WidgetActionBridge.markMusicPausedForCinema()
+            desiredMode = AppIconMode.CINEMA
+            if (!isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
+                if (pendingRunnable != null && pendingTargetMode == AppIconMode.CINEMA) return
+                scheduleApplyLocked(appCtx, AppIconMode.CINEMA, BG_ON_STOP_DELAY_MS)
             }
         }
     }
 
     fun onCinemaPlayerClosed(context: Context? = null) {
         val appCtx = context?.applicationContext
+        if (appCtx != null) ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             cinemaPlayerMounted = false
             cinemaModeActive = false
@@ -1174,15 +1230,20 @@ object OmniBeatDynamicAppIcon {
 
     fun onAppForegroundChanged(context: Context, inForeground: Boolean) {
         val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             appInForeground = inForeground
-            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingRunnable = null
-            pendingTargetMode = null
+            if (inForeground) {
+                pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingRunnable = null
+                pendingTargetMode = null
+                return
+            }
 
-            val targetMode = desiredMode
-            val needsSync = (lastAppliedMode != targetMode) || targetMode != AppIconMode.PAUSE
-            if (!inForeground && needsSync && !isBlockedFromSwitchingTo(targetMode)) {
+            val targetMode = if (cinemaModeActive) AppIconMode.CINEMA else desiredMode
+            desiredMode = targetMode
+            if (pendingRunnable != null && pendingTargetMode == targetMode) return
+            if (!isBlockedFromSwitchingTo(targetMode)) {
                 scheduleApplyLocked(appCtx, targetMode, BG_ON_STOP_DELAY_MS)
             }
         }
@@ -1190,9 +1251,10 @@ object OmniBeatDynamicAppIcon {
 
     fun flushPendingIfBackground(context: Context) {
         val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             if (appInForeground) return
-            val targetMode = desiredMode
+            val targetMode = if (cinemaModeActive) AppIconMode.CINEMA else desiredMode
             if (isBlockedFromSwitchingTo(targetMode)) return
             scheduleApplyLocked(appCtx, targetMode, BG_ON_STOP_DELAY_MS)
         }
@@ -1200,6 +1262,7 @@ object OmniBeatDynamicAppIcon {
 
     fun syncPlaybackState(context: Context, isPlaying: Boolean) {
         val appCtx = context.applicationContext
+        ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             // While Cinema mode is active (movie/series open & user hasn't pressed Play on the widget),
             // keep the Cinema video icon instead of letting music/widget heartbeats overwrite it!
@@ -1230,6 +1293,21 @@ object OmniBeatDynamicAppIcon {
         }
     }
 
+    private fun componentExists(pm: PackageManager, comp: ComponentName): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getActivityInfo(
+                    comp,
+                    PackageManager.ComponentInfoFlags.of(PackageManager.MATCH_DISABLED_COMPONENTS.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getActivityInfo(comp, PackageManager.MATCH_DISABLED_COMPONENTS)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     private fun isAliasEnabled(state: Int, defaultEnabled: Boolean): Boolean {
         return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
             (defaultEnabled && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
@@ -1246,17 +1324,12 @@ object OmniBeatDynamicAppIcon {
             if (isBlockedFromSwitchingTo(targetMode)) return
             runCatching {
                 val pm = appCtx.packageManager
-                val playComponent = ComponentName(appCtx, PLAY_ALIAS_CLASS)
-                val pauseComponent = ComponentName(appCtx, PAUSE_ALIAS_CLASS)
-                val cinemaComponent = ComponentName(appCtx, CINEMA_ALIAS_CLASS)
+                val playComponent = ComponentName(appCtx.packageName, PLAY_ALIAS_CLASS)
+                val pauseComponent = ComponentName(appCtx.packageName, PAUSE_ALIAS_CLASS)
+                val cinemaComponent = ComponentName(appCtx.packageName, CINEMA_ALIAS_CLASS)
 
-                // Verify core aliases exist in AndroidManifest before toggling
-                pm.getActivityInfo(playComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
-                pm.getActivityInfo(pauseComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
-                val hasCinemaAlias = runCatching {
-                    pm.getActivityInfo(cinemaComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
-                    true
-                }.getOrDefault(false)
+                if (!componentExists(pm, playComponent) || !componentExists(pm, pauseComponent)) return
+                val hasCinemaAlias = componentExists(pm, cinemaComponent)
 
                 // Safe fallback to PLAY if AndroidManifest hasn't registered LauncherCinemaAlias yet
                 val effectiveMode = if (targetMode == AppIconMode.CINEMA && !hasCinemaAlias) {
