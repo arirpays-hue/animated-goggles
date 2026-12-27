@@ -1076,7 +1076,7 @@ fun OmniBeatSeriesHubScreen(
                     langLabel = detected.shortTag,
                     embedUrl = if (detected != MovieStreamOrigin.DIRECT_VIDEO) cleanUrl else "",
                     directStreamUrl = if (detected == MovieStreamOrigin.DIRECT_VIDEO) cleanUrl else "",
-                    isHeadlessPageExtractor = (detected == MovieStreamOrigin.WEBSITE_PAGE)
+                    isHeadlessPageExtractor = false
                 )
                 onPauseMusicIfPlaying()
                 activePlayerServerIdx = 0
