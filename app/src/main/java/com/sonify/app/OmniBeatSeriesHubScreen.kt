@@ -105,8 +105,10 @@ fun OmniBeatSeriesHubScreen(
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
 
+    val displayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
+    var showSeriesSettingsSheet by remember { mutableStateOf(false) }
     var catalogFilter by remember { mutableStateOf(CatalogFilterState()) }
 
     var showAiRecommender by remember { mutableStateOf(false) }
@@ -562,6 +564,25 @@ fun OmniBeatSeriesHubScreen(
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
                         Icon(Icons.Rounded.Dns, contentDescription = "Sources", tint = SpotifyWhite)
+                    }
+                    Box {
+                        IconButton(onClick = { showSeriesSettingsSheet = true }) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = if (isEn) "Series Settings" else "הגדרות סרטים וסדרות",
+                                tint = if (displayPrefs.movieDataSaverEnabled) Color(0xFF2ED573) else SpotifyWhite
+                            )
+                        }
+                        if (displayPrefs.movieDataSaverEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 10.dp, end = 10.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF2ED573))
+                            )
+                        }
                     }
                 }
             }
@@ -1140,6 +1161,16 @@ fun OmniBeatSeriesHubScreen(
             transientBanner = if (isEn) "Deleted from device" else "הפרק נמחק מהמכשיר"
         }
     )
+
+    if (showSeriesSettingsSheet) {
+        MoviesHubSettingsSheet(
+            displayPrefs = displayPrefs,
+            isEn = isEn,
+            onApplyPreset = { preset -> OmniBeatMoviesStore.applyLightingPreset(context, preset) },
+            onUpdateDisplayPrefs = { transform -> OmniBeatMoviesStore.updateDisplayPrefs(context, transform) },
+            onDismiss = { showSeriesSettingsSheet = false }
+        )
+    }
 }
 
 @Composable
