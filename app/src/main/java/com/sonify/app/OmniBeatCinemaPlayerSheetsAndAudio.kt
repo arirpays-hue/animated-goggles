@@ -661,10 +661,11 @@ internal fun CinemaHeadphoneMediaSessionEffect(
                     }
                     Lifecycle.Event.ON_RESUME -> {
                         isHostResumed = true
+                        val resumeAm = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                         mediaSessionRef.value?.let { sess ->
                             runCatching {
                                 sess.isActive = true
-                                sess.setPlaybackState(buildPlaybackState(isLivePlaybackActive(am), latestPosSec, latestSpeed))
+                                sess.setPlaybackState(buildPlaybackState(isLivePlaybackActive(resumeAm), latestPosSec, latestSpeed))
                             }
                         }
                     }
@@ -678,13 +679,14 @@ internal fun CinemaHeadphoneMediaSessionEffect(
 
     LaunchedEffect(mediaSessionRef.value, isHostResumed, isPlaying, playbackSpeed, currentPosSec / 3L, displayPrefs.headphoneGesturesEnabled) {
         val sess = mediaSessionRef.value ?: return@LaunchedEffect
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         runCatching {
             if (!isHostResumed) {
                 sess.setPlaybackState(buildPlaybackState(false, currentPosSec, 0f))
                 sess.isActive = false
             } else {
                 if (!sess.isActive) sess.isActive = true
-                sess.setPlaybackState(buildPlaybackState(isPlaying, currentPosSec, playbackSpeed))
+                sess.setPlaybackState(buildPlaybackState(isLivePlaybackActive(am), currentPosSec, playbackSpeed))
             }
         }
     }
@@ -699,7 +701,7 @@ internal fun CinemaHeadphoneMediaSessionEffect(
             if (!isHostResumed) break
             runCatching {
                 if (!sess.isActive) sess.isActive = true
-                sess.setPlaybackState(buildPlaybackState(latestIsPlaying, latestPosSec, latestSpeed))
+                sess.setPlaybackState(buildPlaybackState(isLivePlaybackActive(am), latestPosSec, latestSpeed))
                 latestOnDeviceChanged(detectConnectedHeadphoneLabel(am))
             }
         }
