@@ -330,6 +330,10 @@ object WidgetActionBridge {
 
     fun isMusicPlayingNow(): Boolean = lastPlaying
 
+    internal fun markMusicPausedForCinema() {
+        lastPlaying = false
+    }
+
     internal fun shouldAllowToggleBroadcast(): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (now - lastToggleBroadcastMs < 250L) return false
@@ -1027,31 +1031,42 @@ class SonifyWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         when (intent.action) {
-            ACTION_PREV -> WidgetActionBridge.onPrev?.invoke() ?: wakeAppIfDead(context)
+            ACTION_PREV -> {
+                OmniBeatDynamicAppIcon.onExternalWidgetMusicAction()
+                WidgetActionBridge.onPrev?.invoke() ?: wakeAppIfDead(context)
+            }
             ACTION_PLAY_PAUSE -> {
                 if (WidgetActionBridge.shouldAllowToggleBroadcast()) {
+                    OmniBeatDynamicAppIcon.onExternalWidgetMusicAction()
                     WidgetActionBridge.onPlayPause?.invoke() ?: wakeAppIfDead(context)
                 }
             }
-            ACTION_NEXT -> WidgetActionBridge.onNext?.invoke() ?: wakeAppIfDead(context)
+            ACTION_NEXT -> {
+                OmniBeatDynamicAppIcon.onExternalWidgetMusicAction()
+                WidgetActionBridge.onNext?.invoke() ?: wakeAppIfDead(context)
+            }
             ACTION_LIKE -> WidgetActionBridge.onLike?.invoke() ?: wakeAppIfDead(context)
         }
     }
 }
 
 /**
- * Crash-safe Dynamic Home-Screen App Icon Manager (Play <-> Pause):
+ * Crash-safe 3-State Dynamic Home-Screen App Icon Manager (Play <-> Pause <-> Cinema Video):
  * - NEVER toggles launcher aliases while OmniBeat is in the foreground (zero foreground kill/crash!).
- * - When music starts/pauses inside the app, records the desired icon state and applies it smoothly
- *   once the user returns to the Home Screen (MainActivity.onStop).
- * - When toggled from the Home-Screen Widget or Notification in the background, updates live
- *   with asymmetric debouncing (450ms on Play, 2000ms on Pause) so track skips never flicker.
+ * - PLAY (LauncherPlayAlias): Idle state (no music playing, no movie/series streaming).
+ * - PAUSE (LauncherPauseAlias): Music actively playing (from app or Home-Screen Widget).
+ * - CINEMA (LauncherCinemaAlias): Movie/Series Cinema player active/streaming (video camera icon).
+ * - Tapping Play/Next/Prev on the Home-Screen Widget overrides Cinema mode so background music
+ *   immediately switches the icon to PAUSE (||). Returning to an open movie re-arms CINEMA mode.
  * - Executes PackageManager calls serially on a background thread and always enables the target
- *   alias BEFORE disabling the previous alias (with DONT_KILL_APP) to keep shortcuts intact.
+ *   alias BEFORE disabling the previous aliases (with DONT_KILL_APP) to keep shortcuts intact.
  */
 object OmniBeatDynamicAppIcon {
+    enum class AppIconMode { PLAY, PAUSE, CINEMA }
+
     private const val PLAY_ALIAS_CLASS = "com.sonify.app.LauncherPlayAlias"
     private const val PAUSE_ALIAS_CLASS = "com.sonify.app.LauncherPauseAlias"
+    private const val CINEMA_ALIAS_CLASS = "com.sonify.app.LauncherCinemaAlias"
     private const val BG_ON_STOP_DELAY_MS = 280L
     private const val PLAY_DEBOUNCE_MS = 450L
     private const val PAUSE_DEBOUNCE_MS = 2000L
@@ -1061,34 +1076,99 @@ object OmniBeatDynamicAppIcon {
     private val pmLock = Any()
 
     private var pendingRunnable: Runnable? = null
-    private var pendingTargetPlaying: Boolean? = null
+    private var pendingTargetMode: AppIconMode? = null
     @Volatile private var appInForeground: Boolean = false
-    @Volatile private var desiredShowPauseIcon: Boolean = false
-    @Volatile private var lastAppliedPlaying: Boolean? = null
+    @Volatile private var desiredMode: AppIconMode = AppIconMode.PLAY
+    @Volatile private var lastAppliedMode: AppIconMode? = null
+    @Volatile private var cinemaPlayerMounted: Boolean = false
+    @Volatile private var cinemaModeActive: Boolean = false
 
-    private fun isBlockedFromSwitchingTo(@Suppress("UNUSED_PARAMETER") showPauseIcon: Boolean): Boolean {
+    private fun isBlockedFromSwitchingTo(targetMode: AppIconMode): Boolean {
         // Never disrupt an active background movie download with PackageManager alias toggles.
-        // Note: foreground protection is already enforced via `appInForeground`, so we MUST NOT block
-        // based on `showMoviesHub` / `showSeriesHub` (those remain true when the user leaves the app
-        // while a movie/series is open and then starts playing music from the home-screen widget!).
-        return OmniBeatMovieDownloadManager.hasActiveDownloads()
+        if (OmniBeatMovieDownloadManager.hasActiveDownloads()) return true
+        // While Cinema mode is active (movie/series player open and widget hasn't started music),
+        // prevent spurious/stale music ticks from flipping the icon to PAUSE (||).
+        if (targetMode == AppIconMode.PAUSE && cinemaModeActive) return true
+        return false
     }
 
-    private fun scheduleApplyLocked(appCtx: Context, targetPlaying: Boolean, delayMs: Long) {
+    fun onCinemaPlayerEntered(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(this) {
+            cinemaPlayerMounted = true
+            cinemaModeActive = true
+            WidgetActionBridge.markMusicPausedForCinema()
+            desiredMode = AppIconMode.CINEMA
+            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRunnable = null
+            pendingTargetMode = null
+            if (!appInForeground && !isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
+                scheduleApplyLocked(appCtx, AppIconMode.CINEMA, BG_ON_STOP_DELAY_MS)
+            }
+        }
+    }
+
+    fun onCinemaPlayerResumed(context: Context) {
+        onCinemaPlayerEntered(context)
+    }
+
+    fun onCinemaPlayerBackgrounded(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(this) {
+            cinemaModeActive = true
+            WidgetActionBridge.markMusicPausedForCinema()
+            desiredMode = AppIconMode.CINEMA
+            if (!appInForeground && !isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
+                if (pendingRunnable != null && pendingTargetMode == AppIconMode.CINEMA) return
+                scheduleApplyLocked(appCtx, AppIconMode.CINEMA, BG_ON_STOP_DELAY_MS)
+            } else {
+                pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingRunnable = null
+                pendingTargetMode = null
+            }
+        }
+    }
+
+    fun onCinemaPlayerClosed(context: Context? = null) {
+        val appCtx = context?.applicationContext
+        synchronized(this) {
+            cinemaPlayerMounted = false
+            cinemaModeActive = false
+            val nextMode = if (WidgetActionBridge.isMusicPlayingNow()) AppIconMode.PAUSE else AppIconMode.PLAY
+            desiredMode = nextMode
+            pendingRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRunnable = null
+            pendingTargetMode = null
+            if (appCtx != null && !appInForeground && !isBlockedFromSwitchingTo(nextMode)) {
+                scheduleApplyLocked(appCtx, nextMode, BG_ON_STOP_DELAY_MS)
+            }
+        }
+    }
+
+    fun onExternalWidgetMusicAction() {
+        synchronized(this) {
+            // User explicitly tapped Play/Prev/Next on the Home-Screen Widget:
+            // release Cinema mode so background music playback updates the launcher icon (|| / ▶)!
+            cinemaModeActive = false
+            lastAppliedMode = null
+        }
+    }
+
+    private fun scheduleApplyLocked(appCtx: Context, targetMode: AppIconMode, delayMs: Long) {
         pendingRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
-            val curTarget: Boolean
+            val curTarget: AppIconMode
             synchronized(this@OmniBeatDynamicAppIcon) {
                 pendingRunnable = null
-                pendingTargetPlaying = null
-                curTarget = desiredShowPauseIcon
+                pendingTargetMode = null
+                curTarget = desiredMode
             }
             if (!appInForeground && !isBlockedFromSwitchingTo(curTarget)) {
-                pmExecutor.execute { applyIconState(appCtx, showPauseIcon = curTarget) }
+                pmExecutor.execute { applyIconState(appCtx, targetMode = curTarget) }
             }
         }
         pendingRunnable = runnable
-        pendingTargetPlaying = targetPlaying
+        pendingTargetMode = targetMode
         mainHandler.postDelayed(runnable, delayMs)
     }
 
@@ -1098,12 +1178,12 @@ object OmniBeatDynamicAppIcon {
             appInForeground = inForeground
             pendingRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRunnable = null
-            pendingTargetPlaying = null
+            pendingTargetMode = null
 
-            val targetPlaying = desiredShowPauseIcon
-            val needsSync = (lastAppliedPlaying != targetPlaying) || !targetPlaying
-            if (!inForeground && needsSync && !isBlockedFromSwitchingTo(targetPlaying)) {
-                scheduleApplyLocked(appCtx, targetPlaying, BG_ON_STOP_DELAY_MS)
+            val targetMode = desiredMode
+            val needsSync = (lastAppliedMode != targetMode) || targetMode != AppIconMode.PAUSE
+            if (!inForeground && needsSync && !isBlockedFromSwitchingTo(targetMode)) {
+                scheduleApplyLocked(appCtx, targetMode, BG_ON_STOP_DELAY_MS)
             }
         }
     }
@@ -1112,84 +1192,117 @@ object OmniBeatDynamicAppIcon {
         val appCtx = context.applicationContext
         synchronized(this) {
             if (appInForeground) return
-            val targetPlaying = desiredShowPauseIcon
-            if (isBlockedFromSwitchingTo(targetPlaying)) return
-            scheduleApplyLocked(appCtx, targetPlaying, BG_ON_STOP_DELAY_MS)
+            val targetMode = desiredMode
+            if (isBlockedFromSwitchingTo(targetMode)) return
+            scheduleApplyLocked(appCtx, targetMode, BG_ON_STOP_DELAY_MS)
         }
     }
 
     fun syncPlaybackState(context: Context, isPlaying: Boolean) {
         val appCtx = context.applicationContext
         synchronized(this) {
-            desiredShowPauseIcon = isPlaying
+            // While Cinema mode is active (movie/series open & user hasn't pressed Play on the widget),
+            // keep the Cinema video icon instead of letting music/widget heartbeats overwrite it!
+            if (cinemaModeActive) return
+            val nextMode = if (isPlaying) AppIconMode.PAUSE else AppIconMode.PLAY
+            desiredMode = nextMode
 
             // CRITICAL: Never swap launcher <activity-alias> while the user is inside the app!
             if (appInForeground) {
                 pendingRunnable?.let { mainHandler.removeCallbacks(it) }
                 pendingRunnable = null
-                pendingTargetPlaying = null
+                pendingTargetMode = null
                 return
             }
 
             // Avoid starving an already-scheduled debounce timer when widget progress ticks fire every ~300ms
-            if (pendingRunnable != null && pendingTargetPlaying == isPlaying) return
+            if (pendingRunnable != null && pendingTargetMode == nextMode) return
 
             pendingRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRunnable = null
-            pendingTargetPlaying = null
+            pendingTargetMode = null
 
-            if (lastAppliedPlaying == isPlaying && isPlaying) return
-            if (isBlockedFromSwitchingTo(isPlaying)) return
+            if (lastAppliedMode == nextMode && nextMode == AppIconMode.PAUSE) return
+            if (isBlockedFromSwitchingTo(nextMode)) return
 
             val delayMs = if (isPlaying) PLAY_DEBOUNCE_MS else PAUSE_DEBOUNCE_MS
-            scheduleApplyLocked(appCtx, isPlaying, delayMs)
+            scheduleApplyLocked(appCtx, nextMode, delayMs)
         }
     }
 
-    private fun applyIconState(appCtx: Context, showPauseIcon: Boolean) {
+    private fun isAliasEnabled(state: Int, defaultEnabled: Boolean): Boolean {
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+            (defaultEnabled && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+    }
+
+    private fun isAliasDisabled(state: Int, defaultEnabled: Boolean): Boolean {
+        return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            (!defaultEnabled && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+    }
+
+    private fun applyIconState(appCtx: Context, targetMode: AppIconMode) {
         synchronized(pmLock) {
             if (appInForeground) return
-            if (isBlockedFromSwitchingTo(showPauseIcon)) return
+            if (isBlockedFromSwitchingTo(targetMode)) return
             runCatching {
                 val pm = appCtx.packageManager
                 val playComponent = ComponentName(appCtx, PLAY_ALIAS_CLASS)
                 val pauseComponent = ComponentName(appCtx, PAUSE_ALIAS_CLASS)
+                val cinemaComponent = ComponentName(appCtx, CINEMA_ALIAS_CLASS)
 
-                // Verify both aliases exist in AndroidManifest before toggling
+                // Verify core aliases exist in AndroidManifest before toggling
                 pm.getActivityInfo(playComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
                 pm.getActivityInfo(pauseComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
+                val hasCinemaAlias = runCatching {
+                    pm.getActivityInfo(cinemaComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
+                    true
+                }.getOrDefault(false)
 
-                val enableTarget = if (showPauseIcon) pauseComponent else playComponent
-                val disableTarget = if (showPauseIcon) playComponent else pauseComponent
-
-                val enableState = pm.getComponentEnabledSetting(enableTarget)
-                val disableState = pm.getComponentEnabledSetting(disableTarget)
-
-                val alreadyEnabled = if (enableTarget == playComponent) {
-                    enableState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                        enableState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                // Safe fallback to PLAY if AndroidManifest hasn't registered LauncherCinemaAlias yet
+                val effectiveMode = if (targetMode == AppIconMode.CINEMA && !hasCinemaAlias) {
+                    AppIconMode.PLAY
                 } else {
-                    enableState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    targetMode
                 }
-                val alreadyDisabled = disableState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 
-                if (alreadyEnabled && alreadyDisabled) {
-                    lastAppliedPlaying = showPauseIcon
+                val allAliases = buildList {
+                    add(Triple(AppIconMode.PLAY, playComponent, true))
+                    add(Triple(AppIconMode.PAUSE, pauseComponent, false))
+                    if (hasCinemaAlias) add(Triple(AppIconMode.CINEMA, cinemaComponent, false))
+                }
+
+                val targetEntry = allAliases.first { it.first == effectiveMode }
+                val otherEntries = allAliases.filter { it.first != effectiveMode }
+
+                val targetAlreadyEnabled = isAliasEnabled(
+                    pm.getComponentEnabledSetting(targetEntry.second),
+                    defaultEnabled = targetEntry.third
+                )
+                val othersAlreadyDisabled = otherEntries.all { (_, comp, defEnabled) ->
+                    isAliasDisabled(pm.getComponentEnabledSetting(comp), defaultEnabled = defEnabled)
+                }
+
+                if (targetAlreadyEnabled && othersAlreadyDisabled) {
+                    lastAppliedMode = effectiveMode
                     return
                 }
 
-                // Enable new alias FIRST, then disable old alias (with DONT_KILL_APP) so shortcut stays intact
+                // Enable new alias FIRST, then disable old aliases (with DONT_KILL_APP) so shortcut stays intact
                 pm.setComponentEnabledSetting(
-                    enableTarget,
+                    targetEntry.second,
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP
                 )
-                pm.setComponentEnabledSetting(
-                    disableTarget,
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-                lastAppliedPlaying = showPauseIcon
+                otherEntries.forEach { (_, comp, defEnabled) ->
+                    if (!isAliasDisabled(pm.getComponentEnabledSetting(comp), defaultEnabled = defEnabled)) {
+                        pm.setComponentEnabledSetting(
+                            comp,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                    }
+                }
+                lastAppliedMode = effectiveMode
             }
         }
     }
