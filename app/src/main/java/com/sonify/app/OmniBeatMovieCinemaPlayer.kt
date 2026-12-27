@@ -16,6 +16,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
@@ -425,19 +426,65 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             return docs;
         }
 
+        function collectVideosFromRoot(root, out) {
+            try {
+                var vids = root.querySelectorAll('video');
+                for (var i = 0; i < vids.length; i++) out.push(vids[i]);
+                var nodes = root.querySelectorAll('*');
+                for (var s = 0; s < nodes.length && s < 250; s++) {
+                    if (nodes[s].shadowRoot) collectVideosFromRoot(nodes[s].shadowRoot, out);
+                }
+            } catch(e) {}
+        }
+
         function findVideo() {
             var docs = collectDocs();
-            var best = null;
+            var vids = [];
             for (var d = 0; d < docs.length; d++) {
-                var vids = docs[d].querySelectorAll('video');
-                for (var i = 0; i < vids.length; i++) {
-                    var cand = vids[i];
-                    var score = ((cand.videoWidth || 0) > 0 ? 1000 : 0) + (cand.readyState || 0) * 100 + (isFinite(cand.duration) && cand.duration > 5 ? 500 : 0);
-                    var bestScore = best ? (((best.videoWidth || 0) > 0 ? 1000 : 0) + (best.readyState || 0) * 100 + (isFinite(best.duration) && best.duration > 5 ? 500 : 0)) : -1;
-                    if (score >= bestScore) best = cand;
-                }
+                collectVideosFromRoot(docs[d], vids);
+            }
+            var best = null;
+            for (var i = 0; i < vids.length; i++) {
+                var cand = vids[i];
+                var score = ((cand.videoWidth || 0) > 0 ? 1000 : 0) + (cand.readyState || 0) * 100 + (isFinite(cand.duration) && cand.duration > 5 ? 500 : 0);
+                var bestScore = best ? (((best.videoWidth || 0) > 0 ? 1000 : 0) + (best.readyState || 0) * 100 + (isFinite(best.duration) && best.duration > 5 ? 500 : 0)) : -1;
+                if (score >= bestScore) best = cand;
             }
             return best;
+        }
+
+        function reportVideoStateImmediate(v) {
+            if (!v || !window.OmniCinemaBridge || window.__omniCinemaSession !== SESSION) return;
+            try {
+                var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+                var curT = v.currentTime || 0;
+                var rs = v.readyState || 0;
+                var vw = v.videoWidth || 0;
+                var vh = v.videoHeight || 0;
+                var hasFrame = (vw > 0 && vh > 0);
+                window.OmniCinemaBridge.onVideoState(
+                    SECRET,
+                    SESSION,
+                    !v.paused && !v.ended,
+                    Math.floor(curT),
+                    Math.floor(dur),
+                    '',
+                    hasFrame && rs >= 2,
+                    !hasFrame || rs < 3
+                );
+            } catch(e) {}
+        }
+
+        function hookVideoPlayPauseEvents(v) {
+            if (!v || v.__omniPlayStateHooked === SESSION) return;
+            v.__omniPlayStateHooked = SESSION;
+            var onEv = function() { reportVideoStateImmediate(v); };
+            try {
+                v.addEventListener('play', onEv, true);
+                v.addEventListener('playing', onEv, true);
+                v.addEventListener('pause', onEv, true);
+                v.addEventListener('ended', onEv, true);
+            } catch(e) {}
         }
 
         function hasCrossOriginPlayerFrame() {
@@ -532,24 +579,32 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             toggle: function() {
                 var v = findVideo();
                 if (!v) return 'no_video';
-                if (v.paused) {
+                hookVideoPlayPauseEvents(v);
+                if (v.paused || v.ended) {
                     try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
+                    reportVideoStateImmediate(v);
+                    return 'ok_playing';
                 } else {
                     v.pause();
+                    reportVideoStateImmediate(v);
+                    return 'ok_paused';
                 }
-                return 'ok';
             },
             play: function() {
                 var v = findVideo();
                 if (!v) return 'no_video';
+                hookVideoPlayPauseEvents(v);
                 try { var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
-                return 'ok';
+                reportVideoStateImmediate(v);
+                return 'ok_playing';
             },
             pause: function() {
                 var v = findVideo();
                 if (!v) return 'no_video';
+                hookVideoPlayPauseEvents(v);
                 v.pause();
-                return 'ok';
+                reportVideoStateImmediate(v);
+                return 'ok_paused';
             },
             setMuted: function(m) {
                 var v = findVideo();
@@ -830,6 +885,7 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
 
             var v = findVideo();
             if (!v || !window.OmniCinemaBridge) return;
+            hookVideoPlayPauseEvents(v);
             var curSrc = v.currentSrc || v.src || '';
             if (curSrc && curSrc.indexOf('http') === 0 && curSrc !== reportedSrc) {
                 reportedSrc = curSrc;
@@ -1098,6 +1154,7 @@ fun OmniBeatMovieCinemaPlayer(
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(true) }
+    var lastLocalPlaybackCmdAtMs by remember(detail.movie.pageUrl) { mutableLongStateOf(0L) }
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
     var hasActiveEmbedVideo by remember { mutableStateOf(false) }
@@ -1829,6 +1886,81 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
+    // Real-time OS AudioPlayback sync for cross-origin server embeds (where JS cannot read <video> inside iframe):
+    // Immediately detects when the user manually pauses or resumes inside the server player so `isPlaying` & `MediaSession` stay 100% accurate!
+    DisposableEffect(stage, hasActiveEmbedVideo, isMuted) {
+        if (stage != CinemaPlayerStage.CLEAN_EMBED || hasActiveEmbedVideo || isMuted) {
+            onDispose {}
+        } else {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val mainHandler = Handler(Looper.getMainLooper())
+            var pendingPauseRunnable: Runnable? = null
+
+            fun syncFromSystemAudio(audioActive: Boolean) {
+                if (System.currentTimeMillis() - lastLocalPlaybackCmdAtMs < 1_400L) return
+                pendingPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingPauseRunnable = null
+                if (audioActive) {
+                    isPlaying = true
+                } else {
+                    val r = Runnable {
+                        if (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && !isMuted) {
+                            if (System.currentTimeMillis() - lastLocalPlaybackCmdAtMs >= 1_400L) {
+                                val stillSilent = runCatching { am?.isMusicActive == true }.getOrDefault(false).not()
+                                if (stillSilent) isPlaying = false
+                            }
+                        }
+                    }
+                    pendingPauseRunnable = r
+                    mainHandler.postDelayed(r, 420L)
+                }
+            }
+
+            var playbackCb: AudioManager.AudioPlaybackCallback? = null
+            if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val cb = object : AudioManager.AudioPlaybackCallback() {
+                    override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                        val activeNow = runCatching { am.isMusicActive }.getOrDefault(false) ||
+                            configs?.any { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA } == true
+                        syncFromSystemAudio(activeNow)
+                    }
+                }
+                playbackCb = cb
+                runCatching { am.registerAudioPlaybackCallback(cb, mainHandler) }
+            }
+
+            onDispose {
+                pendingPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playbackCb != null) {
+                    runCatching { am.unregisterAudioPlaybackCallback(playbackCb) }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(stage, hasActiveEmbedVideo, isMuted) {
+        if (stage != CinemaPlayerStage.CLEAN_EMBED || hasActiveEmbedVideo || isMuted) return@LaunchedEffect
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@LaunchedEffect
+        var silentStreak = 0
+        while (stage == CinemaPlayerStage.CLEAN_EMBED && !hasActiveEmbedVideo && !isMuted) {
+            delay(350L)
+            if (System.currentTimeMillis() - lastLocalPlaybackCmdAtMs < 1_400L) {
+                silentStreak = 0
+                continue
+            }
+            val activeAudio = runCatching { am.isMusicActive }.getOrDefault(false)
+            if (activeAudio) {
+                silentStreak = 0
+                if (!isPlaying) isPlaying = true
+            } else {
+                silentStreak++
+                if (silentStreak >= 2 && isPlaying) {
+                    isPlaying = false
+                }
+            }
+        }
+    }
+
     // Auto-dismiss stall pill as soon as audio starts playing OR after 9 seconds max
     LaunchedEffect(showStallSwitchHint, stage) {
         if (!showStallSwitchHint || stage != CinemaPlayerStage.CLEAN_EMBED) return@LaunchedEffect
@@ -2070,6 +2202,7 @@ fun OmniBeatMovieCinemaPlayer(
         val wv = webViewRef ?: return
         wv.post {
             runCatching {
+                if (!wv.hasFocus()) wv.requestFocus()
                 wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
                 wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
             }
@@ -2089,7 +2222,41 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
+    fun execWebPlayPauseVerified(wantPlay: Boolean) {
+        val wv = webViewRef ?: return
+        val cmdAtMs = System.currentTimeMillis()
+        lastLocalPlaybackCmdAtMs = cmdAtMs
+        val jsMethod = if (wantPlay) "play()" else "pause()"
+        val mediaKey = if (wantPlay) KeyEvent.KEYCODE_MEDIA_PLAY else KeyEvent.KEYCODE_MEDIA_PAUSE
+        val verifyDelayMs = if (wantPlay) 420L else 260L
+        wv.post {
+            wv.evaluateJavascript("(function(){try{return window.__omniVideoCtrl ? window.__omniVideoCtrl.$jsMethod : 'no_video';}catch(e){return 'no_video';}})()") { res ->
+                val ok = res != null && res.contains("ok")
+                if (ok) {
+                    isPlaying = wantPlay
+                } else {
+                    // Cross-origin iframe fallback: try dedicated media key FIRST, and ONLY send SPACE if audio state didn't change!
+                    // Prevents double-toggling (play -> pause) on embeds that handle both media keys and Spacebar.
+                    dispatchWebViewKeyFallback(mediaKey)
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    if (!isMuted && am != null) {
+                        wv.postDelayed({
+                            if (lastLocalPlaybackCmdAtMs != cmdAtMs || stage != CinemaPlayerStage.CLEAN_EMBED || hasActiveEmbedVideo) return@postDelayed
+                            val nowActive = runCatching { am.isMusicActive }.getOrDefault(wantPlay)
+                            if (nowActive != wantPlay) {
+                                dispatchWebViewKeyFallback(KeyEvent.KEYCODE_SPACE)
+                            }
+                        }, verifyDelayMs)
+                    } else {
+                        dispatchWebViewKeyFallback(KeyEvent.KEYCODE_SPACE)
+                    }
+                }
+            }
+        }
+    }
+
     fun playOnly() {
+        lastLocalPlaybackCmdAtMs = System.currentTimeMillis()
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
             if (!nativeHasPrepared) return
@@ -2098,12 +2265,13 @@ fun OmniBeatMovieCinemaPlayer(
                 isPlaying = true
             }
         } else {
-            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.play() : 'no_video'", KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_SPACE)
             isPlaying = true
+            execWebPlayPauseVerified(wantPlay = true)
         }
     }
 
     fun pauseOnly() {
+        lastLocalPlaybackCmdAtMs = System.currentTimeMillis()
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
             if (!nativeHasPrepared) return
@@ -2113,8 +2281,8 @@ fun OmniBeatMovieCinemaPlayer(
                 if (currentPosSec > 5L) OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
         } else {
-            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.pause() : 'no_video'", KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_SPACE)
             isPlaying = false
+            execWebPlayPauseVerified(wantPlay = false)
             if (currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
@@ -2122,6 +2290,7 @@ fun OmniBeatMovieCinemaPlayer(
     }
 
     fun togglePlayPause() {
+        lastLocalPlaybackCmdAtMs = System.currentTimeMillis()
         if (stage == CinemaPlayerStage.NATIVE_VIDEO) {
             val vv = nativeVideoViewRef ?: return
             if (!nativeHasPrepared) return
@@ -2135,11 +2304,31 @@ fun OmniBeatMovieCinemaPlayer(
                     isPlaying = true
                 }
             }
+        } else if (!hasActiveEmbedVideo && !isMuted) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val currentlyActive = runCatching { am?.isMusicActive == true }.getOrDefault(isPlaying)
+            if (currentlyActive) pauseOnly() else playOnly()
         } else {
-            execJsWithWebKeyFallback("window.__omniVideoCtrl ? window.__omniVideoCtrl.toggle() : 'no_video'", KeyEvent.KEYCODE_SPACE)
-            isPlaying = !isPlaying
-            if (!isPlaying && currentPosSec > 5L) {
-                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
+            val wv = webViewRef ?: return
+            wv.post {
+                wv.evaluateJavascript("(function(){try{return window.__omniVideoCtrl ? window.__omniVideoCtrl.toggle() : 'no_video';}catch(e){return 'no_video';}})()") { res ->
+                    when {
+                        res != null && res.contains("ok_playing") -> isPlaying = true
+                        res != null && res.contains("ok_paused") -> {
+                            isPlaying = false
+                            if (currentPosSec > 5L) {
+                                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
+                            }
+                        }
+                        else -> {
+                            dispatchWebViewKeyFallback(KeyEvent.KEYCODE_SPACE)
+                            isPlaying = !isPlaying
+                            if (!isPlaying && currentPosSec > 5L) {
+                                OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2343,6 +2532,8 @@ fun OmniBeatMovieCinemaPlayer(
         displayPrefs = displayPrefs,
         isEn = isEn,
         isWebViewStage = (stage != CinemaPlayerStage.NATIVE_VIDEO),
+        hasDirectVideoState = (stage == CinemaPlayerStage.NATIVE_VIDEO || hasActiveEmbedVideo),
+        isMuted = isMuted,
         onPlay = { playOnly() },
         onPause = { pauseOnly() },
         onTogglePlayPause = { togglePlayPause() },
