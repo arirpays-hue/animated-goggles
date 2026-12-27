@@ -8341,6 +8341,36 @@ object OmniBeatAdaptiveStreamRouter {
         return out
     }
 
+    private fun isNativeMp4PlayableBytes(bytes: ByteArray, contentType: String, contentDisp: String): Boolean {
+        val ct = contentType.lowercase()
+        val disp = contentDisp.lowercase()
+        // Android VideoView often renders black screen on MKV/AVI/TS — only send genuine MP4/M4V/WebM to native VideoView!
+        if (ct.contains("matroska") || ct.contains("x-msvideo") || disp.contains(".mkv") || disp.contains(".avi")) {
+            return false
+        }
+        if (bytes.size >= 12) {
+            if (OmniBeatSecurityGuard.hasDangerousMagicBytes(bytes, bytes.size)) return false
+            val box4 = String(bytes, 4, 4, Charsets.ISO_8859_1)
+            if (box4 == "ftyp" || box4 == "moov" || box4 == "mdat" || box4 == "wide" || box4 == "free") return true
+            if (ct.contains("webm") && bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte()) return true
+        }
+        return ct == "video/mp4" || ct == "video/webm" || disp.contains(".mp4") || disp.contains(".m4v")
+    }
+
+    private fun verifyPlayableDriveStreamUrl(url: String, headers: Map<String, String>): Boolean {
+        return runCatching {
+            val rb = Request.Builder().url(url).header("Range", "bytes=0-2047")
+            headers.forEach { (k, v) -> rb.header(k, v) }
+            routerHttp.newCall(rb.build()).execute().use { resp ->
+                if (resp.code != 200 && resp.code != 206) return@use false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("json") || ct.contains("text/plain")) return@use false
+                val head = readFirstBytes(resp.body, 2048)
+                isNativeMp4PlayableBytes(head, ct, resp.header("Content-Disposition").orEmpty())
+            }
+        }.getOrDefault(false)
+    }
+
     private fun resolveGoogleDriveDirectDownloadUrl(
         fileId: String,
         resourceKey: String = ""
@@ -8360,14 +8390,12 @@ object OmniBeatAdaptiveStreamRouter {
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
                     val disp = resp.header("Content-Disposition").orEmpty().lowercase()
                     val finalUrl = resp.request.url.toString()
-                    val looksBinaryVideo = ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska") ||
+                    val supportsRange = resp.code == 206 || resp.header("Accept-Ranges").orEmpty().contains("bytes", true)
+                    val looksBinaryVideo = ct.startsWith("video/") || ct.contains("octet-stream") ||
                         (disp.contains("attachment") && !ct.contains("text/html"))
-                    if (resp.isSuccessful && looksBinaryVideo) {
+                    if (resp.isSuccessful && supportsRange && looksBinaryVideo) {
                         val headBytes = readFirstBytes(resp.body, 4096)
-                        val isVideo = ct.startsWith("video/") ||
-                            OmniBeatSecurityGuard.hasValidVideoMagicBytes(headBytes) ||
-                            disp.contains(".mp4") || disp.contains(".mkv") || disp.contains(".webm") || disp.contains(".mov")
-                        if (isVideo) {
+                        if (isNativeMp4PlayableBytes(headBytes, ct, disp)) {
                             val finalHdrs = buildCleanDriveHeaders(finalUrl, exportCookies())
                             return@use (finalUrl to finalHdrs)
                         }
@@ -8396,14 +8424,12 @@ object OmniBeatAdaptiveStreamRouter {
                             sessionHttp.newCall(vReq).execute().use { vResp ->
                                 val vCt = vResp.header("Content-Type").orEmpty().lowercase()
                                 val vDisp = vResp.header("Content-Disposition").orEmpty().lowercase()
-                                val vLooksBin = vCt.startsWith("video/") || vCt.contains("octet-stream") || vCt.contains("matroska") ||
+                                val vSupportsRange = vResp.code == 206 || vResp.header("Accept-Ranges").orEmpty().contains("bytes", true)
+                                val vLooksBin = vCt.startsWith("video/") || vCt.contains("octet-stream") ||
                                     (vDisp.contains("attachment") && !vCt.contains("text/html"))
-                                if (vResp.isSuccessful && vLooksBin) {
+                                if (vResp.isSuccessful && vSupportsRange && vLooksBin) {
                                     val vBytes = readFirstBytes(vResp.body, 4096)
-                                    val vIsVideo = vCt.startsWith("video/") ||
-                                        OmniBeatSecurityGuard.hasValidVideoMagicBytes(vBytes) ||
-                                        vDisp.contains(".mp4") || vDisp.contains(".mkv") || vDisp.contains(".webm")
-                                    if (vIsVideo) {
+                                    if (isNativeMp4PlayableBytes(vBytes, vCt, vDisp)) {
                                         val finalTarget = vResp.request.url.toString()
                                         val finalHdrs = buildCleanDriveHeaders(finalTarget, exportCookies())
                                         return@use (finalTarget to finalHdrs)
@@ -8499,7 +8525,9 @@ object OmniBeatAdaptiveStreamRouter {
                 if (bestPair != null) {
                     val cookies = exportCookies()
                     val streamHdrs = buildCleanDriveHeaders(bestPair.first, cookies)
-                    return@use Triple(bestPair.first, streamHdrs as Map<String, String>, bestPair.second)
+                    if (verifyPlayableDriveStreamUrl(bestPair.first, streamHdrs)) {
+                        return@use Triple(bestPair.first, streamHdrs as Map<String, String>, bestPair.second)
+                    }
                 }
                 null
             }
@@ -8531,6 +8559,7 @@ object OmniBeatAdaptiveStreamRouter {
                     if (streamMap.isBlank()) return@use null
                     val bestPair = pickBestDriveMuxedStream(streamMap) ?: return@use null
                     val streamHdrs = buildCleanDriveHeaders(bestPair.first, exportCookies())
+                    if (!verifyPlayableDriveStreamUrl(bestPair.first, streamHdrs)) return@use null
                     Triple(bestPair.first, streamHdrs as Map<String, String>, bestPair.second)
                 }
             }.getOrNull()
