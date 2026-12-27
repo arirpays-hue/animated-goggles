@@ -577,10 +577,108 @@ object OmniBeatCatalogFilterEngine {
         }
     }
 
+    private val SEARCH_BOILERPLATE_TOKENS = setOf(
+        "the", "a", "an", "of", "in", "on", "to", "and", "or", "for", "at", "by", "vs",
+        "סרט", "סרטים", "סדרה", "סדרות", "לצפייה", "ישירה", "מתורגם", "בעברית", "בחינם",
+        "movies", "movie", "series", "season", "episode", "hd", "4k", "full", "online", "watch",
+        "את", "של", "על", "עם", "אל", "מן", "לא", "גם"
+    )
+
+    private fun normalizeSearchText(raw: String): String {
+        return raw
+            .replace(Regex("""[\u0591-\u05C7]"""), "")
+            .replace('׳', '\'')
+            .replace('״', '"')
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('–', '-')
+            .replace('—', '-')
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .lowercase()
+    }
+
+    private fun decodedSlugText(pageUrl: String): String {
+        val rawPath = runCatching { Uri.parse(pageUrl).path.orEmpty() }.getOrDefault("")
+        if (rawPath.isBlank()) return ""
+        val decoded = runCatching { java.net.URLDecoder.decode(rawPath, "UTF-8") }.getOrDefault(rawPath)
+        val cleaned = decoded
+            .replace("/movies/", " ", true)
+            .replace("/tvshows/", " ", true)
+            .replace("/series/", " ", true)
+            .replace("/sdarot/", " ", true)
+            .replace("לצפייה-ישירה", " ")
+            .replace("מתורגם-לעברית", " ")
+            .replace('-', ' ')
+            .replace('_', ' ')
+        return normalizeSearchText(cleaned)
+    }
+
+    private fun computeSingleQueryTitleScore(
+        rawQuery: String,
+        rawTitle: String,
+        rawOrigTitle: String,
+        normTitle: String,
+        normOrig: String,
+        normSlug: String,
+        rawSynopsis: String
+    ): Int {
+        val cleanQ = rawQuery.trim()
+        val normQ = normalizeSearchText(cleanQ)
+        if (normQ.length < 2) return 0
+
+        var score = 0
+        when {
+            normTitle == normQ || (normOrig.isNotBlank() && normOrig == normQ) -> score = 220
+            normTitle.startsWith(normQ) || (normOrig.isNotBlank() && normOrig.startsWith(normQ)) -> score = 160
+            DooPlayGenreResolver.containsWholeWord(rawTitle, cleanQ) ||
+                (rawOrigTitle.isNotBlank() && DooPlayGenreResolver.containsWholeWord(rawOrigTitle, cleanQ)) -> score = 135
+            normQ.length >= 3 && (normTitle.contains(normQ) || (normOrig.isNotBlank() && normOrig.contains(normQ))) -> score = 95
+            normQ.length >= 3 && normSlug.contains(normQ) -> score = 75
+        }
+
+        val allTokens = normQ.split(" ").filter { it.length >= 2 }
+        val meaningful = allTokens.filterNot { it in SEARCH_BOILERPLATE_TOKENS }.ifEmpty { allTokens }
+        if (meaningful.isNotEmpty()) {
+            var tokenHits = 0
+            for (tok in meaningful) {
+                val wholeHit = DooPlayGenreResolver.containsWholeWord(rawTitle, tok) ||
+                    (rawOrigTitle.isNotBlank() && DooPlayGenreResolver.containsWholeWord(rawOrigTitle, tok)) ||
+                    DooPlayGenreResolver.containsWholeWord(normSlug, tok)
+                val subHit = tok.length >= 3 && (
+                    normTitle.contains(tok) ||
+                        (normOrig.isNotBlank() && normOrig.contains(tok)) ||
+                        normSlug.contains(tok)
+                    )
+                if (wholeHit || subHit) tokenHits++
+            }
+            if (meaningful.size == 1) {
+                if (tokenHits == 1 && score < 70) score = 70
+            } else {
+                val ratio = (tokenHits * 100) / meaningful.size
+                if (ratio >= 50) {
+                    val tokScore = 55 + ((ratio * 65) / 100)
+                    if (tokScore > score) score = tokScore
+                }
+            }
+        }
+
+        // Synopsis whole-word phrase fallback ONLY when title/slug didn't match
+        if (score == 0 && normQ.length >= 4 && normQ !in SEARCH_BOILERPLATE_TOKENS && rawSynopsis.isNotBlank()) {
+            if (DooPlayGenreResolver.containsWholeWord(rawSynopsis, cleanQ)) {
+                score = 26
+            }
+        }
+        return score
+    }
+
     fun rankAndFilterSearchResults(
         items: List<MovieItem>,
         query: String,
-        isSeriesSearch: Boolean
+        isSeriesSearch: Boolean,
+        alternateQueries: List<String> = emptyList(),
+        strictFilter: Boolean = !isSeriesSearch
     ): List<MovieItem> {
         val cleanQ = query.trim()
         val deduped = items
@@ -588,55 +686,57 @@ object OmniBeatCatalogFilterEngine {
             .distinctBy { it.pageUrl.trimEnd('/').lowercase() }
         if (cleanQ.isBlank()) return deduped
 
-        val qLow = cleanQ.lowercase()
-        val qTokens = cleanQ
-            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
-            .split(Regex("\\s+"))
-            .map { it.trim().lowercase() }
+        val queryList = (listOf(cleanQ) + alternateQueries)
+            .map { it.trim() }
             .filter { it.length >= 2 }
+            .distinctBy { it.lowercase() }
 
-        val scored = deduped.map { item ->
-            val tLow = item.title.lowercase()
-            val oLow = item.originalTitle.lowercase()
+        val scored = mutableListOf<Pair<MovieItem, Int>>()
+        val fallbackUnmatched = mutableListOf<Pair<MovieItem, Int>>()
+        for (item in deduped) {
             val uLow = item.pageUrl.lowercase()
-            var score = 0
-
-            // Media-type alignment
             val looksSeriesUrl = uLow.contains("/tvshows/") || uLow.contains("/series/") || uLow.contains("/sdarot")
             val looksMovieUrl = uLow.contains("/movies/") && !looksSeriesUrl
-            if (isSeriesSearch) {
-                if (item.isSeries || looksSeriesUrl) score += 25
-                if (looksMovieUrl) score -= 45
-            } else {
-                if (!item.isSeries && looksMovieUrl) score += 20
-                if (item.isSeries || looksSeriesUrl) score -= 35
+
+            // Strictly filter out obvious wrong media type (movies during series search & vice versa)
+            if (isSeriesSearch && looksMovieUrl && !item.isSeries) continue
+            if (!isSeriesSearch && (item.isSeries || looksSeriesUrl)) continue
+
+            val normTitle = normalizeSearchText(item.title)
+            val normOrig = normalizeSearchText(item.originalTitle)
+            val normSlug = decodedSlugText(item.pageUrl)
+
+            var bestTitleScore = 0
+            for (qCand in queryList) {
+                val s = computeSingleQueryTitleScore(
+                    rawQuery = qCand,
+                    rawTitle = item.title,
+                    rawOrigTitle = item.originalTitle,
+                    normTitle = normTitle,
+                    normOrig = normOrig,
+                    normSlug = normSlug,
+                    rawSynopsis = item.synopsis
+                )
+                if (s > bestTitleScore) bestTitleScore = s
             }
 
-            // Title relevance scoring
-            when {
-                tLow == qLow || (oLow.isNotBlank() && oLow == qLow) -> score += 140
-                tLow.startsWith(qLow) || (oLow.isNotBlank() && oLow.startsWith(qLow)) -> score += 105
-                DooPlayGenreResolver.containsWholeWord(item.title, cleanQ) ||
-                    DooPlayGenreResolver.containsWholeWord(item.originalTitle, cleanQ) -> score += 85
-                tLow.contains(qLow) || oLow.contains(qLow) -> score += 55
+            val ratingBoost = ((item.rating.replace(",", ".").toDoubleOrNull() ?: 0.0) * 1.2).toInt()
+            if (bestTitleScore <= 0) {
+                if (!strictFilter) fallbackUnmatched.add(item to ratingBoost)
+                continue
             }
 
-            if (qTokens.isNotEmpty()) {
-                val hits = qTokens.count { tok ->
-                    DooPlayGenreResolver.containsWholeWord(item.title, tok) ||
-                        DooPlayGenreResolver.containsWholeWord(item.originalTitle, tok) ||
-                        tLow.contains(tok) || oLow.contains(tok)
-                }
-                score += (hits * 45) / qTokens.size
-            }
-
-            // Slight quality/rating tie-breaker
-            score += ((item.rating.replace(",", ".").toDoubleOrNull() ?: 0.0) * 1.5).toInt()
-            item to score
+            var totalScore = bestTitleScore + ratingBoost
+            if (!item.sourceId.startsWith("global_")) totalScore += 18
+            if (isSeriesSearch && (item.isSeries || looksSeriesUrl)) totalScore += 12
+            if (!isSeriesSearch && looksMovieUrl) totalScore += 10
+            scored.add(item to totalScore)
         }
 
-        val relevant = scored.filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
-        return if (relevant.isNotEmpty()) relevant else scored.sortedByDescending { it.second }.map { it.first }
+        if (scored.isNotEmpty() || strictFilter) {
+            return scored.sortedByDescending { it.second }.map { it.first }
+        }
+        return fallbackUnmatched.sortedByDescending { it.second }.map { it.first }
     }
 }
 
@@ -5484,37 +5584,316 @@ object DooPlayMoviesRepository {
         results.distinctBy { it.pageUrl.trimEnd('/').lowercase() }
     }
 
+    private val dooPlayNonceCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private fun fetchDooPlaySearchNonce(base: String): String {
+        val cleanBase = base.trimEnd('/')
+        val now = System.currentTimeMillis()
+        dooPlayNonceCache[cleanBase]?.let { (cached, ts) ->
+            if (now - ts < 20 * 60 * 1000L) return cached
+        }
+        val html = httpGet("$cleanBase/", referer = "$cleanBase/") ?: return ""
+        val patterns = listOf(
+            Regex("""dtGonza\s*=\s*\{[\s\S]{0,1600}?["']nonce["']\s*:\s*["']([a-zA-Z0-9_-]{6,32})["']"""),
+            Regex("""dtAjax\s*=\s*\{[\s\S]{0,1600}?["']nonce["']\s*:\s*["']([a-zA-Z0-9_-]{6,32})["']"""),
+            Regex("""["']nonce["']\s*:\s*["']([a-f0-9]{8,20})["']""")
+        )
+        var found = ""
+        for (p in patterns) {
+            val m = p.find(html)
+            if (m != null) {
+                found = m.groupValues[1].trim()
+                break
+            }
+        }
+        dooPlayNonceCache[cleanBase] = found to now
+        return found
+    }
+
+    internal fun resolveAlternateSearchQueries(query: String, isSeries: Boolean): List<String> {
+        val clean = query.trim()
+        if (clean.length < 2) return emptyList()
+        val hasHebrew = clean.any { it in '\u0590'..'\u05FF' }
+        val srcLang = if (hasHebrew) "he" else "en"
+        val targetLang = if (hasHebrew) "en" else "he"
+        val out = mutableListOf<String>()
+        runCatching {
+            val enc = URLEncoder.encode(clean, "UTF-8")
+            val searchRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$enc&language=$srcLang&format=json&limit=6")
+                ?: return@runCatching
+            val arr = JSONObject(searchRaw).optJSONArray("search") ?: return@runCatching
+            val qIds = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val desc = o.optString("description").lowercase()
+                val qid = o.optString("id").trim()
+                if (!qid.startsWith("Q")) continue
+                val looksMedia = desc.contains("סרט") || desc.contains("film") || desc.contains("movie") ||
+                    desc.contains("סדרה") || desc.contains("series") || desc.contains("television") ||
+                    desc.contains("anime") || desc.contains("אנימה") || desc.contains("character") || desc.contains("franchise")
+                if (looksMedia || qIds.isEmpty()) qIds.add(qid)
+                if (qIds.size >= 4) break
+            }
+            if (qIds.isEmpty()) return@runCatching
+            val entRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qIds.joinToString("|")}&props=labels&languages=$targetLang&format=json")
+                ?: return@runCatching
+            val entities = JSONObject(entRaw).optJSONObject("entities") ?: return@runCatching
+            for (qid in qIds) {
+                val lbl = entities.optJSONObject(qid)
+                    ?.optJSONObject("labels")
+                    ?.optJSONObject(targetLang)
+                    ?.optString("value")
+                    ?.replace(Regex("""\s*\([^)]{2,30}\)\s*$"""), "")
+                    ?.trim()
+                    .orEmpty()
+                if (lbl.length >= 2 && !lbl.equals(clean, ignoreCase = true) && out.none { it.equals(lbl, true) }) {
+                    out.add(lbl)
+                }
+            }
+        }
+        return out.take(3)
+    }
+
+    private fun parseWpCoreSearchJson(raw: String, base: String, sourceId: String, isSeriesSearch: Boolean): List<MovieItem> = runCatching {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("[")) return@runCatching emptyList()
+        val arr = JSONArray(trimmed)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val title = decodeHtml(stripTags(o.optString("title"))).trim()
+                val url = resolveUrl(o.optString("url"), base)
+                val subtype = o.optString("subtype").lowercase()
+                if (title.length < 2 || url.isBlank()) continue
+                if (subtype == "page" || subtype == "attachment") continue
+                val isSer = subtype.contains("tv") || subtype.contains("series") ||
+                    url.contains("/tvshows/", true) || url.contains("/series/", true) || url.contains("/sdarot", true)
+                add(
+                    MovieItem(
+                        id = "${sourceId}_wps_${o.optLong("id", url.hashCode().toLong())}",
+                        title = cleanMovieTitle(title),
+                        originalTitle = extractEnglishSlugFromUrl(url),
+                        pageUrl = url,
+                        sourceId = sourceId,
+                        isSeries = isSer || (isSeriesSearch && !url.contains("/movies/", true))
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun searchSiteEndpointsForQuery(
+        source: MovieSourceSite,
+        query: String,
+        isSeriesSearch: Boolean
+    ): List<MovieItem> = coroutineScope {
+        val cleanQ = query.trim()
+        if (cleanQ.length < 2) return@coroutineScope emptyList()
+        val base = source.baseUrl.trimEnd('/')
+        val enc = URLEncoder.encode(cleanQ, "UTF-8")
+
+        val dooJsonJob = async(Dispatchers.IO) {
+            val nonce = fetchDooPlaySearchNonce(base)
+            val urls = buildList {
+                if (nonce.isNotBlank()) add("$base/wp-json/dooplay/search/?keyword=$enc&nonce=$nonce")
+                add("$base/wp-json/dooplay/search/?keyword=$enc")
+            }
+            for (u in urls) {
+                val raw = httpGet(u, referer = "$base/") ?: continue
+                val parsed = parseDooPlayJsonSearch(raw, base, source.id)
+                if (parsed.isNotEmpty()) return@async parsed
+            }
+            emptyList()
+        }
+
+        val htmlSearchJob = async(Dispatchers.IO) {
+            val (finalUrl, html) = httpGetWithFinalUrl("$base/?s=$enc", referer = "$base/") ?: return@async emptyList()
+            val cleanFinal = finalUrl.trim().trimEnd('/').lowercase()
+            if (cleanFinal == base.lowercase() && !finalUrl.contains("s=", ignoreCase = true)) {
+                return@async emptyList()
+            }
+            parseDooPlaySearchHtml(html, base, source.id)
+        }
+
+        val wpTypeRestJob = async(Dispatchers.IO) {
+            val postType = if (isSeriesSearch) "tvshows" else "movies"
+            val raw = httpGet("$base/wp-json/wp/v2/$postType?search=$enc&per_page=20&_embed", referer = "$base/")
+                ?: return@async emptyList()
+            parseWpRestMovies(raw, base, source.id)
+        }
+
+        val wpCoreSearchJob = async(Dispatchers.IO) {
+            val raw = httpGet("$base/wp-json/wp/v2/search?search=$enc&per_page=20&type=post", referer = "$base/")
+                ?: return@async emptyList()
+            parseWpCoreSearchJson(raw, base, source.id, isSeriesSearch)
+        }
+
+        val wpPostsJob = async(Dispatchers.IO) {
+            val raw = httpGet("$base/wp-json/wp/v2/posts?search=$enc&per_page=15&_embed", referer = "$base/")
+                ?: return@async emptyList()
+            parseWpRestMovies(raw, base, source.id)
+        }
+
+        val all = dooJsonJob.await() + htmlSearchJob.await() + wpTypeRestJob.await() + wpCoreSearchJob.await() + wpPostsJob.await()
+        all.groupBy { it.pageUrl.trimEnd('/').lowercase() }.values.map { group ->
+            group.firstOrNull { it.posterUrl.isNotBlank() } ?: group.first()
+        }
+    }
+
+    internal suspend fun searchGlobalCatalog(
+        query: String,
+        alternateQueries: List<String>,
+        isSeries: Boolean
+    ): List<MovieItem> = coroutineScope {
+        val searchTerms = (alternateQueries.filter { q -> q.any { it in 'A'..'Z' || it in 'a'..'z' } } + listOf(query))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { it.lowercase() }
+            .take(2)
+        if (searchTerms.isEmpty()) return@coroutineScope emptyList()
+
+        val type = if (isSeries) "series" else "movie"
+        val srcId = if (isSeries) "global_series_imdb" else "global_movies_imdb"
+
+        val jobs = searchTerms.flatMap { term ->
+            listOf(
+                async(Dispatchers.IO) {
+                    val enc = URLEncoder.encode(term, "UTF-8").replace("+", "%20")
+                    val raw = httpGet("https://v3-cinemeta.strem.io/catalog/$type/top/search=$enc.json") ?: return@async emptyList()
+                    runCatching {
+                        val arr = JSONObject(raw).optJSONArray("metas") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length().coerceAtMost(14)) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val imdb = o.optString("imdb_id").ifBlank { o.optString("id") }.trim()
+                                val name = o.optString("name").trim()
+                                if (!imdb.startsWith("tt") || name.length < 2) continue
+                                val poster = o.optString("poster").trim()
+                                val bg = o.optString("background").trim().ifBlank { poster }
+                                val year = Regex("""\b(19\d{2}|20[0-3]\d)\b""").find(o.optString("releaseInfo"))?.groupValues?.getOrNull(1).orEmpty()
+                                val rating = o.optString("imdbRating").trim()
+                                val desc = o.optString("description").trim()
+                                val gArr = o.optJSONArray("genres")
+                                val genres = buildList {
+                                    if (gArr != null) {
+                                        for (gi in 0 until gArr.length()) {
+                                            gArr.optString(gi).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                                        }
+                                    }
+                                }
+                                add(
+                                    MovieItem(
+                                        id = "${srcId}_$imdb",
+                                        title = name,
+                                        originalTitle = name,
+                                        pageUrl = "https://www.imdb.com/title/$imdb/",
+                                        posterUrl = poster,
+                                        backdropUrl = bg,
+                                        year = year,
+                                        rating = rating,
+                                        quality = "HD",
+                                        synopsis = desc.take(360),
+                                        genres = genres,
+                                        sourceId = srcId,
+                                        isSeries = isSeries
+                                    )
+                                )
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                },
+                async(Dispatchers.IO) {
+                    val firstChar = term.lowercase().firstOrNull { it in 'a'..'z' || it in '0'..'9' } ?: return@async emptyList()
+                    val enc = URLEncoder.encode(term, "UTF-8").replace("+", "%20")
+                    val raw = httpGet("https://v3.sg.media-imdb.com/suggestion/$firstChar/$enc.json") ?: return@async emptyList()
+                    runCatching {
+                        val arr = JSONObject(raw).optJSONArray("d") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length().coerceAtMost(10)) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val imdb = o.optString("id").trim()
+                                val name = o.optString("l").trim()
+                                if (!imdb.startsWith("tt") || name.length < 2) continue
+                                val qid = o.optString("qid").lowercase()
+                                val isTvItem = qid.contains("tv") && !qid.contains("tvmovie")
+                                val isMovieItem = qid.contains("movie") || qid == "feature" || qid == "short" || qid.isBlank()
+                                if (isSeries && !isTvItem) continue
+                                if (!isSeries && !isMovieItem) continue
+                                val poster = o.optJSONObject("i")?.optString("imageUrl").orEmpty()
+                                val yr = o.optInt("y", 0).takeIf { it > 1900 }?.toString().orEmpty()
+                                add(
+                                    MovieItem(
+                                        id = "${srcId}_$imdb",
+                                        title = name,
+                                        originalTitle = name,
+                                        pageUrl = "https://www.imdb.com/title/$imdb/",
+                                        posterUrl = poster,
+                                        backdropUrl = poster,
+                                        year = yr,
+                                        quality = "HD",
+                                        sourceId = srcId,
+                                        isSeries = isSeries
+                                    )
+                                )
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            )
+        }
+
+        val merged = jobs.awaitAll().flatten()
+            .groupBy { it.pageUrl.trimEnd('/').lowercase() }
+            .values
+            .map { grp -> grp.firstOrNull { it.posterUrl.isNotBlank() && it.synopsis.isNotBlank() } ?: grp.firstOrNull { it.posterUrl.isNotBlank() } ?: grp.first() }
+
+        OmniBeatCatalogFilterEngine.rankAndFilterSearchResults(
+            items = merged,
+            query = query,
+            isSeriesSearch = isSeries,
+            alternateQueries = alternateQueries,
+            strictFilter = true
+        )
+    }
+
     suspend fun searchMovies(source: MovieSourceSite, query: String): List<MovieItem> = withContext(Dispatchers.IO) {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) return@withContext emptyList()
-        val base = source.baseUrl.trimEnd('/')
-        val enc = URLEncoder.encode(cleanQ, "UTF-8")
-        val collected = mutableListOf<MovieItem>()
 
-        httpGet("$base/wp-json/dooplay/search/?keyword=$enc", referer = "$base/")?.let { raw ->
-            collected.addAll(parseDooPlayJsonSearch(raw, base, source.id))
+        val (primarySiteRaw, altQueries) = coroutineScope {
+            val siteDeferred = async(Dispatchers.IO) { searchSiteEndpointsForQuery(source, cleanQ, isSeriesSearch = false) }
+            val altDeferred = async(Dispatchers.IO) { resolveAlternateSearchQueries(cleanQ, isSeries = false) }
+            siteDeferred.await() to altDeferred.await()
         }
 
-        httpGet("$base/?s=$enc", referer = "$base/")?.let { html ->
-            val fromSearchBoxes = parseDooPlaySearchHtml(html, base, source.id)
-            if (fromSearchBoxes.isNotEmpty()) {
-                collected.addAll(fromSearchBoxes)
-            } else {
-                collected.addAll(parseDooPlayMovieCards(html, base, source.id, mainArchiveOnly = true))
-            }
-        }
-
-        if (collected.isEmpty()) {
-            httpGet("$base/wp-json/wp/v2/movies?search=$enc&per_page=18&_embed", referer = "$base/")?.let { raw ->
-                collected.addAll(parseWpRestMovies(raw, base, source.id))
-            }
-        }
-
-        OmniBeatCatalogFilterEngine.rankAndFilterSearchResults(
+        val collected = primarySiteRaw.toMutableList()
+        val initialFiltered = OmniBeatCatalogFilterEngine.rankAndFilterSearchResults(
             items = collected,
             query = cleanQ,
-            isSeriesSearch = false
+            isSeriesSearch = false,
+            alternateQueries = altQueries,
+            strictFilter = true
         )
+
+        if (initialFiltered.size < 3 && altQueries.isNotEmpty()) {
+            val altSiteRaw = searchSiteEndpointsForQuery(source, altQueries.first(), isSeriesSearch = false)
+            collected.addAll(altSiteRaw)
+        }
+
+        val siteMatched = OmniBeatCatalogFilterEngine.rankAndFilterSearchResults(
+            items = collected,
+            query = cleanQ,
+            isSeriesSearch = false,
+            alternateQueries = altQueries,
+            strictFilter = true
+        )
+
+        if (siteMatched.size >= 3) {
+            siteMatched
+        } else {
+            val globalHits = searchGlobalCatalog(cleanQ, altQueries, isSeries = false)
+            (siteMatched + globalHits).distinctBy { it.title.trim().lowercase() + "|" + it.year }
+        }
     }
 
     fun isSourceWebsiteUrl(url: String, sourceBaseUrl: String): Boolean {
@@ -5548,6 +5927,81 @@ object DooPlayMoviesRepository {
 
     suspend fun fetchMovieDetails(movie: MovieItem, source: MovieSourceSite): MovieDetailData = withContext(Dispatchers.IO) {
         val base = source.baseUrl.trimEnd('/')
+        val isGlobalImdbItem = movie.sourceId.startsWith("global_") ||
+            movie.pageUrl.contains("imdb.com/title/tt", ignoreCase = true)
+        if (isGlobalImdbItem) {
+            val directImdb = extractImdbId(movie.pageUrl).ifBlank {
+                Regex("""(tt\d{7,9})""").find(movie.id)?.groupValues?.getOrNull(1).orEmpty()
+            }
+            val (imdbId, tmdbId) = resolveMediaIdsBest(
+                originalTitle = movie.originalTitle.ifBlank { movie.title },
+                hebrewTitle = movie.title,
+                year = movie.year,
+                isSeries = movie.isSeries,
+                existingImdb = directImdb,
+                existingTmdb = ""
+            )
+            var syn = movie.synopsis
+            var dur = movie.durationLabel
+            var rating = movie.rating
+            var year = movie.year
+            var poster = movie.posterUrl
+            var backdrop = movie.backdropUrl.ifBlank { movie.posterUrl }
+            var genres = movie.genres
+            var cast = emptyList<String>()
+            if (imdbId.startsWith("tt")) {
+                val cType = if (movie.isSeries) "series" else "movie"
+                httpGet("https://v3-cinemeta.strem.io/meta/$cType/$imdbId.json")?.let { rawMeta ->
+                    runCatching {
+                        val meta = JSONObject(rawMeta).optJSONObject("meta") ?: return@runCatching
+                        if (syn.isBlank()) syn = meta.optString("description").trim()
+                        if (dur.isBlank()) dur = meta.optString("runtime").trim()
+                        if (rating.isBlank()) rating = meta.optString("imdbRating").trim()
+                        if (year.isBlank()) year = Regex("""\b(19\d{2}|20[0-3]\d)\b""").find(meta.optString("releaseInfo"))?.groupValues?.getOrNull(1).orEmpty()
+                        if (poster.isBlank()) poster = meta.optString("poster").trim()
+                        val bg = meta.optString("background").trim()
+                        if (bg.isNotBlank()) backdrop = bg
+                        val gArr = meta.optJSONArray("genres")
+                        if (genres.isEmpty() && gArr != null) {
+                            genres = buildList { for (i in 0 until gArr.length()) gArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) } }
+                        }
+                        val cArr = meta.optJSONArray("cast")
+                        if (cArr != null) {
+                            cast = buildList { for (i in 0 until cArr.length().coerceAtMost(8)) cArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) } }
+                        }
+                    }
+                }
+            }
+            val directEmbeds = buildDirectEmbedServers(imdbId = imdbId, tmdbId = tmdbId, isSeries = movie.isSeries)
+            val filterRes = OmniBeatServerHealthEngine.filterAndRankServersDetailed(
+                servers = directEmbeds,
+                referer = movie.pageUrl,
+                sourceBaseUrl = base
+            )
+            val enriched = movie.copy(
+                posterUrl = poster,
+                backdropUrl = backdrop,
+                year = year,
+                rating = rating,
+                durationLabel = dur,
+                synopsis = syn,
+                genres = genres
+            )
+            return@withContext MovieDetailData(
+                movie = enriched,
+                synopsis = syn,
+                durationLabel = dur,
+                cast = cast,
+                genres = genres,
+                servers = filterRes.servers,
+                imdbId = imdbId,
+                tmdbId = tmdbId,
+                originalTitle = movie.originalTitle.ifBlank { movie.title },
+                requiresSourceLogin = false,
+                isFallbackWebPageOnly = false,
+                filteredServersCount = filterRes.filteredOutCount
+            )
+        }
         val html = httpGet(movie.pageUrl, referer = "$base/")
         if (html == null) {
             val (fallbackImdb, fallbackTmdb) = resolveMediaIdsBest(
@@ -5911,10 +6365,10 @@ object DooPlayMoviesRepository {
             if (lowTarget.contains("no results to show") ||
                 lowTarget.contains("nothing found") ||
                 lowTarget.contains("לא נמצאו תוצאות") ||
+                lowTarget.contains("לא נמצא דבר") ||
                 lowTarget.contains("העמוד לא נמצא")
             ) {
-                val hasRealItem = Regex("""<article\b[^>]*class=["'][^"']*\bitem\b""", RegexOption.IGNORE_CASE).containsMatchIn(targetHtml)
-                if (!hasRealItem) return emptyList()
+                return emptyList()
             }
         }
 
@@ -5960,9 +6414,33 @@ object DooPlayMoviesRepository {
     }
 
     internal fun parseDooPlaySearchHtml(html: String, base: String, sourceId: String): List<MovieItem> {
+        val searchScope = run {
+            val spMatch = Regex("""<div[^>]*class=["'][^"']*\bsearch-page\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)
+            val sliced = if (spMatch != null) html.substring(spMatch.range.first) else extractMainArchiveHtml(html)
+            val cutMarkers = listOf(
+                Regex("""<div[^>]*class=["'][^"']*\bsidebar\b[^"']*["']""", RegexOption.IGNORE_CASE),
+                Regex("""<aside\b""", RegexOption.IGNORE_CASE),
+                Regex("""<footer\b""", RegexOption.IGNORE_CASE)
+            )
+            var cutIdx = sliced.length
+            for (re in cutMarkers) {
+                val hit = re.find(sliced)
+                if (hit != null && hit.range.first in 1 until cutIdx) cutIdx = hit.range.first
+            }
+            sliced.substring(0, cutIdx)
+        }
+        val lowScope = searchScope.lowercase()
+        if (lowScope.contains("no results to show") ||
+            lowScope.contains("nothing found") ||
+            lowScope.contains("לא נמצאו תוצאות") ||
+            lowScope.contains("לא נמצא דבר")
+        ) {
+            return emptyList()
+        }
+
         val out = mutableListOf<MovieItem>()
         val resRegex = Regex("""<div[^>]*class=["'][^"']*result-item[^"']*["'][^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
-        for (m in resRegex.findAll(html)) {
+        for (m in resRegex.findAll(searchScope)) {
             val block = m.value
             val linkM = Regex("""<a[^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(block) ?: continue
             val href = resolveUrl(linkM.groupValues[1], base)
@@ -5973,26 +6451,39 @@ object DooPlayMoviesRepository {
             val rating = Regex("""class=["']rating["'][^>]*>[^0-9]*(\d\.\d)""").find(block)?.groupValues?.getOrNull(1).orEmpty()
             val syn = Regex("""<div[^>]*class=["']contenido["'][^>]*>([\s\S]*?)</div>""").find(block)?.groupValues?.getOrNull(1)
                 ?.let { stripTags(it) }.orEmpty()
+            val isSeries = block.contains("tvshows", true) ||
+                block.contains("class=\"tvshows\"", true) ||
+                href.contains("/tvshows/", true) ||
+                href.contains("/series/", true) ||
+                href.contains("/sdarot", true)
 
             out.add(
                 MovieItem(
                     id = "${sourceId}_${href.hashCode()}",
                     title = cleanMovieTitle(title),
+                    originalTitle = extractEnglishSlugFromUrl(href),
                     pageUrl = href,
                     posterUrl = img,
                     backdropUrl = img,
                     year = year,
                     rating = rating,
                     synopsis = syn,
-                    sourceId = sourceId
+                    sourceId = sourceId,
+                    isSeries = isSeries
                 )
             )
+        }
+        if (out.isEmpty() && searchScope.contains("search-page", ignoreCase = true)) {
+            out.addAll(parseDooPlayMovieCards(searchScope, base, sourceId, mainArchiveOnly = false))
         }
         return out
     }
 
     internal fun parseDooPlayJsonSearch(raw: String, base: String, sourceId: String): List<MovieItem> = runCatching {
-        val root = JSONObject(raw)
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return@runCatching emptyList()
+        val root = JSONObject(trimmed)
+        if (root.has("error") && root.length() <= 3) return@runCatching emptyList()
         val out = mutableListOf<MovieItem>()
         val keys = root.keys()
         while (keys.hasNext()) {
@@ -6005,16 +6496,19 @@ object DooPlayMoviesRepository {
             val extra = o.optJSONObject("extra")
             val year = extra?.optString("date").orEmpty()
             val rating = extra?.optString("imdb").orEmpty()
+            val isSeries = url.contains("/tvshows/", true) || url.contains("/series/", true) || url.contains("/sdarot", true)
             out.add(
                 MovieItem(
                     id = "${sourceId}_$k",
                     title = cleanMovieTitle(title),
+                    originalTitle = extractEnglishSlugFromUrl(url),
                     pageUrl = url,
                     posterUrl = img,
                     backdropUrl = img,
                     year = year,
                     rating = rating,
-                    sourceId = sourceId
+                    sourceId = sourceId,
+                    isSeries = isSeries
                 )
             )
         }
@@ -6046,16 +6540,21 @@ object DooPlayMoviesRepository {
                     ?.optString("source_url")
                     .orEmpty()
                 val poster = resolveUrl(featured, base)
+                val wpType = o.optString("type").lowercase()
+                val isSer = wpType.contains("tv") || wpType.contains("series") ||
+                    link.contains("/tvshows/", true) || link.contains("/series/", true) || link.contains("/sdarot", true)
                 add(
                     MovieItem(
                         id = "${sourceId}_wp_${o.optLong("id", link.hashCode().toLong())}",
                         title = cleanMovieTitle(title),
+                        originalTitle = extractEnglishSlugFromUrl(link),
                         pageUrl = link,
                         posterUrl = poster,
                         backdropUrl = poster,
                         year = dateYear,
                         synopsis = excerpt.take(280),
-                        sourceId = sourceId
+                        sourceId = sourceId,
+                        isSeries = isSer
                     )
                 )
             }
