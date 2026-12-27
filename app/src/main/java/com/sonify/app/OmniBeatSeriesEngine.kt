@@ -290,7 +290,14 @@ object OmniBeatSeriesStore {
             .edit().putString("continue_series_json", encodeContinue(next)).apply()
     }
 
-    fun updateActiveEpisodeProgress(context: Context, episodeMovie: MovieItem, positionSec: Long, durationSec: Long) {
+    fun updateActiveEpisodeProgress(
+        context: Context,
+        episodeMovie: MovieItem,
+        positionSec: Long,
+        durationSec: Long,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0
+    ) {
         ensureLoaded(context)
         val baseId = episodeMovie.id.replace(Regex("""_s\d+e\d+$""", RegexOption.IGNORE_CASE), "")
         val baseTitle = episodeMovie.title.substringBefore(" • עונה ").trim()
@@ -302,11 +309,78 @@ object OmniBeatSeriesStore {
         }
         if (idx < 0) return
         val existing = cur[idx]
+        val effSeason = if (seasonNumber > 0) seasonNumber else existing.seasonNumber
+        val effEpisode = if (episodeNumber > 0) episodeNumber else existing.episodeNumber
+        val episodeChanged = effSeason != existing.seasonNumber || effEpisode != existing.episodeNumber
         val updated = existing.copy(
+            seasonNumber = effSeason,
+            episodeNumber = effEpisode,
+            episodeTitle = if (episodeChanged) "עונה $effSeason • פרק $effEpisode" else existing.episodeTitle,
             positionSec = positionSec.coerceAtLeast(0L),
-            durationSec = if (durationSec > 0L) durationSec else existing.durationSec,
+            durationSec = if (durationSec > 0L) durationSec else if (episodeChanged) 0L else existing.durationSec,
             updatedAtMs = System.currentTimeMillis()
         )
+        val next = (listOf(updated) + cur.filterIndexed { i, _ -> i != idx }).take(25)
+        _continueWatching.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("continue_series_json", encodeContinue(next)).apply()
+    }
+
+    /**
+     * Called immediately when an in-player "Next Episode" button or episode switch is detected
+     * inside any supported streaming service embed, updating Continue Watching & Last Watched
+     * to the newly playing episode instead of the one originally launched from the UI.
+     */
+    fun updateActiveEpisodeSelection(
+        context: Context,
+        episodeMovie: MovieItem,
+        newSeason: Int,
+        newEpisode: Int,
+        episodeTitle: String = "",
+        episodePageUrl: String = "",
+        positionSec: Long = 0L,
+        durationSec: Long = 0L
+    ) {
+        if (newSeason <= 0 || newEpisode <= 0) return
+        ensureLoaded(context)
+        val baseId = episodeMovie.id.replace(Regex("""_s\d+e\d+$""", RegexOption.IGNORE_CASE), "")
+        val baseTitle = episodeMovie.title.substringBefore(" • עונה ").trim()
+        val cur = _continueWatching.value
+        val idx = cur.indexOfFirst { entry ->
+            (episodeMovie.pageUrl.isNotBlank() && entry.episodePageUrl == episodeMovie.pageUrl) ||
+                entry.series.id == baseId ||
+                (baseTitle.isNotBlank() && entry.series.title.equals(baseTitle, ignoreCase = true))
+        }
+        val safeTitle = episodeTitle.trim().ifBlank { "עונה $newSeason • פרק $newEpisode" }
+        val updated = if (idx >= 0) {
+            val existing = cur[idx]
+            existing.copy(
+                seasonNumber = newSeason,
+                episodeNumber = newEpisode,
+                episodeTitle = safeTitle,
+                episodePageUrl = episodePageUrl.ifBlank {
+                    if (newSeason == existing.seasonNumber && newEpisode == existing.episodeNumber) existing.episodePageUrl else ""
+                },
+                positionSec = positionSec.coerceAtLeast(0L),
+                durationSec = durationSec.coerceAtLeast(0L),
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            SeriesContinueEntry(
+                series = episodeMovie.copy(
+                    id = baseId.ifBlank { episodeMovie.id },
+                    title = baseTitle.ifBlank { episodeMovie.title },
+                    isSeries = true
+                ),
+                seasonNumber = newSeason,
+                episodeNumber = newEpisode,
+                episodeTitle = safeTitle,
+                episodePageUrl = episodePageUrl,
+                positionSec = positionSec.coerceAtLeast(0L),
+                durationSec = durationSec.coerceAtLeast(0L),
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
         val next = (listOf(updated) + cur.filterIndexed { i, _ -> i != idx }).take(25)
         _continueWatching.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -937,21 +1011,27 @@ object OmniBeatSeriesRepository {
         addSrv("tv_vidsrcme_${bestImdbFirst}_${s}_$e", "VidSrc ME", "https://vidsrcme.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he")
         if (tmdbId.isNotBlank()) {
             addSrv("tv_pstream_${tmdbId}_${s}_$e", "PStream HD", "https://iframe.pstream.org/embed/tmdb-tv-$tmdbId/$s/$e")
-            addSrv("tv_vidfast_${tmdbId}_${s}_$e", "VidFast Pro", "https://vidfast.pro/tv/$tmdbId/$s/$e?autoPlay=true")
-            addSrv("tv_videasy_${tmdbId}_${s}_$e", "Videasy HD", "https://player.videasy.net/tv/$tmdbId/$s/$e")
-            addSrv("tv_vidlink_${tmdbId}_${s}_$e", "VidLink Pro", "https://vidlink.pro/tv/$tmdbId/$s/$e")
-        }
-        addSrv("tv_autoembed_${bestAnyId}_${s}_$e", "AutoEmbed", "https://player.autoembed.cc/embed/tv/$bestAnyId/$s/$e")
-        if (tmdbId.isNotBlank()) {
+            addSrv("tv_vidfast_${tmdbId}_${s}_$e", "VidFast Pro", "https://vidfast.pro/tv/$tmdbId/$s/$e?autoPlay=true&nextButton=true&autoNext=true")
+            addSrv("tv_vidplus_${tmdbId}_${s}_$e", "VidPlus Pro", "https://player.vidplus.to/embed/tv/$tmdbId/$s/$e?autoplay=true&nextbutton=true")
+            addSrv("tv_videasy_${tmdbId}_${s}_$e", "Videasy HD", "https://player.videasy.net/tv/$tmdbId/$s/$e?nextEpisode=true&episodeSelector=true")
+            addSrv("tv_vidlink_${tmdbId}_${s}_$e", "VidLink Pro", "https://vidlink.pro/tv/$tmdbId/$s/$e?nextbutton=true")
+            addSrv("tv_vidora_${tmdbId}_${s}_$e", "VidOra HD", "https://vidora.su/tv/$tmdbId/$s/$e?autoplay=true&autonextepisode=true")
+            addSrv("tv_vidzee_${tmdbId}_${s}_$e", "VidZee 4K", "https://player.vidzee.wtf/embed/tv/$tmdbId/$s/$e")
+            addSrv("tv_vidnest_${tmdbId}_${s}_$e", "VidNest HD", "https://vidnest.fun/tv/$tmdbId/$s/$e")
             addSrv("tv_rivestream_${tmdbId}_${s}_$e", "RiveStream", "https://rivestream.org/embed?type=tv&id=$tmdbId&season=$s&episode=$e")
             addSrv("tv_vixsrc_${tmdbId}_${s}_$e", "VixSrc HD", "https://vixsrc.to/tv/$tmdbId/$s/$e")
             addSrv("tv_111movies_${tmdbId}_${s}_$e", "111Movies HD", "https://111movies.com/tv/$tmdbId/$s/$e")
             addSrv("tv_vidsrccc_${tmdbId}_${s}_$e", "VidSrc CC", "https://vidsrc.cc/v2/embed/tv/$tmdbId/$s/$e")
+            addSrv("tv_vidsrcsu_${tmdbId}_${s}_$e", "VidSrc SU", "https://vidsrc.su/embed/tv/$tmdbId/$s/$e")
             addSrv("tv_vidjoy_${tmdbId}_${s}_$e", "VidJoy Pro", "https://vidjoy.pro/embed/tv/$tmdbId/$s/$e")
-            addSrv("tv_smashy_${tmdbId}_${s}_$e", "SmashyStream", "https://player.smashy.stream/tv/$tmdbId?s=$s&e=$e")
             addSrv("tv_vidrock_${tmdbId}_${s}_$e", "VidRock HD", "https://vidrock.net/tv/$tmdbId/$s/$e")
+            addSrv("tv_autoembedco_${tmdbId}_${s}_$e", "AutoEmbed CO", "https://autoembed.co/tv/tmdb/$tmdbId-$s-$e")
+            addSrv("tv_smashy_live_${tmdbId}_${s}_$e", "SmashyStream", "https://embed.smashystream.com/playere.php?tmdb=$tmdbId&season=$s&episode=$e")
         }
         addSrv("tv_vidsrcto_${bestAnyId}_${s}_$e", "VidSrc TO", "https://vidsrc.to/embed/tv/$bestAnyId/$s/$e")
+        addSrv("tv_vidsrcpm_${bestAnyId}_${s}_$e", "VidSrc PM", "https://vidsrc.pm/embed/tv/$bestAnyId/$s/$e")
+        addSrv("tv_vidsrcpro_${bestAnyId}_${s}_$e", "VidSrc Pro", "https://vidsrc.pro/embed/tv/$bestAnyId/$s/$e")
+        addSrv("tv_nontongo_${bestAnyId}_${s}_$e", "NontonGo HD", "https://www.nontongo.win/embed/tv/$bestAnyId/$s/$e")
         val multiEmbedUrl = buildString {
             append("https://multiembed.mov/directstream.php?video_id=").append(bestImdbFirst)
             if (!bestImdbFirst.startsWith("tt")) append("&tmdb=1")
@@ -959,14 +1039,15 @@ object OmniBeatSeriesRepository {
         }
         addSrv("tv_multiembed_${bestImdbFirst}_${s}_$e", "MultiEmbed", multiEmbedUrl, "גיבוי")
         addSrv("tv_2embed_${bestImdbFirst}_${s}_$e", "2Embed HD", "https://www.2embed.cc/embedtv/$bestImdbFirst&s=$s&e=$e", "גיבוי")
+        addSrv("tv_2embedskin_${bestImdbFirst}_${s}_$e", "2Embed Skin", "https://www.2embed.skin/embedtv/$bestImdbFirst&s=$s&e=$e", "גיבוי")
         if (tmdbId.isNotBlank()) {
             addSrv("tv_vidsrcvip_${tmdbId}_${s}_$e", "VidSrc VIP", "https://vidsrc.vip/embed/tv/$tmdbId/$s/$e", "גיבוי")
-            addSrv("tv_moviesapi_${tmdbId}_${s}_$e", "MoviesAPI", "https://moviesapi.club/tv/$tmdbId-$s-$e", "גיבוי")
+            addSrv("tv_moviesapito_${tmdbId}_${s}_$e", "MoviesAPI TO", "https://moviesapi.to/tv/$tmdbId-$s-$e", "גיבוי")
         }
-        addSrv("tv_embedsu_${bestAnyId}_${s}_$e", "EmbedSU", "https://embed.su/embed/tv/$bestAnyId/$s/$e", "גיבוי")
-        addSrv("tv_vidsrcicu_${bestAnyId}_${s}_$e", "VidSrc ICU", "https://vidsrc.icu/embed/tv/$bestAnyId/$s/$e", "גיבוי")
+        addSrv("tv_hnembed_${bestImdbFirst}_${s}_$e", "HnEmbed", "https://hnembed.cc/embed/tv/$bestImdbFirst/$s/$e", "גיבוי")
         addSrv("tv_vidsrcxyz_${bestImdbFirst}_${s}_$e", "VidSrc XYZ", "https://vidsrc.xyz/embed/tv/$bestImdbFirst/$s/$e", "גיבוי")
         addSrv("tv_vidsrcembed_${bestImdbFirst}_${s}_$e", "VidSrc Embed", "https://vidsrc-embed.ru/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he", "גיבוי")
+        addSrv("tv_vidsrcembedsu_${bestImdbFirst}_${s}_$e", "VidSrc Embed SU", "https://vidsrc-embed.su/embed/tv/$bestImdbFirst/$s/$e?ds_lang=he", "גיבוי")
         return out
     }
 
@@ -1992,4 +2073,96 @@ object OmniBeatAiSeriesEngine {
     }
 
     private fun normKey(raw: String): String = raw.lowercase().replace(Regex("""[^\p{L}\p{N}]"""), "").trim()
+}
+
+
+// =====================================================================
+// IN-PLAYER NEXT-EPISODE & SEASON/EPISODE URL DETECTOR
+// Extracts (season, episode) across all supported TV streaming embed URLs
+// and API calls so switching episodes inside the embed player updates
+// Continue Watching & Last Watched automatically!
+// =====================================================================
+object OmniBeatEpisodeSwitchDetector {
+    private val PATH_TV_SLASH_RE = Regex(
+        """/(?:embed/|v2/embed/|watch/)?(?:tv|series|show|tmdb-tv)/?(?:tt\d+|\d{2,10})[/-](\d{1,2})[/-](\d{1,3})(?=[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TMDB_TV_DASH_RE = Regex(
+        """tmdb-tv-\d{2,10}/(\d{1,2})/(\d{1,3})(?=[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TV_TMDB_DASH_RE = Regex(
+        """/tv/tmdb/\d{2,10}-(\d{1,2})-(\d{1,3})(?=[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SEASON_EP_PATH_RE = Regex(
+        """/(?:season|s)/(\d{1,2})/(?:episode|ep|e)/(\d{1,3})(?=[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val QUERY_SEASON_RE = Regex("""[?&](?:season|s|sea|season_number)=(\d{1,2})(?=&|#|$)""", RegexOption.IGNORE_CASE)
+    private val QUERY_EPISODE_RE = Regex("""[?&](?:episode|ep|e|episode_number)=(\d{1,3})(?=&|#|$)""", RegexOption.IGNORE_CASE)
+    private val SXXEXX_RE = Regex("""(?<![a-z0-9])s(\d{1,2})[._-]?e(\d{1,3})(?![0-9])""", RegexOption.IGNORE_CASE)
+
+    fun extractSeasonEpisodeFromUrl(rawUrl: String): Pair<Int, Int>? {
+        val url = rawUrl.trim()
+        if (url.length < 10) return null
+        val low = url.lowercase()
+        val pathOnly = low.substringBefore('?').substringBefore('#')
+        val staticExts = listOf(".css", ".woff", ".woff2", ".ttf", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".gif", ".ts", ".m4s")
+        if (staticExts.any { pathOnly.endsWith(it) }) return null
+
+        TMDB_TV_DASH_RE.find(url)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull() ?: 0
+            val e = m.groupValues[2].toIntOrNull() ?: 0
+            if (isValidSE(s, e)) return s to e
+        }
+        TV_TMDB_DASH_RE.find(url)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull() ?: 0
+            val e = m.groupValues[2].toIntOrNull() ?: 0
+            if (isValidSE(s, e)) return s to e
+        }
+        PATH_TV_SLASH_RE.find(url)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull() ?: 0
+            val e = m.groupValues[2].toIntOrNull() ?: 0
+            if (isValidSE(s, e)) return s to e
+        }
+        SEASON_EP_PATH_RE.find(url)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull() ?: 0
+            val e = m.groupValues[2].toIntOrNull() ?: 0
+            if (isValidSE(s, e)) return s to e
+        }
+        val qs = QUERY_SEASON_RE.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val qe = QUERY_EPISODE_RE.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        if (isValidSE(qs, qe)) return qs to qe
+
+        if (!pathOnly.endsWith(".vtt") && !pathOnly.endsWith(".srt")) {
+            SXXEXX_RE.find(url)?.let { m ->
+                val s = m.groupValues[1].toIntOrNull() ?: 0
+                val e = m.groupValues[2].toIntOrNull() ?: 0
+                if (isValidSE(s, e)) return s to e
+            }
+        }
+        return null
+    }
+
+    fun computeNextEpisode(
+        currentSeason: Int,
+        currentEpisode: Int,
+        seasons: List<SeriesSeason>
+    ): Pair<Int, Int> {
+        val curS = currentSeason.coerceAtLeast(1)
+        val curE = currentEpisode.coerceAtLeast(1)
+        val seasonObj = seasons.firstOrNull { it.seasonNumber == curS }
+        val maxEpInSeason = seasonObj?.episodes?.maxOfOrNull { it.episodeNumber } ?: 0
+        if (maxEpInSeason > 0 && curE >= maxEpInSeason) {
+            val nextSeasonObj = seasons.firstOrNull { it.seasonNumber == curS + 1 }
+            if (nextSeasonObj != null) {
+                val firstEp = nextSeasonObj.episodes.minOfOrNull { it.episodeNumber } ?: 1
+                return nextSeasonObj.seasonNumber to firstEp
+            }
+        }
+        return curS to (curE + 1)
+    }
+
+    private fun isValidSE(s: Int, e: Int): Boolean = s in 1..60 && e in 1..999
 }
