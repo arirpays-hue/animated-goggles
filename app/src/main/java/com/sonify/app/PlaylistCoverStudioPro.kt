@@ -78,8 +78,8 @@ import kotlin.random.Random
 enum class ProCoverStyle(val labelHe: String, val labelEn: String) {
     ARTIST_CUTOUT_STUDIO("חיתוך אמן (100%)", "Artist Cutout Studio"),
     CLEAN_CUSTOM_PHOTO("תמונה מלאה נקייה", "Clean Full Photo"),
-    SPOTIFY_RADIO_3_CIRCLES("רדיו 3 עיגולים", "Spotify 3-Circle Radio"),
-    SPOTIFY_CLEAN_BAR("פס ספוטיפיי נקי", "Spotify Clean Bar"),
+    SPOTIFY_RADIO_3_CIRCLES("רדיו 3 עיגולים", "OmniBeat 3-Circle Radio"),
+    SPOTIFY_CLEAN_BAR("פס OmniBeat נקי", "OmniBeat Clean Bar"),
     VINYL_RECORD_SLEEVE("עטיפת ויניל", "Vinyl Record Sleeve"),
     CD_JEWEL_CASE("דיסק CD מבריק", "CD Jewel Case"),
     CASSETTE_RETRO_TAPE("קלטת רטרו 90s", "Retro Cassette 90s"),
@@ -1023,9 +1023,9 @@ object ProCoverStudioRenderer {
             drawFilmGrain(canvas, sz, recipe.grain)
         }
 
-        // Step 3: Crisp Brand Emblem (Top-Start)
+        // Step 3: Crisp Black & White OmniBeat Vector Emblem (adapted to cover style & local brightness)
         if (recipe.showSonifyMark && recipe.style != ProCoverStyle.CLEAN_CUSTOM_PHOTO && recipe.style != ProCoverStyle.VOGUE_MAGAZINE_COVER) {
-            drawSonifyBrandDot(canvas, sz, recipe.style, primaryColor)
+            drawOmniBeatCornerMark(canvas, out, sz, recipe.style, primaryColor)
         }
 
         // Step 4: Crisp Typography Overlay (Title + Subtitle)
@@ -1211,28 +1211,79 @@ object ProCoverStudioRenderer {
         canvas.drawBitmap(bmp, srcRect, dst, paint)
     }
 
-    private fun drawSonifyBrandDot(canvas: Canvas, sz: Int, coverStyle: ProCoverStyle, primaryColor: Int) {
-        val cx = sz * 0.09f
-        val cy = sz * 0.09f
-        val r = sz * 0.036f
-        val dotColor = if (coverStyle == ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES) contrastInkFor(primaryColor) else AndroidColor.WHITE
-        val waveColor = if (dotColor == AndroidColor.WHITE) AndroidColor.rgb(16, 16, 18) else primaryColor
-        canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor })
-        val wp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = waveColor
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = r * 0.16f
-        }
-        for (i in -1..1) {
-            val y = cy + i * r * 0.34f
-            val hw = r * (0.54f - (i + 1) * 0.07f)
-            val path = Path().apply {
-                moveTo(cx - hw, y + r * 0.08f)
-                quadTo(cx, y - r * 0.14f, cx + hw, y + r * 0.08f)
+    private fun sampleRegionLuminance(bmp: Bitmap, cx: Float, cy: Float, radius: Float, fallbackColor: Int): Double {
+        return runCatching {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return@runCatching colorLuminance(fallbackColor)
+            val offsets = floatArrayOf(-0.6f, 0f, 0.6f)
+            var sum = 0.0
+            var count = 0
+            for (dy in offsets) {
+                for (dx in offsets) {
+                    val px = (cx + dx * radius).toInt().coerceIn(0, w - 1)
+                    val py = (cy + dy * radius).toInt().coerceIn(0, h - 1)
+                    sum += colorLuminance(bmp.getPixel(px, py))
+                    count++
+                }
             }
-            canvas.drawPath(path, wp)
+            if (count > 0) sum / count else colorLuminance(fallbackColor)
+        }.getOrDefault(colorLuminance(fallbackColor))
+    }
+
+    private fun colorLuminance(color: Int): Double {
+        return (0.299 * AndroidColor.red(color) + 0.587 * AndroidColor.green(color) + 0.114 * AndroidColor.blue(color)) / 255.0
+    }
+
+    private fun drawOmniBeatCornerMark(
+        canvas: Canvas,
+        renderedBitmap: Bitmap,
+        sz: Int,
+        coverStyle: ProCoverStyle,
+        primaryColor: Int
+    ) {
+        // Adapt placement cleanly to each cover layout so frames, film holes & borders never overlap the mark
+        val (cx, cy, r) = when (coverStyle) {
+            ProCoverStyle.FILM_STRIP_CINEMA -> Triple(sz * 0.172f, sz * 0.125f, sz * 0.042f)
+            ProCoverStyle.DUOTONE_MAGAZINE -> Triple(sz * 0.122f, sz * 0.122f, sz * 0.043f)
+            ProCoverStyle.CD_JEWEL_CASE -> Triple(sz * 0.095f, sz * 0.072f, sz * 0.038f)
+            ProCoverStyle.VINYL_RECORD_SLEEVE -> Triple(sz * 0.095f, sz * 0.074f, sz * 0.039f)
+            ProCoverStyle.HALFTONE_POSTER -> Triple(sz * 0.155f, sz * 0.155f, sz * 0.044f)
+            ProCoverStyle.MINIMAL_SWISS_GRID -> Triple(sz * 0.095f, sz * 0.215f, sz * 0.042f)
+            else -> Triple(sz * 0.098f, sz * 0.098f, sz * 0.045f)
         }
+
+        // Adapt black-and-white vector finish to match each cover's visual aesthetic
+        val monoStyle = when (coverStyle) {
+            ProCoverStyle.VINYL_RECORD_SLEEVE,
+            ProCoverStyle.CD_JEWEL_CASE,
+            ProCoverStyle.AURORA_MESH_GRADIENT,
+            ProCoverStyle.NEON_CYBER_FRAME,
+            ProCoverStyle.ARCH_PORTAL_LUXE,
+            ProCoverStyle.BLUR_GLASS_CARD,
+            ProCoverStyle.FILM_STRIP_CINEMA,
+            ProCoverStyle.WAVEFORM_AUDIO_ART -> OmniBeatMonoMarkStyle.GLASS_OUTLINE
+
+            ProCoverStyle.CASSETTE_RETRO_TAPE,
+            ProCoverStyle.POLAROID_GALLERY,
+            ProCoverStyle.STICKER_SCRAPBOOK,
+            ProCoverStyle.HALFTONE_POSTER -> OmniBeatMonoMarkStyle.RETRO_STAMP
+
+            else -> OmniBeatMonoMarkStyle.SOLID_INVERTED
+        }
+
+        // Sample actual pixels behind the emblem so B&W polarity always has maximum crisp legibility
+        val localLum = sampleRegionLuminance(renderedBitmap, cx, cy, r * 1.15f, primaryColor)
+        val isLightBg = localLum > 0.56
+
+        drawOmniBeatVectorMarkMonochromeNative(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            radius = r,
+            isLightBackground = isLightBg,
+            style = monoStyle
+        )
     }
 
     private fun drawStudioTypography(
@@ -1930,7 +1981,7 @@ fun PlaylistCoverStudioProSheet(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(str.t("הצג סמל מותג בפינה", "Show Corner Brand Mark"), color = SpotifyWhite, fontSize = 12.5.sp)
+                        Text(str.t("הצג סמל OmniBeat בפינה", "Show OmniBeat Corner Mark"), color = SpotifyWhite, fontSize = 12.5.sp)
                         Switch(
                             checked = recipe.showSonifyMark,
                             onCheckedChange = { recipe = recipe.copy(showSonifyMark = it) },
