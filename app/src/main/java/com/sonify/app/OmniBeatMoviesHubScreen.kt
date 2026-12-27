@@ -366,6 +366,7 @@ fun OmniBeatMoviesHubScreen(
             record = playingOffline,
             initialResumeSec = activeOfflineResumeSec,
             isEn = isEn,
+            onPauseMusicIfPlaying = onPauseMusicIfPlaying,
             onClose = { activeOfflineRecord = null }
         )
         return
@@ -379,6 +380,7 @@ fun OmniBeatMoviesHubScreen(
             initialServerIndex = activePlayerServerIdx,
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
+            onPauseMusicIfPlaying = onPauseMusicIfPlaying,
             onClose = { activePlayerData = null }
         )
         return
