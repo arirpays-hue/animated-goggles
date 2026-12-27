@@ -213,6 +213,7 @@ fun OmniBeatMoviesHubScreen(
     var searchResults by remember { mutableStateOf<List<MovieItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
+    var searchRequestSeq by remember { mutableIntStateOf(0) }
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
     var catalogFilter by remember { mutableStateOf(CatalogFilterState()) }
@@ -305,13 +306,25 @@ fun OmniBeatMoviesHubScreen(
 
     fun runSearch() {
         val q = searchQuery.trim()
-        if (q.isBlank()) return
-        scope.launch {
-            activeSection = MoviesHubSection.DISCOVER
-            isSearching = true
-            hasSearched = true
-            searchResults = runCatching { DooPlayMoviesRepository.searchMovies(activeSource, q) }.getOrDefault(emptyList())
+        if (q.isBlank()) {
+            searchRequestSeq++
+            hasSearched = false
+            searchResults = emptyList()
             isSearching = false
+            return
+        }
+        val reqId = ++searchRequestSeq
+        val targetSource = activeSource
+        activeSection = MoviesHubSection.DISCOVER
+        isSearching = true
+        hasSearched = true
+        searchResults = emptyList()
+        scope.launch {
+            val found = runCatching { DooPlayMoviesRepository.searchMovies(targetSource, q) }.getOrDefault(emptyList())
+            if (searchRequestSeq == reqId) {
+                searchResults = found
+                isSearching = false
+            }
         }
     }
 
@@ -575,7 +588,15 @@ fun OmniBeatMoviesHubScreen(
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = { nextQ ->
+                            searchQuery = nextQ
+                            if (nextQ.isBlank()) {
+                                searchRequestSeq++
+                                hasSearched = false
+                                searchResults = emptyList()
+                                isSearching = false
+                            }
+                        },
                         placeholder = {
                             Text(
                                 if (isEn) "Search movies by title..." else "חפש סרט לפי שם...",
