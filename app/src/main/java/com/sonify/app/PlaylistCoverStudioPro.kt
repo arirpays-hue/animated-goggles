@@ -1023,9 +1023,9 @@ object ProCoverStudioRenderer {
             drawFilmGrain(canvas, sz, recipe.grain)
         }
 
-        // Step 3: Crisp Black & White OmniBeat Vector Emblem (adapted to cover style & local brightness)
+        // Step 3: Color-Adapted OmniBeat Vector Emblem (matches cover palette & local brightness)
         if (recipe.showSonifyMark && recipe.style != ProCoverStyle.CLEAN_CUSTOM_PHOTO && recipe.style != ProCoverStyle.VOGUE_MAGAZINE_COVER) {
-            drawOmniBeatCornerMark(canvas, out, sz, recipe.style, primaryColor)
+            drawOmniBeatCornerMark(canvas, out, sz, recipe.style, primaryColor, secondaryColor, accentColor)
         }
 
         // Step 4: Crisp Typography Overlay (Title + Subtitle)
@@ -1235,12 +1235,40 @@ object ProCoverStudioRenderer {
         return (0.299 * AndroidColor.red(color) + 0.587 * AndroidColor.green(color) + 0.114 * AndroidColor.blue(color)) / 255.0
     }
 
+    private fun sampleCoverDominantColor(bmp: Bitmap, fallbackColor: Int): Int {
+        return runCatching {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 4 || h <= 4) return@runCatching fallbackColor
+            var bestColor = fallbackColor
+            var bestScore = -1f
+            val hsv = FloatArray(3)
+            val steps = 7
+            for (gy in 1..steps) {
+                val py = (h * gy / (steps + 1)).coerceIn(0, h - 1)
+                for (gx in 1..steps) {
+                    val px = (w * gx / (steps + 1)).coerceIn(0, w - 1)
+                    val c = bmp.getPixel(px, py)
+                    AndroidColor.colorToHSV(c, hsv)
+                    val score = hsv[1] * 0.72f + (if (hsv[2] in 0.25f..0.92f) 0.28f else 0.05f)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestColor = c
+                    }
+                }
+            }
+            bestColor
+        }.getOrDefault(fallbackColor)
+    }
+
     private fun drawOmniBeatCornerMark(
         canvas: Canvas,
         renderedBitmap: Bitmap,
         sz: Int,
         coverStyle: ProCoverStyle,
-        primaryColor: Int
+        primaryColor: Int,
+        secondaryColor: Int,
+        accentColor: Int
     ) {
         // Adapt placement cleanly to each cover layout so frames, film holes & borders never overlap the mark
         val (cx, cy, r) = when (coverStyle) {
@@ -1253,7 +1281,7 @@ object ProCoverStudioRenderer {
             else -> Triple(sz * 0.098f, sz * 0.098f, sz * 0.045f)
         }
 
-        // Adapt black-and-white vector finish to match each cover's visual aesthetic
+        // Adapt vector finish to match each cover's visual aesthetic
         val monoStyle = when (coverStyle) {
             ProCoverStyle.VINYL_RECORD_SLEEVE,
             ProCoverStyle.CD_JEWEL_CASE,
@@ -1272,8 +1300,20 @@ object ProCoverStudioRenderer {
             else -> OmniBeatMonoMarkStyle.SOLID_INVERTED
         }
 
-        // Sample actual pixels behind the emblem so B&W polarity always has maximum crisp legibility
-        val localLum = sampleRegionLuminance(renderedBitmap, cx, cy, r * 1.15f, primaryColor)
+        // For pure photo-mosaic / 35mm film covers, sample dominant tone from the actual photos so the logo matches them!
+        val effectivePrimary = when (coverStyle) {
+            ProCoverStyle.FOUR_TILE_MOSAIC,
+            ProCoverStyle.FILM_STRIP_CINEMA -> sampleCoverDominantColor(renderedBitmap, primaryColor)
+            else -> primaryColor
+        }
+        val effectiveAccent = when (coverStyle) {
+            ProCoverStyle.FOUR_TILE_MOSAIC,
+            ProCoverStyle.FILM_STRIP_CINEMA -> effectivePrimary
+            else -> accentColor
+        }
+
+        // Sample actual pixels behind the emblem so contrast polarity always remains razor-sharp
+        val localLum = sampleRegionLuminance(renderedBitmap, cx, cy, r * 1.15f, effectivePrimary)
         val isLightBg = localLum > 0.56
 
         drawOmniBeatVectorMarkMonochromeNative(
@@ -1282,7 +1322,10 @@ object ProCoverStudioRenderer {
             cy = cy,
             radius = r,
             isLightBackground = isLightBg,
-            style = monoStyle
+            style = monoStyle,
+            primaryColorArgb = effectivePrimary,
+            secondaryColorArgb = secondaryColor,
+            accentColorArgb = effectiveAccent
         )
     }
 
