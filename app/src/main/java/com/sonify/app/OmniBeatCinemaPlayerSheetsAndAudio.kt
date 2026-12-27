@@ -198,7 +198,9 @@ internal fun CinemaHeadphoneMediaSessionEffect(
     onConnectedHeadphoneChanged: (String?) -> Unit
 ) {
     val context = LocalContext.current
+    val hostActivity = remember(context) { context.findActivity() }
     val appCtx = remember(context) { context.applicationContext }
+    var isHostResumed by remember { mutableStateOf(true) }
 
     val latestTitle by rememberUpdatedState(title)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
@@ -620,24 +622,64 @@ internal fun CinemaHeadphoneMediaSessionEffect(
         }
     }
 
-    LaunchedEffect(mediaSessionRef.value, isPlaying, playbackSpeed, currentPosSec / 3L, displayPrefs.headphoneGesturesEnabled) {
-        val sess = mediaSessionRef.value ?: return@LaunchedEffect
-        runCatching {
-            if (!sess.isActive) sess.isActive = true
-            sess.setPlaybackState(buildPlaybackState(isPlaying, currentPosSec, playbackSpeed))
+    // Deactivate Cinema MediaSession immediately when leaving the app so OS/HyperOS never shows stale active playback!
+    DisposableEffect(hostActivity, mediaSessionRef.value) {
+        val owner = hostActivity as? LifecycleOwner
+        if (owner == null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                        isHostResumed = false
+                        mediaSessionRef.value?.let { sess ->
+                            runCatching {
+                                sess.setPlaybackState(buildPlaybackState(false, latestPosSec, 0f))
+                                sess.isActive = false
+                            }
+                        }
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        isHostResumed = true
+                        mediaSessionRef.value?.let { sess ->
+                            runCatching {
+                                sess.isActive = true
+                                sess.setPlaybackState(buildPlaybackState(latestIsPlaying, latestPosSec, latestSpeed))
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
         }
     }
 
-    // Keepalive heartbeat: prevents Chromium WebView or background music sessions from stealing headphone AVRCP buttons
-    LaunchedEffect(mediaSessionRef.value, displayPrefs.headphoneGesturesEnabled, isWebViewStage) {
+    LaunchedEffect(mediaSessionRef.value, isHostResumed, isPlaying, playbackSpeed, currentPosSec / 3L, displayPrefs.headphoneGesturesEnabled) {
+        val sess = mediaSessionRef.value ?: return@LaunchedEffect
+        runCatching {
+            if (!isHostResumed) {
+                sess.setPlaybackState(buildPlaybackState(false, currentPosSec, 0f))
+                sess.isActive = false
+            } else {
+                if (!sess.isActive) sess.isActive = true
+                sess.setPlaybackState(buildPlaybackState(isPlaying, currentPosSec, playbackSpeed))
+            }
+        }
+    }
+
+    // Keepalive heartbeat (ONLY while app is in foreground): prevents Chromium WebView from stealing headphone AVRCP buttons
+    LaunchedEffect(mediaSessionRef.value, isHostResumed, displayPrefs.headphoneGesturesEnabled) {
+        if (!isHostResumed) return@LaunchedEffect
         val sess = mediaSessionRef.value ?: return@LaunchedEffect
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        while (displayPrefs.headphoneGesturesEnabled) {
+        while (isHostResumed && displayPrefs.headphoneGesturesEnabled) {
             delay(2_500L)
+            if (!isHostResumed) break
             runCatching {
                 if (!sess.isActive) sess.isActive = true
-                val activePlay = latestIsPlaying || latestIsWebViewStage
-                sess.setPlaybackState(buildPlaybackState(activePlay, latestPosSec, latestSpeed))
+                sess.setPlaybackState(buildPlaybackState(latestIsPlaying, latestPosSec, latestSpeed))
                 latestOnDeviceChanged(detectConnectedHeadphoneLabel(am))
             }
         }
