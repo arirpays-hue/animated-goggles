@@ -1193,7 +1193,7 @@ fun OmniBeatMoviesHubScreen(
                     langLabel = detected.shortTag,
                     embedUrl = if (detected != MovieStreamOrigin.DIRECT_VIDEO) cleanUrl else "",
                     directStreamUrl = if (detected == MovieStreamOrigin.DIRECT_VIDEO) cleanUrl else "",
-                    isHeadlessPageExtractor = (detected == MovieStreamOrigin.WEBSITE_PAGE)
+                    isHeadlessPageExtractor = false
                 )
                 launchCinemaPlayer(
                     detail = MovieDetailData(movie = item, servers = listOf(srv)),
@@ -1414,11 +1414,16 @@ internal fun DirectLinkStreamDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val u = linkInput.trim()
-                    if (u.startsWith("http://", true) || u.startsWith("https://", true) || u.startsWith("tg://", true)) {
-                        onLaunchLink(u, titleInput)
+                    val raw = linkInput.trim()
+                    val normalized = when {
+                        raw.startsWith("http://", true) || raw.startsWith("https://", true) || raw.startsWith("tg://", true) -> raw
+                        raw.contains(".") && !raw.contains(" ") -> "https://$raw"
+                        else -> ""
+                    }
+                    if (normalized.isNotBlank()) {
+                        onLaunchLink(normalized, titleInput)
                     } else {
-                        errMsg = if (isEn) "Enter a valid http/https/tg link" else "הזן קישור תקין המתחיל ב-http/https/tg"
+                        errMsg = if (isEn) "Enter a valid link (Google Drive, Telegram, MP4, HLS...)" else "הזן קישור תקין (Google Drive, טלגרם, MP4, HLS...)"
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
