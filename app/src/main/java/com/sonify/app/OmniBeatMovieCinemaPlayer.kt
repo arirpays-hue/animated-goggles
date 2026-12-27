@@ -176,7 +176,8 @@ private fun applyCinemaWebViewProfile(wv: WebView, targetUrl: String) {
         setSupportZoom(false)
         builtInZoomControls = false
         displayZoomControls = false
-        cacheMode = if (allowCrossDomainCookies) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+        val useSmartCache = OmniBeatMoviesStore.currentDisplayPrefs().isSmartWebCacheActive
+        cacheMode = if (allowCrossDomainCookies || useSmartCache) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
         databaseEnabled = allowCrossDomainCookies
         useWideViewPort = true
         loadWithOverviewMode = true
@@ -3457,7 +3458,9 @@ fun OmniBeatMovieCinemaPlayer(
                                         hasSniffedAnyMedia = true
                                         showStallSwitchHint = false
                                     }
-                                    if (isGetMethod && !isLikelySegmentMediaUrl(u) && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24) {
+                                    if (!OmniBeatMoviesStore.currentDisplayPrefs().isBgProbingDisabled &&
+                                        isGetMethod && !isLikelySegmentMediaUrl(u) && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24
+                                    ) {
                                         val pUrl = latestMoviePageUrl
                                         scope.launch {
                                             OmniBeatMovieDownloadManager.probeAndCacheIfMedia(pUrl, u, ref, reqHdrs)
@@ -3489,7 +3492,9 @@ fun OmniBeatMovieCinemaPlayer(
                                         OmniBeatDetectedStreamCache.recordObservedUrl(latestMoviePageUrl, u, ref, reqHdrs)
                                         val isNotJsOrImg = !pathNoQ.endsWith(".js") && !pathNoQ.endsWith(".png") && !pathNoQ.endsWith(".jpg") &&
                                             !pathNoQ.endsWith(".jpeg") && !pathNoQ.endsWith(".webp")
-                                        if (isNotJsOrImg && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24) {
+                                        if (!OmniBeatMoviesStore.currentDisplayPrefs().isBgProbingDisabled &&
+                                            isNotJsOrImg && bgProbedUrls.putIfAbsent(u, true) == null && bgProbeCount.incrementAndGet() <= 24
+                                        ) {
                                             val pUrl = latestMoviePageUrl
                                             scope.launch {
                                                 val foundMedia = OmniBeatMovieDownloadManager.probeAndCacheIfMedia(pUrl, u, ref, reqHdrs)
@@ -4750,7 +4755,8 @@ fun OmniBeatMovieCinemaPlayer(
                     val refreshed = OmniBeatServerHealthEngine.filterAndRankServersDetailed(
                         servers = resolvedDetail.servers,
                         referer = activeMovie.pageUrl,
-                        sourceBaseUrl = source.baseUrl
+                        sourceBaseUrl = source.baseUrl,
+                        forceFullScan = true
                     )
                     if (refreshed.servers.isNotEmpty()) {
                         resolvedDetail = resolvedDetail.copy(
