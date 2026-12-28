@@ -201,7 +201,12 @@ fun OmniBeatOfflineMoviePlayer(
         isCheckingOrRepairing = false
     }
 
-    LaunchedEffect(activeRecord.videoFilePath, activeRecord.subtitleFilePath) {
+    LaunchedEffect(activeRecord.videoFilePath, activeRecord.subtitleFilePath, activeRecord.hasHardcodedSubtitles) {
+        if (activeRecord.hasHardcodedSubtitles && activeRecord.subtitleFilePath.isBlank()) {
+            subtitleTracks = emptyList()
+            activeSubIndex = -1
+            return@LaunchedEffect
+        }
         val loaded = withContext(Dispatchers.IO) {
             if (activeRecord.subtitleFilePath.isNotBlank()) {
                 val f = File(activeRecord.subtitleFilePath)
