@@ -784,9 +784,9 @@ fun SearchArcadeSecretHostCard(
             onPlay = { activeLaunch = SearchSecretTarget.BRICK_BREAKER }
         )
         SearchSecretTarget.CHESS -> ArcadeHeroLaunchCard(
-            title = state.strings.t("שחמט תלת-ממד 3D • 5,000 קרבות", "3D Royal Chess • 5,000 Matches"),
+            title = state.strings.t("שחמט תלת-ממד 3D", "3D Royal Chess"),
             subtitle = state.strings.t("כלי שיש תלת-ממדיים, לוח פרספקטיבה אמיתי, בינה מלאכותית או 2 שחקנים!", "Sculpted 3D marble pieces, tabletop perspective board, smart AI & 2-Player!"),
-            badgeText = state.strings.t("שלב ${ArcadeProgressStore.getStage(ctx, "chess")} / 5,000", "Stage ${ArcadeProgressStore.getStage(ctx, "chess")} / 5,000"),
+            badgeText = state.strings.t("שחמט 3D", "3D CHESS"),
             accent = Color(0xFFE5BE72),
             secondary = Color(0xFF8B5CF6),
             previewKind = SearchSecretTarget.CHESS,
