@@ -774,6 +774,7 @@ data class DownloadedMovieRecord(
     val publicSubtitleUri: String = "",
     val subtitleLabel: String = "",
     val includesSubtitles: Boolean = false,
+    val hasEmbeddedSubtitles: Boolean = false,
     val sizeBytes: Long = 0L,
     val downloadedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -1405,7 +1406,698 @@ object OmniBeatDetectedStreamCache {
         )
     }
 
+    private val capturedSubTracksMap = ConcurrentHashMap<String, MutableList<Pair<Boolean, MovieSubtitleTrack>>>()
+
+    fun recordCapturedSubtitleTrack(
+        pageUrl: String,
+        track: MovieSubtitleTrack,
+        isOnScreenShowing: Boolean = false
+    ) {
+        val k = keyFor(pageUrl)
+        if (k.isBlank() || track.cues.isEmpty()) return
+        val list = capturedSubTracksMap.getOrPut(k) { mutableListOf() }
+        synchronized(list) {
+            list.removeAll { (_, existing) ->
+                (track.url.isNotBlank() && existing.url.equals(track.url, true)) ||
+                    (existing.label.equals(track.label, true) && existing.language.equals(track.language, true))
+            }
+            if (isOnScreenShowing) {
+                for (i in list.indices) {
+                    if (list[i].first) list[i] = false to list[i].second
+                }
+                list.add(0, true to track)
+            } else {
+                list.add(false to track)
+            }
+            list.sortWith(compareByDescending<Pair<Boolean, MovieSubtitleTrack>> { it.first }.thenByDescending { it.second.cues.size })
+            while (list.size > 10) list.removeAt(list.lastIndex)
+        }
+    }
+
+    fun getCapturedSubtitleTracks(pageUrl: String): List<MovieSubtitleTrack> {
+        val list = capturedSubTracksMap[keyFor(pageUrl)] ?: return emptyList()
+        return synchronized(list) { list.map { it.second } }
+    }
+
+    fun getOnScreenSubtitleTrack(pageUrl: String): MovieSubtitleTrack? {
+        val list = capturedSubTracksMap[keyFor(pageUrl)] ?: return null
+        return synchronized(list) {
+            list.firstOrNull { it.first }?.second ?: list.firstOrNull()?.second
+        }
+    }
+
     fun get(pageUrl: String): DetectedMovieMedia? = map[keyFor(pageUrl)]
+}
+
+// =====================================================================
+// PURE-KOTLIN ISO-BMFF MP4 TIMED-TEXT (tx3g / mov_text) SUBTITLE MUXER & READER
+// Losslessly embeds subtitles into a SINGLE standard .mp4 file with zero re-encoding
+// and zero mdat byte-offset shifts (compatible with OmniBeat, VLC, MX Player, Kodi, etc.)
+// =====================================================================
+object OmniBeatMp4SubtitleMuxer {
+
+    private data class Mp4BoxRef(
+        val offset: Long,
+        val size: Long,
+        val headerSize: Int,
+        val type: String
+    )
+
+    private fun readTopBoxes(raf: RandomAccessFile, start: Long, end: Long): List<Mp4BoxRef> {
+        val out = mutableListOf<Mp4BoxRef>()
+        var pos = start
+        val hdr = ByteArray(16)
+        while (pos + 8L <= end) {
+            raf.seek(pos)
+            val r = raf.read(hdr, 0, 8)
+            if (r < 8) break
+            var sz = u32(hdr, 0)
+            val type = String(hdr, 4, 4, Charsets.ISO_8859_1)
+            var hSize = 8
+            if (sz == 1L) {
+                if (pos + 16L > end) break
+                raf.readFully(hdr, 8, 8)
+                sz = i64(hdr, 8)
+                hSize = 16
+            } else if (sz == 0L) {
+                sz = end - pos
+            }
+            if (sz < hSize || pos + sz > end) break
+            out.add(Mp4BoxRef(pos, sz, hSize, type))
+            pos += sz
+        }
+        return out
+    }
+
+    private fun readMemoryBoxes(data: ByteArray, start: Int = 0, end: Int = data.size): List<Mp4BoxRef> {
+        val out = mutableListOf<Mp4BoxRef>()
+        var pos = start
+        while (pos + 8 <= end) {
+            var sz = u32(data, pos)
+            val type = String(data, pos + 4, 4, Charsets.ISO_8859_1)
+            var hSize = 8
+            if (sz == 1L) {
+                if (pos + 16 > end) break
+                sz = i64(data, pos + 8)
+                hSize = 16
+            } else if (sz == 0L) {
+                sz = (end - pos).toLong()
+            }
+            if (sz < hSize || pos + sz > end.toLong()) break
+            out.add(Mp4BoxRef(pos.toLong(), sz, hSize, type))
+            pos += sz.toInt()
+        }
+        return out
+    }
+
+    private fun u16(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+
+    private fun u32(b: ByteArray, off: Int): Long =
+        ((b[off].toLong() and 0xFFL) shl 24) or
+            ((b[off + 1].toLong() and 0xFFL) shl 16) or
+            ((b[off + 2].toLong() and 0xFFL) shl 8) or
+            (b[off + 3].toLong() and 0xFFL)
+
+    private fun i64(b: ByteArray, off: Int): Long =
+        (u32(b, off) shl 32) or u32(b, off + 4)
+
+    private fun writeU16(out: ByteArrayOutputStream, v: Int) {
+        out.write((v ushr 8) and 0xFF)
+        out.write(v and 0xFF)
+    }
+
+    private fun writeU32(out: ByteArrayOutputStream, v: Long) {
+        out.write(((v ushr 24) and 0xFFL).toInt())
+        out.write(((v ushr 16) and 0xFFL).toInt())
+        out.write(((v ushr 8) and 0xFFL).toInt())
+        out.write((v and 0xFFL).toInt())
+    }
+
+    private fun writeU64(out: ByteArrayOutputStream, v: Long) {
+        writeU32(out, (v ushr 32) and 0xFFFFFFFFL)
+        writeU32(out, v and 0xFFFFFFFFL)
+    }
+
+    private fun makeBox(type: String, payload: ByteArray): ByteArray {
+        val total = 8L + payload.size.toLong()
+        val out = ByteArrayOutputStream(payload.size + 16)
+        if (total <= 0xFFFFFFFFL) {
+            writeU32(out, total)
+            out.write(type.toByteArray(Charsets.ISO_8859_1), 0, 4)
+        } else {
+            writeU32(out, 1L)
+            out.write(type.toByteArray(Charsets.ISO_8859_1), 0, 4)
+            writeU64(out, 16L + payload.size.toLong())
+        }
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    private fun packIso639(lang: String): Int {
+        val low = lang.trim().lowercase()
+        val code3 = when {
+            low == "he" || low == "heb" || low == "iw" || low.startsWith("he-") || low.contains("hebrew") || low.contains("עברית") -> "heb"
+            low == "en" || low == "eng" || low.startsWith("en-") || low.contains("english") -> "eng"
+            low == "ar" || low == "ara" || low.startsWith("ar-") || low.contains("arab") -> "ara"
+            low == "ru" || low == "rus" || low.startsWith("ru-") -> "rus"
+            low == "es" || low == "spa" || low.startsWith("es-") -> "spa"
+            low == "fr" || low == "fra" || low == "fre" || low.startsWith("fr-") -> "fra"
+            low.length == 3 && low.all { it in 'a'..'z' } -> low
+            else -> "und"
+        }
+        return (((code3[0].code - 0x60) and 0x1F) shl 10) or
+            (((code3[1].code - 0x60) and 0x1F) shl 5) or
+            ((code3[2].code - 0x60) and 0x1F)
+    }
+
+    private fun unpackIso639(packed: Int): String {
+        val c1 = ((packed ushr 10) and 0x1F) + 0x60
+        val c2 = ((packed ushr 5) and 0x1F) + 0x60
+        val c3 = (packed and 0x1F) + 0x60
+        if (c1 !in 'a'.code..'z'.code || c2 !in 'a'.code..'z'.code || c3 !in 'a'.code..'z'.code) return "und"
+        return "${c1.toChar()}${c2.toChar()}${c3.toChar()}"
+    }
+
+    private fun normalizeCuesForTx3g(rawCues: List<MovieSubtitleCue>): List<MovieSubtitleCue> {
+        val clean = rawCues
+            .filter { it.endMs > it.startMs && it.text.isNotBlank() && !MovieSubtitleParser.isThumbnailSpriteCueText(it.text) }
+            .map { it.copy(startMs = it.startMs.coerceAtLeast(0L), endMs = it.endMs.coerceAtLeast(it.startMs + 100L)) }
+            .sortedBy { it.startMs }
+        if (clean.isEmpty()) return emptyList()
+
+        val merged = mutableListOf<MovieSubtitleCue>()
+        for (cue in clean) {
+            val prev = merged.lastOrNull()
+            if (prev == null) {
+                merged.add(cue)
+            } else if (cue.startMs <= prev.startMs + 90L) {
+                val combinedText = if (prev.text.contains(cue.text)) prev.text else "${prev.text}\n${cue.text}"
+                merged[merged.lastIndex] = prev.copy(
+                    endMs = maxOf(prev.endMs, cue.endMs),
+                    text = combinedText
+                )
+            } else if (cue.startMs < prev.endMs) {
+                merged[merged.lastIndex] = prev.copy(endMs = cue.startMs)
+                if (cue.endMs > cue.startMs) merged.add(cue)
+            } else {
+                merged.add(cue)
+            }
+        }
+        return merged.filter { it.endMs > it.startMs }
+    }
+
+    fun embedSubtitlesIntoMp4(
+        inputMp4: File,
+        outputMp4: File,
+        cues: List<MovieSubtitleCue>,
+        language: String = "he",
+        trackLabel: String = "עברית"
+    ): Boolean {
+        if (!inputMp4.exists() || inputMp4.length() < 4_096L) return false
+        val normCues = normalizeCuesForTx3g(cues)
+        if (normCues.isEmpty()) return false
+
+        return runCatching {
+            RandomAccessFile(inputMp4, "r").use { raf ->
+                val fileLen = raf.length()
+                val topBoxes = readTopBoxes(raf, 0L, fileLen)
+                val hasFtyp = topBoxes.any { it.type == "ftyp" }
+                val moovRef = topBoxes.firstOrNull { it.type == "moov" } ?: return@use false
+                if (!hasFtyp || moovRef.size > 32L * 1024L * 1024L) return@use false
+
+                val moovPayloadLen = (moovRef.size - moovRef.headerSize).toInt()
+                val moovPayload = ByteArray(moovPayloadLen)
+                raf.seek(moovRef.offset + moovRef.headerSize)
+                raf.readFully(moovPayload)
+
+                val moovChildren = readMemoryBoxes(moovPayload)
+                val mvhdRef = moovChildren.firstOrNull { it.type == "mvhd" } ?: return@use false
+                val mvhdPayload = moovPayload.copyOfRange(
+                    mvhdRef.offset.toInt() + mvhdRef.headerSize,
+                    (mvhdRef.offset + mvhdRef.size).toInt()
+                )
+                if (mvhdPayload.size < 96) return@use false
+                val mvhdVersion = mvhdPayload[0].toInt() and 0xFF
+                val movieTimescale = if (mvhdVersion == 1) u32(mvhdPayload, 20) else u32(mvhdPayload, 12)
+                val safeMovieTs = movieTimescale.coerceAtLeast(1L)
+                var maxTrackId = u32(mvhdPayload, mvhdPayload.size - 4).toInt().coerceAtLeast(1)
+
+                var videoWidth = 1280
+                var videoHeight = 720
+                for (child in moovChildren) {
+                    if (child.type != "trak") continue
+                    val tpStart = child.offset.toInt() + child.headerSize
+                    val tpEnd = (child.offset + child.size).toInt()
+                    val tChildren = readMemoryBoxes(moovPayload, tpStart, tpEnd)
+                    val tkhd = tChildren.firstOrNull { it.type == "tkhd" } ?: continue
+                    val tkStart = tkhd.offset.toInt() + tkhd.headerSize
+                    val tkEnd = (tkhd.offset + tkhd.size).toInt()
+                    val tkLen = tkEnd - tkStart
+                    if (tkLen >= 84) {
+                        val tkVer = moovPayload[tkStart].toInt() and 0xFF
+                        val tid = u32(moovPayload, tkStart + if (tkVer == 1) 20 else 12).toInt()
+                        if (tid >= maxTrackId) maxTrackId = tid + 1
+                        val w = (u32(moovPayload, tkEnd - 8) ushr 16).toInt()
+                        val h = (u32(moovPayload, tkEnd - 4) ushr 16).toInt()
+                        if (w in 160..32000 && h in 120..32000) {
+                            videoWidth = w
+                            videoHeight = h
+                        }
+                    }
+                }
+
+                val subTrackId = maxTrackId.coerceAtLeast(2)
+                val nextIdVal = (subTrackId + 1).toLong()
+                mvhdPayload[mvhdPayload.size - 4] = ((nextIdVal ushr 24) and 0xFFL).toByte()
+                mvhdPayload[mvhdPayload.size - 3] = ((nextIdVal ushr 16) and 0xFFL).toByte()
+                mvhdPayload[mvhdPayload.size - 2] = ((nextIdVal ushr 8) and 0xFFL).toByte()
+                mvhdPayload[mvhdPayload.size - 1] = (nextIdVal and 0xFFL).toByte()
+
+                val subPayloadOut = ByteArrayOutputStream(normCues.size * 48)
+                val sampleSizes = ArrayList<Int>(normCues.size * 2 + 2)
+                val sampleDurations = ArrayList<Long>(normCues.size * 2 + 2)
+                var cursorMs = 0L
+                for (cue in normCues) {
+                    if (cue.startMs > cursorMs) {
+                        val gap = cue.startMs - cursorMs
+                        subPayloadOut.write(0)
+                        subPayloadOut.write(0)
+                        sampleSizes.add(2)
+                        sampleDurations.add(gap)
+                        cursorMs = cue.startMs
+                    }
+                    var utf = cue.text.toByteArray(Charsets.UTF_8)
+                    if (utf.size > 32_000) utf = utf.copyOf(32_000)
+                    writeU16(subPayloadOut, utf.size)
+                    subPayloadOut.write(utf)
+                    sampleSizes.add(2 + utf.size)
+                    val dur = (cue.endMs - cursorMs).coerceAtLeast(1L)
+                    sampleDurations.add(dur)
+                    cursorMs += dur
+                }
+                subPayloadOut.write(0)
+                subPayloadOut.write(0)
+                sampleSizes.add(2)
+                sampleDurations.add(500L)
+                val totalSubMs = cursorMs + 500L
+                val subPayloadBytes = subPayloadOut.toByteArray()
+
+                val moovIsLast = (moovRef.offset + moovRef.size == fileLen)
+                var currentOutPos = 0L
+                BufferedOutputStream(FileOutputStream(outputMp4), 256 * 1024).use { out ->
+                    val copyBuf = ByteArray(256 * 1024)
+                    for (b in topBoxes) {
+                        if (b.type == "moov") {
+                            if (!moovIsLast) {
+                                if (b.size <= 0xFFFFFFFFL) {
+                                    val freeHdr = ByteArrayOutputStream(8)
+                                    writeU32(freeHdr, b.size)
+                                    freeHdr.write("free".toByteArray(Charsets.ISO_8859_1))
+                                    out.write(freeHdr.toByteArray())
+                                    writeZeroPadding(out, b.size - 8L)
+                                } else {
+                                    val freeHdr = ByteArrayOutputStream(16)
+                                    writeU32(freeHdr, 1L)
+                                    freeHdr.write("free".toByteArray(Charsets.ISO_8859_1))
+                                    writeU64(freeHdr, b.size)
+                                    out.write(freeHdr.toByteArray())
+                                    writeZeroPadding(out, b.size - 16L)
+                                }
+                                currentOutPos += b.size
+                            }
+                            continue
+                        }
+                        raf.seek(b.offset)
+                        var remaining = b.size
+                        while (remaining > 0L) {
+                            val toRead = minOf(remaining, copyBuf.size.toLong()).toInt()
+                            val n = raf.read(copyBuf, 0, toRead)
+                            if (n <= 0) return@use false
+                            out.write(copyBuf, 0, n)
+                            remaining -= n.toLong()
+                            currentOutPos += n.toLong()
+                        }
+                    }
+
+                    val subMdatHeaderSize = if (8L + subPayloadBytes.size.toLong() <= 0xFFFFFFFFL) 8L else 16L
+                    val subDataOffset = currentOutPos + subMdatHeaderSize
+                    val subMdatBox = makeBox("mdat", subPayloadBytes)
+                    out.write(subMdatBox)
+                    currentOutPos += subMdatBox.size.toLong()
+
+                    val subTrakBox = buildTx3gSubtitleTrak(
+                        trackId = subTrackId,
+                        movieTimescale = safeMovieTs,
+                        totalSubMs = totalSubMs,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        language = language,
+                        trackLabel = trackLabel.ifBlank { if (language.startsWith("he", true)) "Hebrew" else "Subtitles" },
+                        sampleSizes = sampleSizes,
+                        sampleDurations = sampleDurations,
+                        chunkOffset = subDataOffset
+                    )
+
+                    val newMoovInner = ByteArrayOutputStream(moovPayload.size + subTrakBox.size + 64)
+                    for (child in moovChildren) {
+                        if (child.type == "mvhd") {
+                            newMoovInner.write(makeBox("mvhd", mvhdPayload))
+                        } else {
+                            newMoovInner.write(moovPayload, child.offset.toInt(), child.size.toInt())
+                        }
+                    }
+                    newMoovInner.write(subTrakBox)
+                    val newMoovBox = makeBox("moov", newMoovInner.toByteArray())
+                    out.write(newMoovBox)
+                    out.flush()
+                }
+                outputMp4.exists() && outputMp4.length() >= inputMp4.length()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun writeZeroPadding(out: OutputStream, count: Long) {
+        val zeros = ByteArray(32 * 1024)
+        var rem = count
+        while (rem > 0L) {
+            val chunk = minOf(rem, zeros.size.toLong()).toInt()
+            out.write(zeros, 0, chunk)
+            rem -= chunk.toLong()
+        }
+    }
+
+    private fun buildTx3gSubtitleTrak(
+        trackId: Int,
+        movieTimescale: Long,
+        totalSubMs: Long,
+        videoWidth: Int,
+        videoHeight: Int,
+        language: String,
+        trackLabel: String,
+        sampleSizes: List<Int>,
+        sampleDurations: List<Long>,
+        chunkOffset: Long
+    ): ByteArray {
+        val durInMovieTs = ((totalSubMs * movieTimescale) / 1000L).coerceIn(1L, 0xFFFFFFFFL)
+
+        val tkhdOut = ByteArrayOutputStream(84)
+        writeU32(tkhdOut, 0x00000003L)
+        writeU32(tkhdOut, 0L)
+        writeU32(tkhdOut, 0L)
+        writeU32(tkhdOut, trackId.toLong())
+        writeU32(tkhdOut, 0L)
+        writeU32(tkhdOut, durInMovieTs)
+        writeU32(tkhdOut, 0L); writeU32(tkhdOut, 0L)
+        writeU16(tkhdOut, 0xFFFF)
+        writeU16(tkhdOut, 0)
+        writeU16(tkhdOut, 0)
+        writeU16(tkhdOut, 0)
+        writeU32(tkhdOut, 0x00010000L); writeU32(tkhdOut, 0L); writeU32(tkhdOut, 0L)
+        writeU32(tkhdOut, 0L); writeU32(tkhdOut, 0x00010000L); writeU32(tkhdOut, 0L)
+        writeU32(tkhdOut, 0L); writeU32(tkhdOut, 0L); writeU32(tkhdOut, 0x40000000L)
+        writeU32(tkhdOut, (videoWidth.toLong() and 0xFFFFL) shl 16)
+        writeU32(tkhdOut, (videoHeight.toLong() and 0xFFFFL) shl 16)
+        val tkhdBox = makeBox("tkhd", tkhdOut.toByteArray())
+
+        val mdhdOut = ByteArrayOutputStream(24)
+        writeU32(mdhdOut, 0L)
+        writeU32(mdhdOut, 0L)
+        writeU32(mdhdOut, 0L)
+        writeU32(mdhdOut, 1000L)
+        writeU32(mdhdOut, totalSubMs.coerceIn(1L, 0xFFFFFFFFL))
+        writeU16(mdhdOut, packIso639(language))
+        writeU16(mdhdOut, 0)
+        val mdhdBox = makeBox("mdhd", mdhdOut.toByteArray())
+
+        val hdlrOut = ByteArrayOutputStream(64)
+        writeU32(hdlrOut, 0L)
+        writeU32(hdlrOut, 0L)
+        hdlrOut.write("sbtl".toByteArray(Charsets.ISO_8859_1))
+        repeat(12) { hdlrOut.write(0) }
+        val safeLabel = trackLabel.replace("\u0000", "").take(64).toByteArray(Charsets.UTF_8)
+        hdlrOut.write(safeLabel)
+        hdlrOut.write(0)
+        val hdlrBox = makeBox("hdlr", hdlrOut.toByteArray())
+
+        val nmhdBox = makeBox("nmhd", ByteArray(4))
+
+        val urlBox = makeBox("url ", byteArrayOf(0, 0, 0, 1))
+        val drefOut = ByteArrayOutputStream(24)
+        writeU32(drefOut, 0L)
+        writeU32(drefOut, 1L)
+        drefOut.write(urlBox)
+        val dinfBox = makeBox("dinf", makeBox("dref", drefOut.toByteArray()))
+
+        val ftabOut = ByteArrayOutputStream(16)
+        writeU16(ftabOut, 1)
+        writeU16(ftabOut, 1)
+        ftabOut.write(5)
+        ftabOut.write("Serif".toByteArray(Charsets.ISO_8859_1))
+        val ftabBox = makeBox("ftab", ftabOut.toByteArray())
+
+        val tx3gOut = ByteArrayOutputStream(64)
+        repeat(6) { tx3gOut.write(0) }
+        writeU16(tx3gOut, 1)
+        writeU32(tx3gOut, 0L)
+        tx3gOut.write(1)
+        tx3gOut.write(0xFF)
+        tx3gOut.write(byteArrayOf(0x00, 0x00, 0x00, 0x80.toByte()))
+        writeU16(tx3gOut, 0)
+        writeU16(tx3gOut, 0)
+        writeU16(tx3gOut, videoHeight.coerceIn(120, 32000))
+        writeU16(tx3gOut, videoWidth.coerceIn(160, 32000))
+        writeU16(tx3gOut, 0)
+        writeU16(tx3gOut, 0)
+        writeU16(tx3gOut, 1)
+        tx3gOut.write(0)
+        tx3gOut.write(18)
+        tx3gOut.write(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
+        tx3gOut.write(ftabBox)
+        val tx3gBox = makeBox("tx3g", tx3gOut.toByteArray())
+
+        val stsdOut = ByteArrayOutputStream(tx3gBox.size + 8)
+        writeU32(stsdOut, 0L)
+        writeU32(stsdOut, 1L)
+        stsdOut.write(tx3gBox)
+        val stsdBox = makeBox("stsd", stsdOut.toByteArray())
+
+        val rle = ArrayList<Pair<Int, Long>>()
+        for (d in sampleDurations) {
+            val safeD = d.coerceIn(1L, 0xFFFFFFFFL)
+            if (rle.isNotEmpty() && rle.last().second == safeD) {
+                val last = rle.last()
+                rle[rle.lastIndex] = (last.first + 1) to safeD
+            } else {
+                rle.add(1 to safeD)
+            }
+        }
+        val sttsOut = ByteArrayOutputStream(8 + rle.size * 8)
+        writeU32(sttsOut, 0L)
+        writeU32(sttsOut, rle.size.toLong())
+        for ((cnt, delta) in rle) {
+            writeU32(sttsOut, cnt.toLong())
+            writeU32(sttsOut, delta)
+        }
+        val sttsBox = makeBox("stts", sttsOut.toByteArray())
+
+        val stscOut = ByteArrayOutputStream(20)
+        writeU32(stscOut, 0L)
+        writeU32(stscOut, 1L)
+        writeU32(stscOut, 1L)
+        writeU32(stscOut, sampleSizes.size.toLong())
+        writeU32(stscOut, 1L)
+        val stscBox = makeBox("stsc", stscOut.toByteArray())
+
+        val stszOut = ByteArrayOutputStream(12 + sampleSizes.size * 4)
+        writeU32(stszOut, 0L)
+        writeU32(stszOut, 0L)
+        writeU32(stszOut, sampleSizes.size.toLong())
+        for (sz in sampleSizes) writeU32(stszOut, sz.toLong())
+        val stszBox = makeBox("stsz", stszOut.toByteArray())
+
+        val co64Out = ByteArrayOutputStream(16)
+        writeU32(co64Out, 0L)
+        writeU32(co64Out, 1L)
+        writeU64(co64Out, chunkOffset)
+        val co64Box = makeBox("co64", co64Out.toByteArray())
+
+        val stblInner = ByteArrayOutputStream()
+        stblInner.write(stsdBox)
+        stblInner.write(sttsBox)
+        stblInner.write(stscBox)
+        stblInner.write(stszBox)
+        stblInner.write(co64Box)
+        val stblBox = makeBox("stbl", stblInner.toByteArray())
+
+        val minfInner = ByteArrayOutputStream()
+        minfInner.write(nmhdBox)
+        minfInner.write(dinfBox)
+        minfInner.write(stblBox)
+        val minfBox = makeBox("minf", minfInner.toByteArray())
+
+        val mdiaInner = ByteArrayOutputStream()
+        mdiaInner.write(mdhdBox)
+        mdiaInner.write(hdlrBox)
+        mdiaInner.write(minfBox)
+        val mdiaBox = makeBox("mdia", mdiaInner.toByteArray())
+
+        val trakInner = ByteArrayOutputStream()
+        trakInner.write(tkhdBox)
+        trakInner.write(mdiaBox)
+        return makeBox("trak", trakInner.toByteArray())
+    }
+
+    fun extractEmbeddedSubtitles(mp4File: File): MovieSubtitleTrack? {
+        if (!mp4File.exists() || mp4File.length() < 128L) return null
+        return runCatching {
+            RandomAccessFile(mp4File, "r").use { raf ->
+                val fileLen = raf.length()
+                val topBoxes = readTopBoxes(raf, 0L, fileLen)
+                val moovRef = topBoxes.firstOrNull { it.type == "moov" } ?: return@use null
+                if (moovRef.size > 32L * 1024L * 1024L) return@use null
+
+                val moovPayload = ByteArray((moovRef.size - moovRef.headerSize).toInt())
+                raf.seek(moovRef.offset + moovRef.headerSize)
+                raf.readFully(moovPayload)
+
+                val moovChildren = readMemoryBoxes(moovPayload)
+                for (child in moovChildren) {
+                    if (child.type != "trak") continue
+                    val tChildren = readMemoryBoxes(moovPayload, child.offset.toInt() + child.headerSize, (child.offset + child.size).toInt())
+                    val mdia = tChildren.firstOrNull { it.type == "mdia" } ?: continue
+                    val mChildren = readMemoryBoxes(moovPayload, mdia.offset.toInt() + mdia.headerSize, (mdia.offset + mdia.size).toInt())
+                    val hdlr = mChildren.firstOrNull { it.type == "hdlr" } ?: continue
+                    val hpStart = hdlr.offset.toInt() + hdlr.headerSize
+                    val hpEnd = (hdlr.offset + hdlr.size).toInt()
+                    if (hpEnd - hpStart < 24) continue
+                    val handlerType = String(moovPayload, hpStart + 8, 4, Charsets.ISO_8859_1)
+                    if (handlerType != "sbtl" && handlerType != "text") continue
+
+                    val rawLabelBytes = moovPayload.copyOfRange(hpStart + 24, hpEnd)
+                    val zeroIdx = rawLabelBytes.indexOf(0.toByte()).let { if (it >= 0) it else rawLabelBytes.size }
+                    val trackName = String(rawLabelBytes, 0, zeroIdx, Charsets.UTF_8).trim()
+
+                    val mdhd = mChildren.firstOrNull { it.type == "mdhd" } ?: continue
+                    val mdStart = mdhd.offset.toInt() + mdhd.headerSize
+                    val mdVer = moovPayload[mdStart].toInt() and 0xFF
+                    val timescale = (if (mdVer == 1) u32(moovPayload, mdStart + 20) else u32(moovPayload, mdStart + 12)).coerceAtLeast(1L)
+                    val langPacked = u16(moovPayload, mdStart + if (mdVer == 1) 32 else 20)
+                    val lang3 = unpackIso639(langPacked)
+                    val lang2 = when (lang3) {
+                        "heb" -> "he"
+                        "eng" -> "en"
+                        "ara" -> "ar"
+                        else -> lang3
+                    }
+
+                    val minf = mChildren.firstOrNull { it.type == "minf" } ?: continue
+                    val minfChildren = readMemoryBoxes(moovPayload, minf.offset.toInt() + minf.headerSize, (minf.offset + minf.size).toInt())
+                    val stbl = minfChildren.firstOrNull { it.type == "stbl" } ?: continue
+                    val sChildren = readMemoryBoxes(moovPayload, stbl.offset.toInt() + stbl.headerSize, (stbl.offset + stbl.size).toInt())
+
+                    val sttsRef = sChildren.firstOrNull { it.type == "stts" } ?: continue
+                    val stscRef = sChildren.firstOrNull { it.type == "stsc" } ?: continue
+                    val stszRef = sChildren.firstOrNull { it.type == "stsz" } ?: continue
+                    val co64Ref = sChildren.firstOrNull { it.type == "co64" }
+                    val stcoRef = sChildren.firstOrNull { it.type == "stco" }
+                    if (co64Ref == null && stcoRef == null) continue
+
+                    val sttsStart = sttsRef.offset.toInt() + sttsRef.headerSize
+                    val sttsCount = u32(moovPayload, sttsStart + 4).toInt().coerceAtMost(500_000)
+                    val durations = ArrayList<Long>()
+                    var p = sttsStart + 8
+                    for (i in 0 until sttsCount) {
+                        val sc = u32(moovPayload, p).toInt().coerceAtMost(200_000)
+                        val sd = u32(moovPayload, p + 4)
+                        p += 8
+                        repeat(sc) { durations.add(sd) }
+                    }
+
+                    val stszStart = stszRef.offset.toInt() + stszRef.headerSize
+                    val constSize = u32(moovPayload, stszStart + 4).toInt()
+                    val sampleCount = u32(moovPayload, stszStart + 8).toInt().coerceAtMost(durations.size)
+                    val sizes = IntArray(sampleCount)
+                    if (constSize > 0) {
+                        sizes.fill(constSize)
+                    } else {
+                        var sp = stszStart + 12
+                        for (i in 0 until sampleCount) {
+                            sizes[i] = u32(moovPayload, sp).toInt()
+                            sp += 4
+                        }
+                    }
+
+                    val chunkOffsets = if (co64Ref != null) {
+                        val cs = co64Ref.offset.toInt() + co64Ref.headerSize
+                        val cnt = u32(moovPayload, cs + 4).toInt()
+                        LongArray(cnt) { idx -> i64(moovPayload, cs + 8 + idx * 8) }
+                    } else {
+                        val cs = stcoRef!!.offset.toInt() + stcoRef.headerSize
+                        val cnt = u32(moovPayload, cs + 4).toInt()
+                        LongArray(cnt) { idx -> u32(moovPayload, cs + 8 + idx * 4) }
+                    }
+                    if (chunkOffsets.isEmpty()) continue
+
+                    val stscStart = stscRef.offset.toInt() + stscRef.headerSize
+                    val stscCount = u32(moovPayload, stscStart + 4).toInt()
+                    val stscRuns = Array(stscCount) { idx ->
+                        val base = stscStart + 8 + idx * 12
+                        u32(moovPayload, base).toInt() to u32(moovPayload, base + 4).toInt()
+                    }
+
+                    val cues = ArrayList<MovieSubtitleCue>()
+                    var sampleIdx = 0
+                    var timeTicks = 0L
+                    for (chunkIdx in chunkOffsets.indices) {
+                        if (sampleIdx >= sampleCount) break
+                        val chunkNum1 = chunkIdx + 1
+                        var samplesInChunk = 1
+                        for (run in stscRuns) {
+                            if (run.first <= chunkNum1) samplesInChunk = run.second else break
+                        }
+                        var fileCursor = chunkOffsets[chunkIdx]
+                        for (s in 0 until samplesInChunk) {
+                            if (sampleIdx >= sampleCount) break
+                            val sz = sizes[sampleIdx]
+                            val durTicks = durations[sampleIdx]
+                            if (sz in 3..65_536 && fileCursor >= 0L && fileCursor + sz <= fileLen) {
+                                val raw = ByteArray(sz)
+                                raf.seek(fileCursor)
+                                raf.readFully(raw)
+                                val txtLen = u16(raw, 0)
+                                if (txtLen > 0 && 2 + txtLen <= raw.size) {
+                                    val txt = String(raw, 2, txtLen, Charsets.UTF_8).trim()
+                                    if (txt.isNotBlank() && !MovieSubtitleParser.isThumbnailSpriteCueText(txt)) {
+                                        val startMs = (timeTicks * 1000L) / timescale
+                                        val endMs = ((timeTicks + durTicks) * 1000L) / timescale
+                                        if (endMs > startMs) {
+                                            cues.add(MovieSubtitleCue(startMs, endMs, txt))
+                                        }
+                                    }
+                                }
+                            }
+                            fileCursor += sz.toLong()
+                            timeTicks += durTicks
+                            sampleIdx++
+                        }
+                    }
+
+                    if (cues.isNotEmpty()) {
+                        val finalLabel = trackName.ifBlank { if (lang2 == "he") "עברית (מוטמע בקובץ)" else "Embedded Subtitles" }
+                        return@use MovieSubtitleTrack(
+                            id = "embedded_tx3g_${mp4File.name.hashCode()}",
+                            label = finalLabel,
+                            language = lang2,
+                            cues = cues,
+                            isFromSource = true
+                        )
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
 }
 
 // =====================================================================
@@ -2210,6 +2902,7 @@ object OmniBeatMoviesStore {
                 put("publicSubUri", r.publicSubtitleUri)
                 put("subLabel", r.subtitleLabel)
                 put("withSubs", r.includesSubtitles)
+                put("embeddedSubs", r.hasEmbeddedSubtitles)
                 put("sizeBytes", r.sizeBytes)
                 put("ts", r.downloadedAtMs)
             })
@@ -2232,6 +2925,7 @@ object OmniBeatMoviesStore {
                         publicSubtitleUri = o.optString("publicSubUri"),
                         subtitleLabel = o.optString("subLabel"),
                         includesSubtitles = o.optBoolean("withSubs", false),
+                        hasEmbeddedSubtitles = o.optBoolean("embeddedSubs", false),
                         sizeBytes = o.optLong("sizeBytes", 0L),
                         downloadedAtMs = o.optLong("ts", 0L)
                     )
@@ -3223,7 +3917,10 @@ object OmniBeatMovieDownloadManager {
     private data class HlsDownloadResult(
         val bytesWritten: Long,
         val isFmp4: Boolean,
-        val expectedDurationSec: Double
+        val expectedDurationSec: Double,
+        val hlsSubtitlePlaylistUrl: String = "",
+        val hlsSubtitleLabel: String = "",
+        val hlsSubtitleLang: String = "he"
     )
 
     fun hasActiveDownloads(): Boolean = activeJobs.isNotEmpty() || _activeDownloads.value.isNotEmpty()
@@ -3281,6 +3978,7 @@ object OmniBeatMovieDownloadManager {
         source: MovieSourceSite,
         serverIndex: Int = 0,
         includeSubtitles: Boolean = true,
+        embedSubtitlesInSingleFile: Boolean = false,
         preferredSubtitleTrack: MovieSubtitleTrack? = null,
         explicitStreamUrl: String = "",
         explicitReferer: String = "",
@@ -3520,10 +4218,11 @@ object OmniBeatMovieDownloadManager {
                     return@launch
                 }
 
-                // Remux raw HLS (.ts / fragmented .mp4) into a standard seekable MP4 with a full moov/stss keyframe index
-                // so seeking to any timestamp works instantaneously without resetting to 00:00!
+                // Remux raw HLS (.ts / fragmented .mp4 / non-MP4 when embedding single-file subtitles) into a standard seekable MP4
+                // with a full moov/stss keyframe index so seeking works instantaneously!
                 var sourceReadyFile = tempVideo
-                if (verified.isHls || ext.equals("ts", ignoreCase = true) || needsSeekIndexRepair(tempVideo)) {
+                val needMp4ForSingleFileEmbed = includeSubtitles && embedSubtitlesInSingleFile && !ext.equals("mp4", ignoreCase = true)
+                if (verified.isHls || ext.equals("ts", ignoreCase = true) || needMp4ForSingleFileEmbed || needsSeekIndexRepair(tempVideo)) {
                     if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
                     updateProgress(
                         MovieDownloadProgress(
@@ -3589,6 +4288,91 @@ object OmniBeatMovieDownloadManager {
                     }
                 }
 
+                var finalSubPath = ""
+                var finalSubLabel = ""
+                var savedSubCues = false
+                var embeddedIntoSingleFile = false
+                if (includeSubtitles) {
+                    if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
+                    updateProgress(
+                        MovieDownloadProgress(
+                            movieId = movie.id,
+                            title = movie.title,
+                            progressPct = 97,
+                            statusLabel = if (embedSubtitlesInSingleFile) {
+                                if (isEn) "Preparing subtitles to embed..." else "מכין כתוביות להטמעה בקובץ אחד..."
+                            } else {
+                                if (isEn) "Saving subtitles..." else "שומר כתוביות..."
+                            },
+                            includesSubtitles = true,
+                            downloadedBytes = downloadedBytes,
+                            totalBytes = downloadedBytes
+                        ),
+                        dlToken
+                    )
+                    val resolvedTrack = resolveSubtitleTrackForDownload(
+                        detail = detail,
+                        preferredTrack = preferredSubtitleTrack,
+                        candidateSubUrls = candidateSubUrls,
+                        hlsSubPlaylistUrl = dlOutcome.hlsSubtitlePlaylistUrl,
+                        hlsSubLabel = dlOutcome.hlsSubtitleLabel,
+                        hlsSubLang = dlOutcome.hlsSubtitleLang,
+                        streamHeaders = workingHeaders,
+                        referer = workingReferer,
+                        movieId = movie.id,
+                        token = dlToken
+                    )
+                    if (resolvedTrack != null && resolvedTrack.cues.isNotEmpty()) {
+                        if (embedSubtitlesInSingleFile && ext.equals("mp4", ignoreCase = true)) {
+                            updateProgress(
+                                MovieDownloadProgress(
+                                    movieId = movie.id,
+                                    title = movie.title,
+                                    progressPct = 98,
+                                    statusLabel = if (isEn) "Embedding subtitles into single MP4..." else "מטמיע כתוביות בתוך קובץ הסרט...",
+                                    includesSubtitles = true,
+                                    downloadedBytes = downloadedBytes,
+                                    totalBytes = downloadedBytes
+                                ),
+                                dlToken
+                            )
+                            val embeddedMp4 = File(moviesDir, "$filePrefix.embedded.mp4")
+                            if (embeddedMp4.exists()) embeddedMp4.delete()
+                            val embedOk = OmniBeatMp4SubtitleMuxer.embedSubtitlesIntoMp4(
+                                inputMp4 = sourceReadyFile,
+                                outputMp4 = embeddedMp4,
+                                cues = resolvedTrack.cues,
+                                language = resolvedTrack.language.ifBlank { "he" },
+                                trackLabel = resolvedTrack.label.ifBlank { if (isEn) "Subtitles" else "עברית" }
+                            )
+                            if (embedOk && embeddedMp4.exists() && OmniBeatSecurityGuard.verifyDownloadedVideoFileSafe(embeddedMp4)) {
+                                runCatching { sourceReadyFile.delete() }
+                                sourceReadyFile = embeddedMp4
+                                tempVideoRef = embeddedMp4
+                                tempPartFiles[movie.id] = embeddedMp4
+                                downloadedBytes = embeddedMp4.length()
+                                finalSubLabel = resolvedTrack.label
+                                savedSubCues = true
+                                embeddedIntoSingleFile = true
+                            } else {
+                                runCatching { embeddedMp4.delete() }
+                            }
+                        }
+                        if (!embeddedIntoSingleFile) {
+                            val srtText = MovieSubtitleParser.formatToSrt(resolvedTrack.cues)
+                            if (srtText.isNotBlank()) {
+                                val subFile = File(moviesDir, "$filePrefix.srt")
+                                subFile.writeText(srtText, Charsets.UTF_8)
+                                finalSubPath = subFile.absolutePath
+                                finalSubLabel = resolvedTrack.label
+                                savedSubCues = true
+                            }
+                        }
+                    }
+                }
+
+                if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
+
                 val finalVideo = File(moviesDir, "$filePrefix.$ext")
                 if (finalVideo.exists()) finalVideo.delete()
                 if (!sourceReadyFile.renameTo(finalVideo)) {
@@ -3597,40 +4381,6 @@ object OmniBeatMovieDownloadManager {
                 }
                 tempPartFiles.remove(movie.id)
                 tempVideoRef = null
-
-                var finalSubPath = ""
-                var finalSubLabel = ""
-                var savedSubCues = false
-                if (includeSubtitles) {
-                    if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
-                    updateProgress(
-                        MovieDownloadProgress(
-                            movieId = movie.id,
-                            title = movie.title,
-                            progressPct = 97,
-                            statusLabel = if (isEn) "Saving subtitles..." else "שומר כתוביות...",
-                            includesSubtitles = true,
-                            downloadedBytes = downloadedBytes,
-                            totalBytes = downloadedBytes
-                        ),
-                        dlToken
-                    )
-                    val srtTextAndLabel = resolveSubtitleSrtForDownload(
-                        detail = detail,
-                        preferredTrack = preferredSubtitleTrack,
-                        candidateSubUrls = candidateSubUrls,
-                        referer = workingReferer
-                    )
-                    if (srtTextAndLabel != null) {
-                        val subFile = File(moviesDir, "$filePrefix.srt")
-                        subFile.writeText(srtTextAndLabel.first, Charsets.UTF_8)
-                        finalSubPath = subFile.absolutePath
-                        finalSubLabel = srtTextAndLabel.second
-                        savedSubCues = true
-                    }
-                }
-
-                if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
 
                 updateProgress(
                     MovieDownloadProgress(
@@ -3651,7 +4401,7 @@ object OmniBeatMovieDownloadManager {
                     else -> "video/mp4"
                 }
                 val publicVideoUri = exportFileToDeviceDownloads(appCtx, finalVideo, "$safeBaseName.$ext", mime)
-                val publicSubUri = if (savedSubCues && finalSubPath.isNotBlank()) {
+                val publicSubUri = if (savedSubCues && !embeddedIntoSingleFile && finalSubPath.isNotBlank()) {
                     exportFileToDeviceDownloads(appCtx, File(finalSubPath), "$safeBaseName.srt", "application/x-subrip")
                 } else ""
 
@@ -3665,12 +4415,18 @@ object OmniBeatMovieDownloadManager {
                         publicSubtitleUri = publicSubUri,
                         subtitleLabel = finalSubLabel,
                         includesSubtitles = savedSubCues,
+                        hasEmbeddedSubtitles = embeddedIntoSingleFile,
                         sizeBytes = finalVideo.length(),
                         downloadedAtMs = System.currentTimeMillis()
                     )
                 )
 
                 _lastNotice.value = when {
+                    embeddedIntoSingleFile -> if (isEn) {
+                        "Downloaded \"${movie.title}\" in a single MP4 with embedded subtitles!"
+                    } else {
+                        "\"${movie.title}\" הורד בקובץ MP4 אחד כולל כתוביות מוטמעות!"
+                    }
                     includeSubtitles && savedSubCues -> if (isEn) {
                         "Downloaded \"${movie.title}\" + subtitles!"
                     } else {
@@ -3892,16 +4648,37 @@ object OmniBeatMovieDownloadManager {
         return null
     }
 
-    private suspend fun resolveSubtitleSrtForDownload(
+    private suspend fun resolveSubtitleTrackForDownload(
         detail: MovieDetailData,
         preferredTrack: MovieSubtitleTrack?,
         candidateSubUrls: List<String>,
-        referer: String
-    ): Pair<String, String>? {
+        hlsSubPlaylistUrl: String = "",
+        hlsSubLabel: String = "",
+        hlsSubLang: String = "he",
+        streamHeaders: Map<String, String> = emptyMap(),
+        referer: String,
+        movieId: String = "",
+        token: Long = -1L
+    ): MovieSubtitleTrack? {
         if (preferredTrack != null && preferredTrack.cues.isNotEmpty()) {
-            val srt = MovieSubtitleParser.formatToSrt(preferredTrack.cues)
-            if (srt.isNotBlank()) return srt to preferredTrack.label
+            return preferredTrack
         }
+        OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(detail.movie.pageUrl)
+            ?.takeIf { it.cues.isNotEmpty() }
+            ?.let { return it }
+
+        if (hlsSubPlaylistUrl.isNotBlank()) {
+            val hlsTrack = fetchHlsSubtitleTrack(
+                subPlaylistUrl = hlsSubPlaylistUrl,
+                headers = streamHeaders,
+                label = hlsSubLabel.ifBlank { "כתוביות מהשרת (HLS)" },
+                language = hlsSubLang.ifBlank { "he" },
+                movieId = movieId,
+                token = token
+            )
+            if (hlsTrack != null && hlsTrack.cues.isNotEmpty()) return hlsTrack
+        }
+
         val orderedUrls = buildList {
             preferredTrack?.url?.takeIf { it.isNotBlank() }?.let { add(it) }
             candidateSubUrls.filter { it.contains("he", true) || it.contains("heb", true) || it.contains("iw", true) }.forEach {
@@ -3911,11 +4688,9 @@ object OmniBeatMovieDownloadManager {
         }
         for (u in orderedUrls) {
             val loaded = DooPlayMoviesRepository.fetchSubtitleTrack(u, referer = referer)
-            if (loaded != null && loaded.cues.isNotEmpty()) {
-                val srt = MovieSubtitleParser.formatToSrt(loaded.cues)
-                if (srt.isNotBlank()) return srt to loaded.label
-            }
+            if (loaded != null && loaded.cues.isNotEmpty()) return loaded
         }
+
         val publicTracks = OmniBeatSubtitleSourcesEngine.searchPublicSubtitles(
             imdbId = detail.imdbId,
             tmdbId = detail.tmdbId,
@@ -3927,12 +4702,58 @@ object OmniBeatMovieDownloadManager {
         )
         for (trk in publicTracks.take(5)) {
             val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(trk.url, trk.label, trk.language)
-            if (loaded != null && loaded.cues.isNotEmpty()) {
-                val srt = MovieSubtitleParser.formatToSrt(loaded.cues)
-                if (srt.isNotBlank()) return srt to loaded.label
-            }
+            if (loaded != null && loaded.cues.isNotEmpty()) return loaded
         }
         return null
+    }
+
+    private suspend fun fetchHlsSubtitleTrack(
+        subPlaylistUrl: String,
+        headers: Map<String, String>,
+        label: String,
+        language: String,
+        movieId: String,
+        token: Long
+    ): MovieSubtitleTrack? = withContext(Dispatchers.IO) {
+        val rawText = fetchTextWithHeaders(subPlaylistUrl, headers, movieId) ?: return@withContext null
+        val trimmed = rawText.replace("\uFEFF", "").trim()
+        if (trimmed.isBlank()) return@withContext null
+        if (!trimmed.startsWith("#EXTM3U", ignoreCase = true)) {
+            val cues = MovieSubtitleParser.parse(trimmed)
+            return@withContext if (cues.isNotEmpty()) {
+                MovieSubtitleTrack(id = "hls_sub_${subPlaylistUrl.hashCode()}", label = label, language = language, url = subPlaylistUrl, cues = cues, isFromSource = true)
+            } else null
+        }
+        val segUrls = trimmed.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { resolveRelativeUrl(it, subPlaylistUrl) }
+            .take(400)
+        if (segUrls.isEmpty()) return@withContext null
+        val allCues = mutableListOf<MovieSubtitleCue>()
+        for (batch in segUrls.chunked(8)) {
+            if (movieId.isNotBlank() && token > 0L && isCancelled(movieId, token)) throw CancellationException()
+            val parsedBatch = coroutineScope {
+                batch.map { su ->
+                    async(Dispatchers.IO) {
+                        val txt = fetchTextWithHeaders(su, headers, movieId).orEmpty()
+                        if (txt.isNotBlank()) MovieSubtitleParser.parse(txt) else emptyList()
+                    }
+                }.awaitAll().flatten()
+            }
+            allCues.addAll(parsedBatch)
+        }
+        val deduped = allCues
+            .distinctBy { "${it.startMs}_${it.endMs}_${it.text}" }
+            .sortedBy { it.startMs }
+        if (deduped.isEmpty()) null else MovieSubtitleTrack(
+            id = "hls_sub_${subPlaylistUrl.hashCode()}",
+            label = label,
+            language = language,
+            url = subPlaylistUrl,
+            cues = deduped,
+            isFromSource = true
+        )
     }
 
     private suspend fun downloadDirectVideoTurbo(
@@ -4141,7 +4962,15 @@ object OmniBeatMovieDownloadManager {
                 ?: return@withContext HlsDownloadResult(0L, false, 0.0)
         }
 
+        var hlsSubPlaylistUrl = ""
+        var hlsSubLabel = ""
+        var hlsSubLang = "he"
         if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            pickBestHlsSubtitleTrack(manifest, playlistUrl)?.let { (u, lbl, lng) ->
+                hlsSubPlaylistUrl = u
+                hlsSubLabel = lbl
+                hlsSubLang = lng
+            }
             val bestVariant = pickBestHlsVariant(manifest, playlistUrl)
             if (bestVariant != null) {
                 if (!isActive || isCancelled(movieId, token)) throw CancellationException()
@@ -4324,7 +5153,10 @@ object OmniBeatMovieDownloadManager {
         HlsDownloadResult(
             bytesWritten = totalCopied.get(),
             isFmp4 = isFmp4,
-            expectedDurationSec = expectedDurationSec
+            expectedDurationSec = expectedDurationSec,
+            hlsSubtitlePlaylistUrl = hlsSubPlaylistUrl,
+            hlsSubtitleLabel = hlsSubLabel,
+            hlsSubtitleLang = hlsSubLang
         )
     }
 
@@ -4449,6 +5281,32 @@ object OmniBeatMovieDownloadManager {
             return variants.minByOrNull { if (it.first > 0L) it.first else Long.MAX_VALUE }?.second
         }
         return variants.maxByOrNull { it.first }?.second
+    }
+
+    private fun pickBestHlsSubtitleTrack(masterText: String, baseUrl: String): Triple<String, String, String>? {
+        val candidates = mutableListOf<Pair<Int, Triple<String, String, String>>>()
+        for (rawLine in masterText.lines()) {
+            val ln = rawLine.trim()
+            if (!ln.startsWith("#EXT-X-MEDIA:", ignoreCase = true)) continue
+            if (!ln.contains("TYPE=SUBTITLES", ignoreCase = true)) continue
+            val uri = Regex("""URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (uri.isBlank()) continue
+            val absUri = resolveRelativeUrl(uri, baseUrl)
+            val name = Regex("""NAME=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val lang = Regex("""LANGUAGE=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(ln)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val isDefault = ln.contains("DEFAULT=YES", ignoreCase = true)
+            val isAuto = ln.contains("AUTOSELECT=YES", ignoreCase = true)
+            val isHe = lang.equals("he", true) || lang.equals("heb", true) || lang.equals("iw", true) ||
+                name.contains("hebrew", true) || name.contains("עברית")
+            var score = 10
+            if (isHe) score += 100
+            if (isDefault) score += 40
+            if (isAuto) score += 15
+            val label = name.ifBlank { if (isHe) "עברית (מהשרת)" else "כתוביות מהשרת" }
+            val normLang = if (isHe) "he" else lang.ifBlank { "auto" }
+            candidates.add(score to Triple(absUri, label, normLang))
+        }
+        return candidates.maxByOrNull { it.first }?.second
     }
 
     private fun fetchTextWithHeaders(url: String, headers: Map<String, String>, callTag: String = ""): String? {
@@ -4610,11 +5468,23 @@ object OmniBeatMovieDownloadManager {
         val tempRemux = File(parentDir, "${baseNameNoExt}_seekfix.mp4")
         if (tempRemux.exists()) tempRemux.delete()
 
+        val existingEmbeddedSub = if (record.hasEmbeddedSubtitles) {
+            OmniBeatMp4SubtitleMuxer.extractEmbeddedSubtitles(srcFile)
+        } else null
         val ok = remuxToSeekableMp4(
             inputFile = srcFile,
             outputFile = tempRemux,
             onProgressPct = onProgressPct
         )
+        if (ok && existingEmbeddedSub != null && existingEmbeddedSub.cues.isNotEmpty()) {
+            val reEmbedded = File(parentDir, "${baseNameNoExt}_seekfix_sub.mp4")
+            if (OmniBeatMp4SubtitleMuxer.embedSubtitlesIntoMp4(tempRemux, reEmbedded, existingEmbeddedSub.cues, existingEmbeddedSub.language, existingEmbeddedSub.label)) {
+                runCatching { tempRemux.delete() }
+                runCatching { reEmbedded.renameTo(tempRemux) }
+            } else {
+                runCatching { reEmbedded.delete() }
+            }
+        }
         if (!ok || !tempRemux.exists() || tempRemux.length() <= 16_384L) {
             runCatching { tempRemux.delete() }
             return@withContext record
