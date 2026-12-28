@@ -1112,10 +1112,25 @@ fun OmniBeatMoviesHubScreen(
     }
 
     downloadOptionTarget?.let { (targetDetail, srvIdx) ->
+        val cachedScreenSub = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(targetDetail.movie.pageUrl)
         MovieDownloadOptionsDialog(
             movieTitle = targetDetail.movie.title,
             isEn = isEn,
+            onScreenSubtitleLabel = cachedScreenSub?.label.orEmpty(),
             onDismiss = { downloadOptionTarget = null },
+            onDownloadEmbeddedSingleFile = {
+                downloadOptionTarget = null
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = targetDetail,
+                    source = activeSource,
+                    serverIndex = srvIdx,
+                    includeSubtitles = true,
+                    embedSubtitlesInSingleFile = true,
+                    preferredSubtitleTrack = cachedScreenSub,
+                    isEn = isEn
+                )
+            },
             onDownloadWithSubtitles = {
                 downloadOptionTarget = null
                 OmniBeatMovieDownloadManager.startMovieDownload(
@@ -1124,6 +1139,8 @@ fun OmniBeatMoviesHubScreen(
                     source = activeSource,
                     serverIndex = srvIdx,
                     includeSubtitles = true,
+                    embedSubtitlesInSingleFile = false,
+                    preferredSubtitleTrack = cachedScreenSub,
                     isEn = isEn
                 )
             },
@@ -1295,7 +1312,9 @@ fun OmniBeatMoviesHubScreen(
 internal fun MovieDownloadOptionsDialog(
     movieTitle: String,
     isEn: Boolean,
+    onScreenSubtitleLabel: String = "",
     onDismiss: () -> Unit,
+    onDownloadEmbeddedSingleFile: (() -> Unit)? = null,
     onDownloadWithSubtitles: () -> Unit,
     onDownloadVideoOnly: () -> Unit
 ) {
@@ -1327,25 +1346,80 @@ internal fun MovieDownloadOptionsDialog(
                     color = SpotifySubtle,
                     fontSize = 12.sp
                 )
-                Button(
-                    onClick = onDownloadWithSubtitles,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (isEn) "Download Movie + Subtitles" else "הורד סרט כולל כתוביות",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp
-                    )
+                if (onDownloadEmbeddedSingleFile != null) {
+                    Button(
+                        onClick = onDownloadEmbeddedSingleFile,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.ClosedCaption, null, modifier = Modifier.size(18.dp))
+                                Text(
+                                    if (isEn) "Single File (Embedded Subtitles)" else "קובץ אחד (סרט + כתוביות מוטמעות)",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (onScreenSubtitleLabel.isNotBlank()) {
+                                    if (isEn) "On-screen: $onScreenSubtitleLabel" else "כתוביות מהמסך: $onScreenSubtitleLabel"
+                                } else {
+                                    if (isEn) "Embeds server subtitles inside one MP4 file" else "מטמיע את כתוביות השרת כחלק מהסרט בקובץ MP4 אחד"
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onDownloadWithSubtitles,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.Subtitles, null, tint = accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isEn) "Movie + Separate Subtitles (SRT)" else "סרט + קובץ כתוביות נפרד (SRT)",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onDownloadWithSubtitles,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isEn) "Download Movie + Subtitles" else "הורד סרט כולל כתוביות",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = onDownloadVideoOnly,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, SpotifyWhite.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
                 ) {
                     Icon(Icons.Rounded.Download, null, tint = SpotifyWhite, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -1615,7 +1689,11 @@ internal fun DownloadedMovieRowCard(
                 ) {
                     Icon(Icons.Rounded.Subtitles, null, tint = accent, modifier = Modifier.size(12.dp))
                     Text(
-                        if (isEn) "Includes Subtitles" else "כולל כתוביות",
+                        if (record.hasEmbeddedSubtitles) {
+                            if (isEn) "Single File • Embedded Subs" else "קובץ אחד • כתוביות מוטמעות"
+                        } else {
+                            if (isEn) "Includes Subtitles" else "כולל כתוביות"
+                        },
                         color = accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
