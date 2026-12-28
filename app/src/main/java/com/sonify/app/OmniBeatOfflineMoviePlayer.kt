@@ -201,26 +201,34 @@ fun OmniBeatOfflineMoviePlayer(
         isCheckingOrRepairing = false
     }
 
-    LaunchedEffect(activeRecord.subtitleFilePath) {
-        if (activeRecord.subtitleFilePath.isNotBlank()) {
-            val loaded = withContext(Dispatchers.IO) {
+    LaunchedEffect(activeRecord.videoFilePath, activeRecord.subtitleFilePath) {
+        val loaded = withContext(Dispatchers.IO) {
+            if (activeRecord.subtitleFilePath.isNotBlank()) {
                 val f = File(activeRecord.subtitleFilePath)
                 if (f.exists() && f.length() > 10L) {
                     val cues = MovieSubtitleParser.parse(f.readText(Charsets.UTF_8))
                     if (cues.isNotEmpty()) {
-                        MovieSubtitleTrack(
+                        return@withContext MovieSubtitleTrack(
                             id = "offline_sub",
                             label = activeRecord.subtitleLabel.ifBlank { if (isEn) "Downloaded Subtitles" else "כתוביות שמורות" },
                             cues = cues,
                             isFromSource = true
                         )
-                    } else null
-                } else null
+                    }
+                }
             }
-            if (loaded != null) {
-                subtitleTracks = listOf(loaded)
-                activeSubIndex = 0
+            if (activeRecord.videoFilePath.isNotBlank()) {
+                OmniBeatMp4SubtitleMuxer.extractEmbeddedSubtitles(File(activeRecord.videoFilePath))?.let { embedded ->
+                    return@withContext embedded.copy(
+                        label = activeRecord.subtitleLabel.ifBlank { embedded.label }
+                    )
+                }
             }
+            null
+        }
+        if (loaded != null) {
+            subtitleTracks = listOf(loaded)
+            activeSubIndex = 0
         }
     }
 
