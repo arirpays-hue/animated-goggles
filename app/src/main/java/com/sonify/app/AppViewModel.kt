@@ -1951,6 +1951,91 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun isTrackQueuedForSwipeRemove(trackId: String): Boolean {
+        val st = _uiState.value
+        val curIdx = st.currentIndex
+        return st.queue.indices.any { i -> i != curIdx && st.queue[i].id == trackId }
+    }
+
+    fun addTrackToQueueAllowDuplicate(track: Track) {
+        val beforeState = _uiState.value
+        val s = beforeState.strings
+        if (beforeState.queue.isEmpty() || beforeState.currentTrack == null) {
+            addToQueue(track)
+            return
+        }
+        val beforeCount = beforeState.queue.count { it.id == track.id }
+        addToQueue(track)
+
+        val afterState = _uiState.value
+        val afterCount = afterState.queue.count { it.id == track.id }
+        if (afterCount <= beforeCount) {
+            // If addToQueue deduplicated the track, explicitly append a second copy so a quick swipe always queues again
+            val updatedQueue = afterState.queue + track
+            val newCount = beforeCount + 1
+            _uiState.update { cur ->
+                cur.copy(
+                    queue = updatedQueue,
+                    statusMessage = s.t(
+                        "נוסף שוב לתור ההשמעה (×$newCount): ${track.title}",
+                        "Added to queue again (×$newCount): ${track.title}"
+                    )
+                )
+            }
+            audioEngine.updateMediaSessionQueue(updatedQueue, s.t("תור ההשמעה", "Up Next"))
+        } else if (beforeCount >= 1) {
+            _uiState.update { cur ->
+                cur.copy(
+                    statusMessage = s.t(
+                        "נוסף שוב לתור ההשמעה (×$afterCount): ${track.title}",
+                        "Added to queue again (×$afterCount): ${track.title}"
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeTrackFromQueueBySwipe(track: Track) {
+        val st = _uiState.value
+        val s = st.strings
+        val curQueue = st.queue.toMutableList()
+        if (curQueue.isEmpty()) return
+
+        val curIdx = st.currentIndex
+        // Prefer removing the latest upcoming occurrence first, then any non-playing occurrence
+        val upcomingIdx = curQueue.indices.lastOrNull { i -> i > curIdx && curQueue[i].id == track.id }
+        val otherIdx = curQueue.indices.lastOrNull { i -> i != curIdx && curQueue[i].id == track.id }
+        val removeIdx = upcomingIdx ?: otherIdx ?: return
+
+        curQueue.removeAt(removeIdx)
+        val newCurrentIdx = when {
+            curQueue.isEmpty() -> -1
+            curIdx < 0 -> curIdx
+            removeIdx < curIdx -> (curIdx - 1).coerceAtLeast(0)
+            else -> curIdx.coerceAtMost(curQueue.lastIndex)
+        }
+        val remainingQueued = curQueue.indices.count { i -> i != newCurrentIdx && curQueue[i].id == track.id }
+        val statusMsg = if (remainingQueued > 0) {
+            s.t(
+                "הוסר מופע אחד מתור ההשמעה (נשארו $remainingQueued): ${track.title}",
+                "Removed one from queue ($remainingQueued left): ${track.title}"
+            )
+        } else {
+            s.t(
+                "הוסר מתור ההשמעה: ${track.title}",
+                "Removed from queue: ${track.title}"
+            )
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                queue = curQueue,
+                currentIndex = newCurrentIdx,
+                statusMessage = statusMsg
+            )
+        }
+        audioEngine.updateMediaSessionQueue(curQueue, s.t("תור ההשמעה", "Up Next"))
+    }
+
     fun reverseUpcomingQueue() {
         val st = _uiState.value
         val s = st.strings
