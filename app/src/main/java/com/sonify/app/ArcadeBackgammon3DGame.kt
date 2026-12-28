@@ -514,6 +514,19 @@ private object ArcadeBackgammonEngine {
         var bestDiceUsed = 0
         val visited = HashSet<Long>(256)
 
+        fun record(endSt: BackgammonState, path: List<BackgammonMove>) {
+            if (path.isEmpty()) return
+            val used = path.size
+            if (used > bestDiceUsed) {
+                bestDiceUsed = used
+                resultMap.clear()
+            }
+            if (used == bestDiceUsed) {
+                val endSig = boardSignature(endSt)
+                resultMap.putIfAbsent(endSig, TurnPlan(path, endSt))
+            }
+        }
+
         fun dfs(cur: BackgammonState, path: List<BackgammonMove>) {
             val sig = boardSignature(cur) * 31L + cur.remainingDice.size
             if (!visited.add(sig)) return
@@ -534,19 +547,6 @@ private object ArcadeBackgammonEngine {
             }
             if (!moved) {
                 record(cur, path)
-            }
-        }
-
-        fun record(endSt: BackgammonState, path: List<BackgammonMove>) {
-            if (path.isEmpty()) return
-            val used = path.size
-            if (used > bestDiceUsed) {
-                bestDiceUsed = used
-                resultMap.clear()
-            }
-            if (used == bestDiceUsed) {
-                val endSig = boardSignature(endSt)
-                resultMap.putIfAbsent(endSig, TurnPlan(path, endSt))
             }
         }
 
