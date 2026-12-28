@@ -446,7 +446,9 @@ fun TrackRowItem(
     isLiked: Boolean = false,
     onLikeClick: (() -> Unit)? = null,
     onSwipeQueue: (() -> Unit)? = null,
-    onSwipeSnooze: (() -> Unit)? = null
+    onSwipeSnooze: (() -> Unit)? = null,
+    isInQueue: Boolean = false,
+    onSwipeRemoveFromQueue: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val uxPrefs by SonifySmartPrefsStore.prefs.collectAsState()
@@ -462,65 +464,144 @@ fun TrackRowItem(
         (uxPrefs.swipeRightAction != TrackSwipeAction.NONE || uxPrefs.swipeLeftAction != TrackSwipeAction.NONE) &&
         (onLikeClick != null || onSwipeQueue != null || onSwipeSnooze != null)
 
+    val rowHaptic = LocalHapticFeedback.current
+    val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
+
     var rawSwipePx by remember(track.id) { mutableFloatStateOf(0f) }
+    var isSwipingHoriz by remember(track.id) { mutableStateOf(false) }
+    var holdRemoveArmed by remember(track.id) { mutableStateOf(false) }
     val animatedSwipePx by animateFloatAsState(targetValue = rawSwipePx, label = "track_row_swipe")
+    val displaySwipePx = if (isSwipingHoriz) rawSwipePx else animatedSwipePx
+
     val density = LocalDensity.current
     val swipeTriggerPx = remember(density) { with(density) { 64.dp.toPx() } }
-    val swipeMaxPx = remember(density) { with(density) { 84.dp.toPx() } }
+    val swipeMaxPx = remember(density) { with(density) { 104.dp.toPx() } }
 
-    fun executeSwipeAction(action: TrackSwipeAction) {
+    val latestOnSwipeQueue by rememberUpdatedState(onSwipeQueue)
+    val latestOnRemoveFromQueue by rememberUpdatedState(onSwipeRemoveFromQueue)
+    val latestIsInQueue by rememberUpdatedState(isInQueue)
+    val latestOnLikeClick by rememberUpdatedState(onLikeClick)
+    val latestOnDownloadClick by rememberUpdatedState(onDownloadClick)
+    val latestOnSwipeSnooze by rememberUpdatedState(onSwipeSnooze)
+
+    val activeQueueHoldDir = when {
+        isSwipingHoriz && rawSwipePx >= swipeTriggerPx &&
+            uxPrefs.swipeRightAction == TrackSwipeAction.ADD_TO_QUEUE &&
+            isInQueue && onSwipeRemoveFromQueue != null -> 1
+        isSwipingHoriz && rawSwipePx <= -swipeTriggerPx &&
+            uxPrefs.swipeLeftAction == TrackSwipeAction.ADD_TO_QUEUE &&
+            isInQueue && onSwipeRemoveFromQueue != null -> -1
+        else -> 0
+    }
+
+    LaunchedEffect(activeQueueHoldDir, track.id) {
+        if (activeQueueHoldDir == 0) {
+            holdRemoveArmed = false
+            return@LaunchedEffect
+        }
+        delay(550L)
+        holdRemoveArmed = true
+        rowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun executeSwipeAction(action: TrackSwipeAction, removeFromQueueInstead: Boolean = false) {
         when (action) {
             TrackSwipeAction.NONE -> Unit
-            TrackSwipeAction.ADD_TO_QUEUE -> onSwipeQueue?.invoke()
-            TrackSwipeAction.TOGGLE_LIKE -> onLikeClick?.invoke()
-            TrackSwipeAction.DOWNLOAD_OFFLINE -> if (!isLocal) onDownloadClick()
-            TrackSwipeAction.SNOOZE_30D -> onSwipeSnooze?.invoke()
+            TrackSwipeAction.ADD_TO_QUEUE -> {
+                if (removeFromQueueInstead && latestIsInQueue && latestOnRemoveFromQueue != null) {
+                    latestOnRemoveFromQueue?.invoke()
+                } else {
+                    latestOnSwipeQueue?.invoke()
+                }
+            }
+            TrackSwipeAction.TOGGLE_LIKE -> latestOnLikeClick?.invoke()
+            TrackSwipeAction.DOWNLOAD_OFFLINE -> if (!isLocal) latestOnDownloadClick()
+            TrackSwipeAction.SNOOZE_30D -> latestOnSwipeSnooze?.invoke()
         }
     }
 
     val swipeMod = if (swipeEnabled) {
         Modifier.pointerInput(track.id, uxPrefs.swipeRightAction, uxPrefs.swipeLeftAction) {
             detectHorizontalDragGestures(
+                onDragStart = {
+                    isSwipingHoriz = true
+                    holdRemoveArmed = false
+                },
                 onHorizontalDrag = { _, dragAmount ->
                     rawSwipePx = (rawSwipePx + dragAmount).coerceIn(-swipeMaxPx, swipeMaxPx)
                 },
                 onDragEnd = {
                     val committed = rawSwipePx
+                    val shouldRemove = holdRemoveArmed
+                    isSwipingHoriz = false
+                    holdRemoveArmed = false
                     rawSwipePx = 0f
-                    if (committed >= swipeTriggerPx) executeSwipeAction(uxPrefs.swipeRightAction)
-                    else if (committed <= -swipeTriggerPx) executeSwipeAction(uxPrefs.swipeLeftAction)
+                    if (committed >= swipeTriggerPx) {
+                        executeSwipeAction(uxPrefs.swipeRightAction, removeFromQueueInstead = shouldRemove)
+                    } else if (committed <= -swipeTriggerPx) {
+                        executeSwipeAction(uxPrefs.swipeLeftAction, removeFromQueueInstead = shouldRemove)
+                    }
                 },
-                onDragCancel = { rawSwipePx = 0f }
+                onDragCancel = {
+                    isSwipingHoriz = false
+                    holdRemoveArmed = false
+                    rawSwipePx = 0f
+                }
             )
         }
     } else Modifier
 
     Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))) {
-        if (swipeEnabled && kotlin.math.abs(animatedSwipePx) > 8f) {
-            val activeAction = if (animatedSwipePx > 0f) uxPrefs.swipeRightAction else uxPrefs.swipeLeftAction
+        if (swipeEnabled && kotlin.math.abs(displaySwipePx) > 8f) {
+            val activeAction = if (displaySwipePx > 0f) uxPrefs.swipeRightAction else uxPrefs.swipeLeftAction
             if (activeAction != TrackSwipeAction.NONE) {
+                val isQueueRemoveVisual = activeAction == TrackSwipeAction.ADD_TO_QUEUE && holdRemoveArmed
+                val isDestructive = activeAction == TrackSwipeAction.SNOOZE_30D || isQueueRemoveVisual
+                val revealOnLeftEdge = displaySwipePx > 0f
+                val revealAlign = if (isRtlLayout) {
+                    if (revealOnLeftEdge) Alignment.CenterEnd else Alignment.CenterStart
+                } else {
+                    if (revealOnLeftEdge) Alignment.CenterStart else Alignment.CenterEnd
+                }
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .background(
-                            if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFF4A2525)
+                            if (isDestructive) Color(0xFF5A1E24)
                             else lgHighlightTint()
                         )
-                        .padding(horizontal = 18.dp),
-                    contentAlignment = if (animatedSwipePx > 0f) Alignment.CenterStart else Alignment.CenterEnd
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = revealAlign
                 ) {
-                    Icon(
-                        imageVector = activeAction.icon,
-                        contentDescription = null,
-                        tint = if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFFFF8A80) else lgAccent(),
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isQueueRemoveVisual) Icons.Rounded.RemoveCircleOutline else activeAction.icon,
+                            contentDescription = null,
+                            tint = if (isDestructive) Color(0xFFFF8A80) else lgAccent(),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (activeAction == TrackSwipeAction.ADD_TO_QUEUE && isInQueue) {
+                            Text(
+                                text = if (isQueueRemoveVisual) {
+                                    if (isRtlLayout) "הסר" else "Remove"
+                                } else {
+                                    "+1"
+                                },
+                                color = if (isQueueRemoveVisual) Color(0xFFFF8A80) else lgAccent(),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
 
     val lgRow = LocalLiquidGlass.current
-    val rowHaptic = LocalHapticFeedback.current
     val rowOnLongClick: (() -> Unit)? = if (!isEditOrderMode) {
         {
             rowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -531,7 +612,7 @@ fun TrackRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .then(swipeMod)
-            .graphicsLayer { translationX = animatedSwipePx }
+            .graphicsLayer { translationX = displaySwipePx }
             .then(
                 if (lgRow.isActive) {
                     Modifier
@@ -1476,8 +1557,10 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         onMoreClick = { vm.openTrackOptions(track) },
                         isLiked = state.likedTracks.any { it.id == track.id },
                         onLikeClick = { vm.toggleLike(track) },
-                        onSwipeQueue = { vm.addToQueue(track) },
-                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
+                        onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(track) },
+                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) },
+                        isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == track.id },
+                        onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(track) }
                     )
                 }
             }
@@ -1541,8 +1624,10 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                 onMoreClick = { vm.openTrackOptions(trk) },
                                 isLiked = state.likedTracks.any { it.id == trk.id },
                                 onLikeClick = { vm.toggleLike(trk) },
-                                onSwipeQueue = { vm.addToQueue(trk) },
-                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
+                                onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(trk) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) },
+                                isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == trk.id },
+                                onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(trk) }
                             )
                         }
                     }
@@ -2061,8 +2146,10 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             onMoreClick = { vm.openTrackOptions(track) },
                             isLiked = state.likedTracks.any { it.id == track.id },
                             onLikeClick = { vm.toggleLike(track) },
-                            onSwipeQueue = { vm.addToQueue(track) },
-                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
+                            onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(track) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) },
+                            isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == track.id },
+                            onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(track) }
                         )
                     }
                 }
@@ -2231,8 +2318,10 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 onMoreClick = { vm.openTrackOptions(track) },
                                 isLiked = state.likedTracks.any { it.id == track.id },
                                 onLikeClick = { vm.toggleLike(track) },
-                                onSwipeQueue = { vm.addToQueue(track) },
-                                onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
+                                onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(track) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(track) },
+                                isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == track.id },
+                                onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(track) }
                             )
                         }
                     }
@@ -2964,8 +3053,10 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         onMoreClick = { vm.openTrackOptions(track) },
                         isLiked = state.likedTracks.any { it.id == track.id },
                         onLikeClick = { vm.toggleLike(track) },
-                        onSwipeQueue = { vm.addToQueue(track) },
-                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
+                        onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(track) },
+                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) },
+                        isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == track.id },
+                        onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(track) }
                     )
                 }
             }
@@ -4315,8 +4406,10 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             onMoreClick = { vm.openTrackOptions(track) },
                             isLiked = state.likedTracks.any { it.id == track.id },
                             onLikeClick = { vm.toggleLike(track) },
-                            onSwipeQueue = { vm.addToQueue(track) },
-                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
+                            onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(track) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) },
+                            isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == track.id },
+                            onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(track) }
                         )
                         }
                     }
@@ -5494,8 +5587,10 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                 onMoreClick = { vm.openTrackOptions(trk) },
                                 isLiked = state.likedTracks.any { it.id == trk.id },
                                 onLikeClick = { vm.toggleLike(trk) },
-                                onSwipeQueue = { vm.addToQueue(trk) },
-                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
+                                onSwipeQueue = { vm.addTrackToQueueAllowDuplicate(trk) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) },
+                                isInQueue = state.queue.indices.any { qi -> qi != state.currentIndex && state.queue[qi].id == trk.id },
+                                onSwipeRemoveFromQueue = { vm.removeTrackFromQueueBySwipe(trk) }
                             )
                         }
                     }
