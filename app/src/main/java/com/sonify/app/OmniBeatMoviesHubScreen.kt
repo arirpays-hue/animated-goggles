@@ -333,7 +333,21 @@ fun OmniBeatMoviesHubScreen(
     fun askAiForMovies(mood: MovieMoodPreset?, promptText: String) {
         if (aiIsThinking) return
         val trimmed = promptText.trim()
-        val activeMood = mood ?: aiSelectedMood
+        val activeMood = if (trimmed.isNotBlank()) {
+            val validGenreKeys = OmniBeatMovieGenres.map { it.key }.toSet()
+            val qIntent = OmniBeatAiQueryAnalyzer.analyze(trimmed, validGenreKeys)
+            val isSpecificNewTopic = qIntent.specificTokens.isNotEmpty() ||
+                qIntent.likeTitle.isNotBlank() ||
+                (qIntent.wantedGenres.isNotEmpty() && mood != null && qIntent.wantedGenres.none { it in mood.genreKeys })
+            if (isSpecificNewTopic) {
+                aiSelectedMood = null
+                null
+            } else {
+                mood ?: aiSelectedMood
+            }
+        } else {
+            mood ?: aiSelectedMood
+        }
         if (trimmed.isBlank() && activeMood == null) return
         val displayUserText = when {
             trimmed.isNotBlank() -> trimmed
