@@ -76,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1324,8 +1325,13 @@ private fun ArcadeBackgammon3DScreen(
         val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
         if (id > 0) with(density) { context.resources.getDimensionPixelSize(id).toDp() } else 28.dp
     }
-    val safeTopPad = maxOf(topInsetDp, sysStatusBarDp).coerceIn(24.dp, 56.dp) + 6.dp
-    val safeBottomPad = maxOf(bottomInsetDp, sysNavBarDp.coerceIn(24.dp, 48.dp)) + 10.dp
+    val dialogShiftedByStatusBar = topInsetDp < 4.dp
+    val safeTopPad = if (dialogShiftedByStatusBar) 8.dp else (topInsetDp + 6.dp)
+    val safeBottomPad = if (dialogShiftedByStatusBar) {
+        sysStatusBarDp.coerceIn(28.dp, 52.dp) + maxOf(bottomInsetDp, 22.dp) + 14.dp
+    } else {
+        maxOf(bottomInsetDp, sysNavBarDp.coerceIn(24.dp, 48.dp)) + 12.dp
+    }
 
     var atlas by remember { mutableStateOf<Backgammon3DSpriteAtlas?>(null) }
     val soundsDownloading by Backgammon3DRealSoundManager.isDownloading.collectAsState()
@@ -1347,6 +1353,8 @@ private fun ArcadeBackgammon3DScreen(
     var boardTheme by remember { mutableStateOf(BackgammonBoardTheme.ROYAL_WALNUT) }
     var soundEnabled by remember { mutableStateOf(ArcadeOfflineSoundBank.enabled) }
     var aiBusy by remember { mutableStateOf(false) }
+    var gameSessionId by remember { mutableIntStateOf(0) }
+    var humanTurnJob by remember { mutableStateOf<Job?>(null) }
 
     // 3D Sprite Dice Roll Animation State
     var diceAnim by remember { mutableStateOf<ActiveDiceRollAnim?>(null) }
@@ -1427,9 +1435,12 @@ private fun ArcadeBackgammon3DScreen(
             Backgammon3DRealSoundManager.play(context, Backgammon3DRealSoundManager.SoundKind.DICE_BOUNCE, soundEnabled, volume = 0.55f, rate = 1.32f)
         }
 
-        diceAnimProgress.snapTo(0f)
-        diceAnimProgress.animateTo(1f, animationSpec = tween(760, easing = LinearEasing))
-        bounceJob.cancel()
+        try {
+            diceAnimProgress.snapTo(0f)
+            diceAnimProgress.animateTo(1f, animationSpec = tween(760, easing = LinearEasing))
+        } finally {
+            bounceJob.cancel()
+        }
 
         val movingState = gameState.copy(
             phase = BackgammonTurnPhase.MOVING,
@@ -1475,9 +1486,12 @@ private fun ArcadeBackgammon3DScreen(
         checkerAnim = ActiveCheckerFlightAnim(move, prev.whiteToMove, fromStackIdx, toStackIdx)
         gameState = nextState
 
-        checkerAnimProgress.snapTo(0f)
-        checkerAnimProgress.animateTo(1f, animationSpec = tween(235, easing = FastOutSlowInEasing))
-        checkerAnim = null
+        try {
+            checkerAnimProgress.snapTo(0f)
+            checkerAnimProgress.animateTo(1f, animationSpec = tween(235, easing = FastOutSlowInEasing))
+        } finally {
+            checkerAnim = null
+        }
 
         val sfx = when {
             nextState.winKind != BackgammonWinKind.NONE -> Backgammon3DRealSoundManager.SoundKind.WIN
@@ -1524,15 +1538,18 @@ private fun ArcadeBackgammon3DScreen(
     }
 
     fun triggerHumanRoll() {
-        if (isGameOver || aiBusy || gameState.phase != BackgammonTurnPhase.NEED_ROLL) return
+        if (isGameOver || aiBusy || humanTurnJob?.isActive == true || gameState.phase != BackgammonTurnPhase.NEED_ROLL) return
         if (vsAi && !gameState.whiteToMove) return
-        scope.launch {
+        humanTurnJob = scope.launch {
             performAnimatedDiceRoll(forWhite = gameState.whiteToMove)
         }
     }
 
     fun resetGame(newVsAi: Boolean = vsAi) {
+        humanTurnJob?.cancel()
+        humanTurnJob = null
         vsAi = newVsAi
+        gameSessionId += 1
         gameState = BackgammonState.initial()
         turnUndoStack = emptyList()
         selectedFrom = null
@@ -1543,11 +1560,11 @@ private fun ArcadeBackgammon3DScreen(
         aiBusy = false
     }
 
-    // Automatic AI turn: rolls the 3D dice with full sprite tumble animation, then plays optimal sequence!
-    LaunchedEffect(gameState.phase, gameState.whiteToMove, vsAi, difficulty) {
+    // Automatic AI turn: keyed ONLY on turn owner, mode & session so phase transitions
+    // (NEED_ROLL -> ROLLING -> MOVING) NEVER self-cancel the 3D dice roll animation!
+    LaunchedEffect(gameState.whiteToMove, vsAi, gameSessionId) {
         if (!vsAi || gameState.whiteToMove || isGameOver) return@LaunchedEffect
         if (gameState.phase != BackgammonTurnPhase.NEED_ROLL) return@LaunchedEffect
-        if (aiBusy) return@LaunchedEffect
 
         aiBusy = true
         try {
@@ -1836,21 +1853,21 @@ private fun ArcadeBackgammon3DScreen(
                                     triggerHumanRoll()
                                     return@Backgammon3DInteractiveBoard
                                 }
-                                if (gameState.phase != BackgammonTurnPhase.MOVING || checkerAnim != null) return@Backgammon3DInteractiveBoard
+                                if (gameState.phase != BackgammonTurnPhase.MOVING || checkerAnim != null || humanTurnJob?.isActive == true) return@Backgammon3DInteractiveBoard
 
                                 when (target) {
                                     is BoardTapTarget.BearOff -> {
                                         val bearMove = selectedMoves.firstOrNull { it.to == BG_BEAR_OFF_TO }
                                             ?: legalMoves.firstOrNull { it.to == BG_BEAR_OFF_TO }
                                         if (bearMove != null) {
-                                            scope.launch { performAnimatedMove(bearMove, recordUndo = true) }
+                                            humanTurnJob = scope.launch { performAnimatedMove(bearMove, recordUndo = true) }
                                         }
                                     }
                                     is BoardTapTarget.Bar -> {
                                         if (BG_BAR_FROM in movableSources) {
                                             val barMoves = legalMoves.filter { it.from == BG_BAR_FROM }
                                             if (selectedFrom == BG_BAR_FROM && barMoves.size == 1) {
-                                                scope.launch { performAnimatedMove(barMoves.first(), recordUndo = true) }
+                                                humanTurnJob = scope.launch { performAnimatedMove(barMoves.first(), recordUndo = true) }
                                             } else {
                                                 selectedFrom = BG_BAR_FROM
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1862,13 +1879,13 @@ private fun ArcadeBackgammon3DScreen(
                                         // 1) If user tapped a valid destination for the currently selected piece -> move!
                                         val destMove = selectedMoves.firstOrNull { it.to == pt }
                                         if (destMove != null) {
-                                            scope.launch { performAnimatedMove(destMove, recordUndo = true) }
+                                            humanTurnJob = scope.launch { performAnimatedMove(destMove, recordUndo = true) }
                                             return@Backgammon3DInteractiveBoard
                                         }
                                         // 2) If user double-tapped the same movable source -> quick-play its best/highest die move!
                                         if (selectedFrom == pt && selectedMoves.isNotEmpty()) {
                                             val quick = selectedMoves.maxByOrNull { it.die } ?: selectedMoves.first()
-                                            scope.launch { performAnimatedMove(quick, recordUndo = true) }
+                                            humanTurnJob = scope.launch { performAnimatedMove(quick, recordUndo = true) }
                                             return@Backgammon3DInteractiveBoard
                                         }
                                         // 3) Otherwise select this point if it has legal moves
