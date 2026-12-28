@@ -1364,7 +1364,7 @@ internal fun MovieDownloadOptionsDialog(
                             ) {
                                 Icon(Icons.Rounded.ClosedCaption, null, modifier = Modifier.size(18.dp))
                                 Text(
-                                    if (isEn) "Single File (Embedded Subtitles)" else "קובץ אחד (סרט + כתוביות מוטמעות)",
+                                    if (isEn) "Single File (Burned-in Subtitles)" else "קובץ אחד (כתוביות צרובות בסרט)",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 12.5.sp,
                                     maxLines = 1,
@@ -1373,9 +1373,9 @@ internal fun MovieDownloadOptionsDialog(
                             }
                             Text(
                                 text = if (onScreenSubtitleLabel.isNotBlank()) {
-                                    if (isEn) "On-screen: $onScreenSubtitleLabel" else "כתוביות מהמסך: $onScreenSubtitleLabel"
+                                    if (isEn) "Burns on-screen: $onScreenSubtitleLabel" else "צורב מהמסך: $onScreenSubtitleLabel"
                                 } else {
-                                    if (isEn) "Embeds server subtitles inside one MP4 file" else "מטמיע את כתוביות השרת כחלק מהסרט בקובץ MP4 אחד"
+                                    if (isEn) "Burns subtitles onto video — works in any player" else "צורב את הכתוביות כחלק מהווידאו • עובד בכל נגן וגלריה"
                                 },
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1689,10 +1689,10 @@ internal fun DownloadedMovieRowCard(
                 ) {
                     Icon(Icons.Rounded.Subtitles, null, tint = accent, modifier = Modifier.size(12.dp))
                     Text(
-                        if (record.hasEmbeddedSubtitles) {
-                            if (isEn) "Single File • Embedded Subs" else "קובץ אחד • כתוביות מוטמעות"
-                        } else {
-                            if (isEn) "Includes Subtitles" else "כולל כתוביות"
+                        when {
+                            record.hasHardcodedSubtitles -> if (isEn) "Single File • Burned-in Subs" else "קובץ אחד • כתוביות צרובות"
+                            record.hasEmbeddedSubtitles -> if (isEn) "Single File • Subtitle Track" else "קובץ אחד • רצועת כתוביות"
+                            else -> if (isEn) "Includes Subtitles" else "כולל כתוביות"
                         },
                         color = accent,
                         fontSize = 10.sp,
