@@ -12,7 +12,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -74,6 +78,7 @@ enum class SearchSecretTarget {
     BATTLESHIP,
     MINESWEEPER,
     BRICK_BREAKER,
+    CHESS,
     SECRET_MATRIX,
     SECRET_GRAVITY
 }
@@ -87,6 +92,7 @@ fun resolveSearchSecretTarget(rawQuery: String): SearchSecretTarget? {
         "הטבעת ספינות", "ספינות", "צוללות", "battleship", "battle ship" -> SearchSecretTarget.BATTLESHIP
         "שולה מוקשים", "מוקשים", "minesweeper", "mine sweeper" -> SearchSecretTarget.MINESWEEPER
         "שובר לבנים", "ארקנויד", "לבנים", "arkanoid", "brick breaker", "breakout" -> SearchSecretTarget.BRICK_BREAKER
+        "שחמט", "שח", "שחמט 3d", "שחמט תלת מימד", "שחמט תלת-מימד", "chess", "3d chess", "chess 3d" -> SearchSecretTarget.CHESS
         "מטריקס", "matrix", "קוד סודי" -> SearchSecretTarget.SECRET_MATRIX
         "כוח משיכה", "אפס כבידה", "גלגול", "עשה גלגול", "do a barrel roll", "barrel roll", "gravity" -> SearchSecretTarget.SECRET_GRAVITY
         else -> null
@@ -777,6 +783,17 @@ fun SearchArcadeSecretHostCard(
             modifier = modifier,
             onPlay = { activeLaunch = SearchSecretTarget.BRICK_BREAKER }
         )
+        SearchSecretTarget.CHESS -> ArcadeHeroLaunchCard(
+            title = state.strings.t("שחמט תלת-ממד 3D • 5,000 קרבות", "3D Royal Chess • 5,000 Matches"),
+            subtitle = state.strings.t("כלי שיש תלת-ממדיים, לוח פרספקטיבה אמיתי, בינה מלאכותית או 2 שחקנים!", "Sculpted 3D marble pieces, tabletop perspective board, smart AI & 2-Player!"),
+            badgeText = state.strings.t("שלב ${ArcadeProgressStore.getStage(ctx, "chess")} / 5,000", "Stage ${ArcadeProgressStore.getStage(ctx, "chess")} / 5,000"),
+            accent = Color(0xFFE5BE72),
+            secondary = Color(0xFF8B5CF6),
+            previewKind = SearchSecretTarget.CHESS,
+            isEn = state.strings.isEn,
+            modifier = modifier,
+            onPlay = { activeLaunch = SearchSecretTarget.CHESS }
+        )
         SearchSecretTarget.SECRET_MATRIX -> ArcadeHeroLaunchCard(
             title = state.strings.t("סוד המטריקס • גשם קוד אינטראקטיבי", "Matrix Secret • Interactive Code Rain"),
             subtitle = state.strings.t("גילית קוד סודי! גע במסך כדי לעקם ולפוצץ גלי קוד ירוקים בזמן אמת.", "Secret unlocked! Touch & drag to bend and shatter live digital code rain."),
@@ -802,6 +819,7 @@ fun SearchArcadeSecretHostCard(
         SearchSecretTarget.BATTLESHIP -> NavalBattleshipGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.MINESWEEPER -> QuantumMinesweeperGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.BRICK_BREAKER -> NeonBrickBreakerGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
+        SearchSecretTarget.CHESS -> Chess3DGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.SECRET_MATRIX -> MatrixDigitalRainSecretDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.SECRET_GRAVITY -> ZeroGravitySecretPlaygroundDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         else -> Unit
@@ -875,15 +893,32 @@ private fun ArcadeHeroLaunchCard(
                     .padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val ctxCard = LocalContext.current
+                    var chessPreviewSprite by remember(previewKind) { mutableStateOf<ChessSpriteSlice?>(null) }
+                    LaunchedEffect(previewKind) {
+                        if (previewKind == SearchSecretTarget.CHESS) {
+                            val atlas = withContext(Dispatchers.IO) { Chess3DSpriteAtlas.load(ctxCard) }
+                            chessPreviewSprite = atlas.get(ChessPieceType.KNIGHT, isWhite = true)
+                                ?: atlas.get(ChessPieceType.KING, isWhite = true)
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF070B18))
+                            .background(if (previewKind == SearchSecretTarget.CHESS) Color(0xFF1A1410) else Color(0xFF070B18))
                             .border(1.5.dp, Brush.linearGradient(listOf(accent, secondary)), RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
+                        val cSprite = chessPreviewSprite
+                        if (previewKind == SearchSecretTarget.CHESS && cSprite != null) {
+                            Image(
+                                bitmap = cSprite.bitmap,
+                                contentDescription = "3D Chess",
+                                modifier = Modifier.fillMaxSize().padding(5.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
                             val w = size.width; val h = size.height
                             when (previewKind) {
                                 SearchSecretTarget.PACMAN -> {
@@ -923,6 +958,19 @@ private fun ArcadeHeroLaunchCard(
                                     }
                                     drawCircle(Color.White, 3.5.dp.toPx(), Offset(w * (0.35f + 0.30f * pulse), h * 0.68f))
                                     drawRoundRect(Color(0xFF38C6FF), Offset(w * 0.22f, h * 0.84f), Size(w * 0.56f, h * 0.12f), CornerRadius(6f, 6f))
+                                }
+                                SearchSecretTarget.CHESS -> {
+                                    val sq = w / 4f
+                                    for (r in 0..3) for (c in 0..3) {
+                                        val light = (r + c) % 2 == 0
+                                        drawRect(if (light) Color(0xFFE7D3B1) else Color(0xFF6B442A), Offset(c * sq, r * sq), Size(sq, sq))
+                                    }
+                                    drawCircle(Color(0xFF1A140E).copy(alpha = 0.55f), w * 0.26f, Offset(w * 0.52f, h * 0.68f))
+                                    drawCircle(
+                                        Brush.radialGradient(listOf(Color(0xFFFFF8E7), Color(0xFFD9B263)), Offset(w * 0.44f, h * 0.38f), w * 0.34f),
+                                        w * 0.24f,
+                                        Offset(w * 0.50f, h * 0.46f)
+                                    )
                                 }
                                 else -> {
                                     for (col in 0..4) {
