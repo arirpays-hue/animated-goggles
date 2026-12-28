@@ -11455,6 +11455,7 @@ internal object OmniBeatAiQueryAnalyzer {
         "הצעות", "לפי", "מצב", "רוח", "עם", "על", "של", "או", "גם", "בלי", "ללא", "לא",
         "מאוד", "הכי", "טוב", "טובה", "טובים", "טובות", "לערב", "עכשיו", "כמו", "בסגנון",
         "עוד", "אחרים", "חדש", "חדשים", "חדשה", "ישן", "קלאסי", "דירוג", "גבוה", "יותר",
+        "תן", "רק", "מעולה", "במיוחד", "הזה", "ומעלה", "תמצא", "חפש", "באלי", "צפייה",
         "want", "movie", "movies", "series", "show", "shows", "something", "good", "like",
         "with", "without", "no", "not", "for", "me", "recommend", "watch", "tonight", "more",
         "similar", "better", "rated", "new", "recent", "classic"
@@ -11760,8 +11761,14 @@ val OmniBeatMovieMoods: List<MovieMoodPreset> = listOf(
         promptHe = "בא לי סרט הרפתקאות, אנימציה או כיף קבוצתי שמתאים לצפייה עם חברים או משפחה.",
         promptEn = "Give me a fun adventure, animation, or crowd-pleasing movie for friends or family.",
         genreKeys = listOf("animation", "family", "adventure"),
-        seedKeywords = listOf("חברים", "משפחה", "אנימציה", "מצויר", "הרפתקה", "הרפתקאות", "ילדים", "קבוצתי", "friends", "family", "animation", "adventure", "spider"),
+        seedKeywords = listOf(
+            "חברים", "משפחה", "אנימציה", "מצויר", "מצוירים", "הרפתקה", "הרפתקאות", "ילדים", "קבוצתי",
+            "מיניונים", "המיניונים", "גנוב על הירח", "דיסני", "פיקסאר", "דרימוורקס", "דרדסים", "פוקימון", "מריו", "סוניק",
+            "friends", "family", "animation", "adventure", "spider", "minions", "despicable", "pixar", "disney", "dreamworks", "mario", "sonic"
+        ),
         curatedTitles = listOf(
+            "המיניונים" to "Minions",
+            "גנוב על הירח" to "Despicable Me",
             "ספיידרמן: ממד העכביש" to "Spider-Man: Into the Spider-Verse",
             "הקול בראש" to "Inside Out",
             "שומרי הגלקסיה" to "Guardians of the Galaxy",
@@ -11817,7 +11824,8 @@ object OmniBeatAiMovieEngine {
         val altSearchQuery: String,
         val reason: String,
         val vibeTag: String,
-        val matchScore: Int = 88
+        val matchScore: Int = 88,
+        val resolvedMovie: MovieItem? = null
     )
 
     private data class AiPlanResponse(
@@ -11825,7 +11833,8 @@ object OmniBeatAiMovieEngine {
         val genreKeys: List<String>,
         val excludedGenres: Set<String>,
         val picks: List<RawAiPick>,
-        val usedCloudAi: Boolean
+        val usedCloudAi: Boolean,
+        val hasDirectQueryMatches: Boolean = false
     )
 
     suspend fun recommendMovies(
@@ -11874,6 +11883,7 @@ object OmniBeatAiMovieEngine {
         )
 
         val plan = cloudPlan ?: buildLocalSmartPlan(
+            source = source,
             mood = mood,
             userMessage = cleanMsg,
             intent = intent,
@@ -12079,7 +12089,8 @@ object OmniBeatAiMovieEngine {
         }.getOrNull()
     }
 
-    private fun buildLocalSmartPlan(
+    private suspend fun buildLocalSmartPlan(
+        source: MovieSourceSite,
         mood: MovieMoodPreset?,
         userMessage: String,
         intent: AiQueryIntent,
@@ -12089,6 +12100,57 @@ object OmniBeatAiMovieEngine {
         previouslyShownTitles: Set<String>,
         isEn: Boolean
     ): AiPlanResponse {
+        val validGenreKeys = OmniBeatMovieGenres.map { it.key }.toSet()
+
+        // 1. Live catalog search when the user mentions a specific movie, franchise, character or topic (e.g. "סרט מיניונים")
+        val directQuery = when {
+            intent.likeTitle.isNotBlank() -> intent.likeTitle.trim()
+            intent.specificTokens.isNotEmpty() -> intent.specificTokens.joinToString(" ").trim()
+            else -> ""
+        }
+
+        val liveSpecificMatches: List<MovieItem> = if (directQuery.length >= 2) {
+            val rawHits = mutableListOf<MovieItem>()
+            rawHits.addAll(
+                runCatching { DooPlayMoviesRepository.searchMovies(source, directQuery) }.getOrDefault(emptyList())
+            )
+            // Handle Hebrew definite article prefix ("המיניונים" <-> "מיניונים")
+            if (rawHits.size < 2 && directQuery.startsWith("ה") && directQuery.length >= 4 && !directQuery.contains(" ")) {
+                rawHits.addAll(
+                    runCatching { DooPlayMoviesRepository.searchMovies(source, directQuery.removePrefix("ה")) }.getOrDefault(emptyList())
+                )
+            }
+            // If multi-word phrase returned nothing, try the strongest individual content token
+            if (rawHits.isEmpty() && intent.specificTokens.size >= 2) {
+                val mainToken = intent.specificTokens.maxByOrNull { it.length }.orEmpty()
+                if (mainToken.length >= 3) {
+                    rawHits.addAll(
+                        runCatching { DooPlayMoviesRepository.searchMovies(source, mainToken) }.getOrDefault(emptyList())
+                    )
+                }
+            }
+            rawHits
+                .distinctBy { it.pageUrl.trimEnd('/').lowercase() }
+                .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
+                .filterNot { normalizeTitleKey(it.title) in previouslyShownTitles }
+                .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, intent.excludedGenres) }
+                .let { list ->
+                    when {
+                        intent.minYear > 0 -> list.sortedByDescending { it.year.take(4).toIntOrNull() ?: 0 }
+                        intent.wantsHighRating -> list.sortedByDescending { it.rating.replace(",", ".").toDoubleOrNull() ?: 0.0 }
+                        else -> list
+                    }
+                }
+        } else emptyList()
+
+        val liveMatchGenres = if (liveSpecificMatches.isNotEmpty()) {
+            OmniBeatAiQueryAnalyzer.inferTasteProfileGenres(
+                liked = liveSpecificMatches.take(5),
+                watchlist = emptyList(),
+                validGenreKeys = validGenreKeys
+            ).filterNot { it in intent.excludedGenres }
+        } else emptyList()
+
         val inferredMood = mood ?: OmniBeatMovieMoods
             .filter { preset -> preset.genreKeys.firstOrNull() !in intent.excludedGenres }
             .map { preset ->
@@ -12101,13 +12163,16 @@ object OmniBeatAiMovieEngine {
 
         val detectedGenres = mutableListOf<String>()
         detectedGenres.addAll(intent.wantedGenres.filterNot { it in intent.excludedGenres })
+        if (detectedGenres.isEmpty() && liveMatchGenres.isNotEmpty()) {
+            detectedGenres.addAll(liveMatchGenres)
+        }
         if (detectedGenres.isEmpty() && inferredMood != null) {
             detectedGenres.addAll(inferredMood.genreKeys.filterNot { it in intent.excludedGenres })
         }
-        if (detectedGenres.isEmpty() && tasteGenres.isNotEmpty()) {
+        if (detectedGenres.isEmpty() && liveSpecificMatches.isEmpty() && tasteGenres.isNotEmpty()) {
             detectedGenres.addAll(tasteGenres.filterNot { it in intent.excludedGenres })
         }
-        if (detectedGenres.isEmpty()) {
+        if (detectedGenres.isEmpty() && liveSpecificMatches.isEmpty()) {
             detectedGenres.addAll(listOf("action", "thriller").filterNot { it in intent.excludedGenres })
         }
 
@@ -12116,83 +12181,129 @@ object OmniBeatAiMovieEngine {
         } ?: OmniBeatMovieMoods.first()
 
         val picks = mutableListOf<RawAiPick>()
+        val hasDirectMatches = liveSpecificMatches.isNotEmpty()
 
-        val scoredCatalog = catalogMovies
-            .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
-            .filterNot { normalizeTitleKey(it.title) in previouslyShownTitles }
-            .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, intent.excludedGenres) }
-            .map { m ->
-                var score = 0
-                var hasGenuineMatch = false
-                if (detectedGenres.any { gk -> DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
-                    score += 36
-                    hasGenuineMatch = true
-                }
-                if (tasteGenres.any { gk -> gk !in intent.excludedGenres && DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
-                    score += 10
-                }
-                intent.specificTokens.forEach { tok ->
-                    if (DooPlayGenreResolver.containsWholeWord(m.title, tok) ||
-                        DooPlayGenreResolver.containsWholeWord(m.originalTitle, tok) ||
-                        DooPlayGenreResolver.containsWholeWord(m.synopsis, tok)
-                    ) {
-                        score += 30
-                        hasGenuineMatch = true
-                    }
-                }
-                if (hasGenuineMatch) {
-                    val ratingNum = m.rating.replace(",", ".").toDoubleOrNull() ?: 0.0
-                    score += (ratingNum * (if (intent.wantsHighRating) 4.0 else 2.2)).toInt()
-                    val yearNum = m.year.take(4).toIntOrNull() ?: 0
-                    if (intent.minYear > 0 && yearNum >= intent.minYear) score += 18
-                    if (intent.maxYear > 0 && yearNum in 1900..intent.maxYear) score += 18
-                }
-                m to (if (hasGenuineMatch) score else 0)
-            }
-            .filter { it.second >= 28 }
-            .sortedByDescending { it.second }
-
-        scoredCatalog.take(2).forEachIndexed { idx, (m, _) ->
+        // Priority 1: Direct playable matches found for the user's exact request!
+        liveSpecificMatches.take(5).forEachIndexed { idx, m ->
+            val genreTag = m.genres.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: directQuery.take(22)
             picks.add(
                 RawAiPick(
                     title = m.title,
                     searchQuery = m.title,
                     altSearchQuery = m.originalTitle,
                     reason = if (isEn) {
-                        "Available now and fits your criteria${if (m.rating.isNotBlank()) " (rated ${m.rating})" else ""}."
+                        "Direct match for \"$directQuery\"${if (m.rating.isNotBlank()) " • Rated ${m.rating}" else ""}."
                     } else {
-                        "זמין לצפייה מיידית ומתאים בדיוק למה שביקשת${if (m.rating.isNotBlank()) " (דירוג ${m.rating})" else ""}."
+                        "התאמה ישירה לבקשה שלך (\"$directQuery\")${if (m.rating.isNotBlank()) " • דירוג ${m.rating}" else ""}."
                     },
-                    vibeTag = activePreset.label(isEn),
-                    matchScore = (95 - idx * 3).coerceIn(80, 97)
+                    vibeTag = genreTag,
+                    matchScore = (98 - idx * 2).coerceIn(86, 98),
+                    resolvedMovie = m
                 )
             )
         }
 
-        activePreset.curatedTitles
-            .filterNot { (he, en) -> normalizeTitleKey(he) in previouslyShownTitles || normalizeTitleKey(en) in previouslyShownTitles }
-            .shuffled()
-            .take(5)
-            .forEachIndexed { idx, (heTitle, enTitle) ->
-                if (picks.none { it.title.equals(heTitle, true) || it.altSearchQuery.equals(enTitle, true) }) {
+        // Priority 2: Matching loaded catalog items (only if we still need more picks and have genuine genre/token signal)
+        if (picks.size < 5) {
+            val pickedUrls = picks.mapNotNull { it.resolvedMovie?.pageUrl?.trimEnd('/')?.lowercase() }.toSet()
+            val scoredCatalog = catalogMovies
+                .filter { it.pageUrl.trimEnd('/').lowercase() !in previouslyShownUrls }
+                .filter { it.pageUrl.trimEnd('/').lowercase() !in pickedUrls }
+                .filterNot { normalizeTitleKey(it.title) in previouslyShownTitles }
+                .filterNot { OmniBeatAiQueryAnalyzer.violatesExclusion(it, intent.excludedGenres) }
+                .map { m ->
+                    var score = 0
+                    var hasGenuineMatch = false
+                    if (detectedGenres.any { gk -> DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
+                        score += 36
+                        hasGenuineMatch = true
+                    }
+                    if (!hasDirectMatches && tasteGenres.any { gk -> gk !in intent.excludedGenres && DooPlayGenreResolver.itemGenresMatch(m, gk) }) {
+                        score += 10
+                    }
+                    intent.specificTokens.forEach { tok ->
+                        if (DooPlayGenreResolver.containsWholeWord(m.title, tok) ||
+                            DooPlayGenreResolver.containsWholeWord(m.originalTitle, tok) ||
+                            DooPlayGenreResolver.containsWholeWord(m.synopsis, tok)
+                        ) {
+                            score += 40
+                            hasGenuineMatch = true
+                        }
+                    }
+                    if (hasGenuineMatch) {
+                        val ratingNum = m.rating.replace(",", ".").toDoubleOrNull() ?: 0.0
+                        score += (ratingNum * (if (intent.wantsHighRating) 4.0 else 2.2)).toInt()
+                        val yearNum = m.year.take(4).toIntOrNull() ?: 0
+                        if (intent.minYear > 0 && yearNum >= intent.minYear) score += 18
+                        if (intent.maxYear > 0 && yearNum in 1900..intent.maxYear) score += 18
+                    }
+                    m to (if (hasGenuineMatch) score else 0)
+                }
+                .filter { it.second >= 28 }
+                .sortedByDescending { it.second }
+
+            val slotsFromCatalog = if (hasDirectMatches) (4 - picks.size).coerceAtLeast(0) else 2
+            scoredCatalog.take(slotsFromCatalog).forEachIndexed { idx, (m, _) ->
+                if (picks.none { normalizeTitleKey(it.title) == normalizeTitleKey(m.title) }) {
                     picks.add(
                         RawAiPick(
-                            title = if (isEn) enTitle else heTitle,
-                            searchQuery = if (isEn) enTitle else heTitle,
-                            altSearchQuery = if (isEn) heTitle else enTitle,
+                            title = m.title,
+                            searchQuery = m.title,
+                            altSearchQuery = m.originalTitle,
                             reason = if (isEn) {
-                                "Standout ${activePreset.labelEn.lowercase()} pick — ${activePreset.subtitleEn.lowercase()}."
+                                "Available now and fits your criteria${if (m.rating.isNotBlank()) " (rated ${m.rating})" else ""}."
                             } else {
-                                "בחירה מדויקת לאווירת ${activePreset.labelHe} — ${activePreset.subtitleHe}."
+                                "זמין לצפייה מיידית ומתאים בדיוק למה שביקשת${if (m.rating.isNotBlank()) " (דירוג ${m.rating})" else ""}."
                             },
-                            vibeTag = activePreset.label(isEn),
-                            matchScore = (92 - idx * 2).coerceIn(78, 95)
+                            vibeTag = m.genres.firstOrNull()?.takeIf { it.isNotBlank() } ?: activePreset.label(isEn),
+                            matchScore = (92 - idx * 3).coerceIn(80, 95),
+                            resolvedMovie = m
                         )
                     )
                 }
             }
+        }
+
+        // Priority 3: Curated mood titles ONLY if we didn't already satisfy the user's specific query with direct matches
+        val allowCuratedFill = !hasDirectMatches || (picks.size < 3 && (liveMatchGenres.isNotEmpty() || inferredMood != null || intent.wantedGenres.isNotEmpty()))
+        if (allowCuratedFill && picks.size < 5) {
+            val needed = (5 - picks.size).coerceAtLeast(1)
+            activePreset.curatedTitles
+                .filterNot { (he, en) -> normalizeTitleKey(he) in previouslyShownTitles || normalizeTitleKey(en) in previouslyShownTitles }
+                .shuffled()
+                .take(needed + 1)
+                .forEachIndexed { idx, (heTitle, enTitle) ->
+                    if (picks.size < 6 && picks.none { it.title.equals(heTitle, true) || it.altSearchQuery.equals(enTitle, true) }) {
+                        picks.add(
+                            RawAiPick(
+                                title = if (isEn) enTitle else heTitle,
+                                searchQuery = if (isEn) enTitle else heTitle,
+                                altSearchQuery = if (isEn) heTitle else enTitle,
+                                reason = if (isEn) {
+                                    "Standout ${activePreset.labelEn.lowercase()} pick — ${activePreset.subtitleEn.lowercase()}."
+                                } else {
+                                    "בחירה מדויקת לאווירת ${activePreset.labelHe} — ${activePreset.subtitleHe}."
+                                },
+                                vibeTag = activePreset.label(isEn),
+                                matchScore = (90 - idx * 2).coerceIn(78, 93)
+                            )
+                        )
+                    }
+                }
+        }
 
         val reply = when {
+            hasDirectMatches && directQuery.isNotBlank() -> if (isEn) {
+                "Found movies matching \"$directQuery\". Tap any pick to watch:"
+            } else {
+                "מצאתי סרטים שמתאימים בדיוק ל-\"$directQuery\". לחץ על כל סרט לצפייה מיידית:"
+            }
+            directQuery.isNotBlank() && inferredMood == null && intent.wantedGenres.isEmpty() -> if (isEn) {
+                "Couldn't find an exact match for \"$directQuery\" right now — here are popular alternatives:"
+            } else {
+                "לא מצאתי התאמה ישירה ל-\"$directQuery\" בקטלוג כרגע, אז אספתי לך המלצות חלופיות טובות:"
+            }
             intent.likeTitle.isNotBlank() -> if (isEn) {
                 "Picked movies in the spirit of \"${intent.likeTitle}\". Tap any pick to watch:"
             } else {
@@ -12220,7 +12331,8 @@ object OmniBeatAiMovieEngine {
             genreKeys = detectedGenres.distinct().take(2),
             excludedGenres = intent.excludedGenres,
             picks = picks.take(6),
-            usedCloudAi = false
+            usedCloudAi = false,
+            hasDirectQueryMatches = hasDirectMatches
         )
     }
 
@@ -12237,6 +12349,18 @@ object OmniBeatAiMovieEngine {
 
         val resolvedFromPicks = plan.picks.take(6).map { raw ->
             async(Dispatchers.IO) {
+                if (raw.resolvedMovie != null) {
+                    return@async AiMoviePick(
+                        title = raw.resolvedMovie.title,
+                        reason = raw.reason.ifBlank {
+                            if (isEn) "Matched to your request" else "התאמה ישירה לבקשה שלך"
+                        },
+                        vibeTag = raw.vibeTag,
+                        searchQuery = raw.searchQuery,
+                        movie = raw.resolvedMovie,
+                        matchScore = raw.matchScore
+                    )
+                }
                 val localMatch = findBestCatalogMatch(catalogMovies, raw.searchQuery, raw.altSearchQuery, usedUrls)
                     ?.takeUnless { OmniBeatAiQueryAnalyzer.violatesExclusion(it, plan.excludedGenres) }
                 if (localMatch != null) {
@@ -12290,13 +12414,14 @@ object OmniBeatAiMovieEngine {
             deduped.add(p)
         }
 
-        // Supplement with verified genre archive picks (strictly respecting exclusions & year/rating preferences!)
+        // Supplement with verified genre archive picks (skip unrelated genre padding if direct matches were already found with no extra genre!)
         val playableCount = deduped.count { it.movie != null }
-        if (playableCount < 4) {
+        val shouldSupplement = playableCount < 4 && !(plan.hasDirectQueryMatches && playableCount >= 2 && plan.genreKeys.isEmpty())
+        if (shouldSupplement) {
             val targetGenres = plan.genreKeys
                 .filterNot { it in plan.excludedGenres }
                 .mapNotNull { gk -> OmniBeatMovieGenres.firstOrNull { it.key == gk } }
-                .ifEmpty { listOf(OmniBeatMovieGenres.first()) }
+                .ifEmpty { if (plan.hasDirectQueryMatches) emptyList() else listOf(OmniBeatMovieGenres.first()) }
 
             for (g in targetGenres.take(2)) {
                 val genreCatalog = DooPlayMoviesRepository.fetchCatalog(source, g, page = 1)
