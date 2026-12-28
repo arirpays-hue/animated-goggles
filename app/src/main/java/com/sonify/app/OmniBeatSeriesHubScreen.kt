@@ -379,7 +379,7 @@ fun OmniBeatSeriesHubScreen(
                 pendingDeleteDownload = pendingDeleteDownload,
                 isEn = isEn,
                 onDismissDownloadOption = { downloadOptionTarget = null },
-                onStartDownload = { target, withSubs ->
+                onStartDownload = { target, withSubs, embedSingleFile ->
                     downloadOptionTarget = null
                     OmniBeatMovieDownloadManager.startMovieDownload(
                         context = context,
@@ -387,6 +387,8 @@ fun OmniBeatSeriesHubScreen(
                         source = activeSource,
                         serverIndex = 0,
                         includeSubtitles = withSubs,
+                        embedSubtitlesInSingleFile = embedSingleFile,
+                        preferredSubtitleTrack = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(target.movie.pageUrl),
                         isEn = isEn
                     )
                 },
@@ -441,7 +443,7 @@ fun OmniBeatSeriesHubScreen(
             pendingDeleteDownload = pendingDeleteDownload,
             isEn = isEn,
             onDismissDownloadOption = { downloadOptionTarget = null },
-            onStartDownload = { target, withSubs ->
+            onStartDownload = { target, withSubs, embedSingleFile ->
                 downloadOptionTarget = null
                 OmniBeatMovieDownloadManager.startMovieDownload(
                     context = context,
@@ -449,6 +451,8 @@ fun OmniBeatSeriesHubScreen(
                     source = activeSource,
                     serverIndex = 0,
                     includeSubtitles = withSubs,
+                    embedSubtitlesInSingleFile = embedSingleFile,
+                    preferredSubtitleTrack = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(target.movie.pageUrl),
                     isEn = isEn
                 )
             },
@@ -1143,7 +1147,7 @@ fun OmniBeatSeriesHubScreen(
         pendingDeleteDownload = pendingDeleteDownload,
         isEn = isEn,
         onDismissDownloadOption = { downloadOptionTarget = null },
-        onStartDownload = { target, withSubs ->
+        onStartDownload = { target, withSubs, embedSingleFile ->
             downloadOptionTarget = null
             OmniBeatMovieDownloadManager.startMovieDownload(
                 context = context,
@@ -1151,6 +1155,8 @@ fun OmniBeatSeriesHubScreen(
                 source = activeSource,
                 serverIndex = 0,
                 includeSubtitles = withSubs,
+                embedSubtitlesInSingleFile = embedSingleFile,
+                preferredSubtitleTrack = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(target.movie.pageUrl),
                 isEn = isEn
             )
         },
@@ -1179,17 +1185,20 @@ private fun SeriesSharedDialogsOverlay(
     pendingDeleteDownload: DownloadedMovieRecord?,
     isEn: Boolean,
     onDismissDownloadOption: () -> Unit,
-    onStartDownload: (MovieDetailData, Boolean) -> Unit,
+    onStartDownload: (MovieDetailData, Boolean, Boolean) -> Unit,
     onDismissDelete: () -> Unit,
     onConfirmDelete: (DownloadedMovieRecord) -> Unit
 ) {
     downloadOptionTarget?.let { target ->
+        val cachedScreenSub = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(target.movie.pageUrl)
         MovieDownloadOptionsDialog(
             movieTitle = target.movie.title,
             isEn = isEn,
+            onScreenSubtitleLabel = cachedScreenSub?.label.orEmpty(),
             onDismiss = onDismissDownloadOption,
-            onDownloadWithSubtitles = { onStartDownload(target, true) },
-            onDownloadVideoOnly = { onStartDownload(target, false) }
+            onDownloadEmbeddedSingleFile = { onStartDownload(target, true, true) },
+            onDownloadWithSubtitles = { onStartDownload(target, true, false) },
+            onDownloadVideoOnly = { onStartDownload(target, false, false) }
         )
     }
 
