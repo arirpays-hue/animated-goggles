@@ -4,10 +4,39 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.os.Handler
+import android.os.HandlerThread
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import android.view.Surface
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -775,6 +804,7 @@ data class DownloadedMovieRecord(
     val subtitleLabel: String = "",
     val includesSubtitles: Boolean = false,
     val hasEmbeddedSubtitles: Boolean = false,
+    val hasHardcodedSubtitles: Boolean = false,
     val sizeBytes: Long = 0L,
     val downloadedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -2101,6 +2131,791 @@ object OmniBeatMp4SubtitleMuxer {
 }
 
 // =====================================================================
+// HARDWARE-ACCELERATED SUBTITLE BURN-IN ENGINE (HARDSUB)
+// MediaExtractor -> Hardware MediaCodec Decoder -> OpenGL ES 2.0 SurfaceTexture
+// + Alpha-Blended Hebrew RTL StaticLayout Subtitle Texture -> Hardware H.264 Encoder
+// -> MediaMuxer (with 100% lossless interleaved audio passthrough!)
+// Subtitles become PERMANENT video pixels visible in Gallery, WhatsApp, TV & every player!
+// =====================================================================
+object OmniBeatMp4SubtitleBurner {
+
+    private const val EGL_RECORDABLE_ANDROID = 0x3142
+
+    private const val VIDEO_VERTEX_SHADER = """
+        uniform mat4 uSTMatrix;
+        attribute vec4 aPosition;
+        attribute vec4 aTextureCoord;
+        varying vec2 vTextureCoord;
+        void main() {
+            gl_Position = aPosition;
+            vTextureCoord = (uSTMatrix * aTextureCoord).xy;
+        }
+    """
+
+    private const val VIDEO_FRAGMENT_SHADER = """
+        #extension GL_OES_EGL_image_external : require
+        precision mediump float;
+        varying vec2 vTextureCoord;
+        uniform samplerExternalOES sTexture;
+        void main() {
+            gl_FragColor = texture2D(sTexture, vTextureCoord);
+        }
+    """
+
+    private const val SUB_VERTEX_SHADER = """
+        attribute vec4 aPosition;
+        attribute vec2 aTexCoord;
+        varying vec2 vTexCoord;
+        void main() {
+            gl_Position = aPosition;
+            vTexCoord = aTexCoord;
+        }
+    """
+
+    private const val SUB_FRAGMENT_SHADER = """
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform sampler2D sSubTexture;
+        void main() {
+            gl_FragColor = texture2D(sSubTexture, vTexCoord);
+        }
+    """
+
+    suspend fun burnSubtitlesIntoMp4(
+        inputMp4: File,
+        outputMp4: File,
+        cues: List<MovieSubtitleCue>,
+        subStyle: MovieSubtitleStylePrefs = MovieSubtitleStylePrefs(),
+        isCancelledCheck: () -> Boolean = { false },
+        onProgressPct: (Int) -> Unit = {}
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!inputMp4.exists() || inputMp4.length() < 8_192L || cues.isEmpty()) return@withContext false
+        val cleanCues = cues
+            .filter { it.endMs > it.startMs && it.text.isNotBlank() && !MovieSubtitleParser.isThumbnailSpriteCueText(it.text) }
+            .sortedBy { it.startMs }
+        if (cleanCues.isEmpty()) return@withContext false
+
+        val cancelFlag = AtomicBoolean(false)
+        val resultFlag = AtomicBoolean(false)
+        val doneFlag = AtomicBoolean(false)
+
+        val worker = Thread({
+            try {
+                // Attempt 1: Native resolution (up to 1080p, even-aligned)
+                var ok = runBurnSync(
+                    inputMp4 = inputMp4,
+                    outputMp4 = outputMp4,
+                    cues = cleanCues,
+                    subStyle = subStyle,
+                    maxLongEdge = 1920,
+                    alignTo16 = false,
+                    cancelFlag = cancelFlag,
+                    onProgressPct = onProgressPct
+                )
+                // Attempt 2: 720p 16-byte aligned fallback for strict hardware encoders
+                if (!ok && !cancelFlag.get()) {
+                    runCatching { if (outputMp4.exists()) outputMp4.delete() }
+                    ok = runBurnSync(
+                        inputMp4 = inputMp4,
+                        outputMp4 = outputMp4,
+                        cues = cleanCues,
+                        subStyle = subStyle,
+                        maxLongEdge = 1280,
+                        alignTo16 = true,
+                        cancelFlag = cancelFlag,
+                        onProgressPct = onProgressPct
+                    )
+                }
+                resultFlag.set(ok && !cancelFlag.get() && outputMp4.exists() && outputMp4.length() > 16_384L)
+            } catch (_: Throwable) {
+                runCatching { if (outputMp4.exists()) outputMp4.delete() }
+                resultFlag.set(false)
+            } finally {
+                doneFlag.set(true)
+            }
+        }, "OmniHardsubBurner")
+        worker.start()
+
+        try {
+            while (!doneFlag.get()) {
+                if (!isActive || isCancelledCheck()) {
+                    cancelFlag.set(true)
+                    worker.join(3_000L)
+                    runCatching { if (outputMp4.exists()) outputMp4.delete() }
+                    throw CancellationException()
+                }
+                delay(120L)
+            }
+            worker.join(2_000L)
+            resultFlag.get()
+        } catch (ce: CancellationException) {
+            cancelFlag.set(true)
+            runCatching { worker.join(2_000L) }
+            runCatching { if (outputMp4.exists()) outputMp4.delete() }
+            throw ce
+        }
+    }
+
+    private fun runBurnSync(
+        inputMp4: File,
+        outputMp4: File,
+        cues: List<MovieSubtitleCue>,
+        subStyle: MovieSubtitleStylePrefs,
+        maxLongEdge: Int,
+        alignTo16: Boolean,
+        cancelFlag: AtomicBoolean,
+        onProgressPct: (Int) -> Unit
+    ): Boolean {
+        val videoExtractor = MediaExtractor()
+        var audioExtractor: MediaExtractor? = null
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        var encoderInputSurface: Surface? = null
+        var decoderOutputSurface: Surface? = null
+        var surfaceTexture: SurfaceTexture? = null
+        var cbThread: HandlerThread? = null
+        var subBitmap: Bitmap? = null
+
+        var videoProg = 0
+        var subProg = 0
+        val texIds = IntArray(2)
+
+        return try {
+            videoExtractor.setDataSource(inputMp4.absolutePath)
+            var videoTrackIdx = -1
+            var audioTrackIdx = -1
+            var videoFormat: MediaFormat? = null
+            var audioFormat: MediaFormat? = null
+
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                if (videoTrackIdx < 0 && mime.startsWith("video/")) {
+                    videoTrackIdx = i
+                    videoFormat = fmt
+                } else if (audioTrackIdx < 0 && (mime.startsWith("audio/mp4a") || mime == "audio/mpeg" || mime == "audio/ac3" || mime == "audio/eac3")) {
+                    audioTrackIdx = i
+                    audioFormat = fmt
+                }
+            }
+            if (videoTrackIdx < 0 || videoFormat == null) return false
+
+            val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            val rawW = if (videoFormat.containsKey("crop-right") && videoFormat.containsKey("crop-left")) {
+                videoFormat.getInteger("crop-right") - videoFormat.getInteger("crop-left") + 1
+            } else {
+                videoFormat.getInteger(MediaFormat.KEY_WIDTH)
+            }.coerceAtLeast(160)
+            val rawH = if (videoFormat.containsKey("crop-bottom") && videoFormat.containsKey("crop-top")) {
+                videoFormat.getInteger("crop-bottom") - videoFormat.getInteger("crop-top") + 1
+            } else {
+                videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            }.coerceAtLeast(120)
+
+            val rotation = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                runCatching { videoFormat.getInteger(MediaFormat.KEY_ROTATION) }.getOrDefault(0)
+            } else 0
+
+            val durationUs = if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                runCatching { videoFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+            } else 0L
+
+            val srcFps = runCatching {
+                if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    try {
+                        videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE)
+                    } catch (_: Throwable) {
+                        videoFormat.getFloat(MediaFormat.KEY_FRAME_RATE).toInt()
+                    }
+                } else 30
+            }.getOrDefault(30).coerceIn(24, 60)
+
+            val align = if (alignTo16) 16 else 2
+            var encW = rawW
+            var encH = rawH
+            val longEdge = maxOf(encW, encH)
+            if (longEdge > maxLongEdge) {
+                val ratio = maxLongEdge.toDouble() / longEdge.toDouble()
+                encW = (encW * ratio).toInt()
+                encH = (encH * ratio).toInt()
+            }
+            encW = ((encW / align) * align).coerceAtLeast(160)
+            encH = ((encH / align) * align).coerceAtLeast(120)
+
+            val pixelArea = encW.toLong() * encH.toLong()
+            val targetBitrate = when {
+                pixelArea >= 1920L * 960L -> 4_200_000
+                pixelArea >= 1280L * 640L -> 2_600_000
+                else -> 1_600_000
+            }
+
+            // 1. Configure Hardware H.264 Encoder (Surface input)
+            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, srcFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder = enc
+            enc.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val encSurface = enc.createInputSurface()
+            encoderInputSurface = encSurface
+            enc.start()
+
+            // 2. Setup EGL14 Context bound to encoder's Surface on this thread
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
+            val versions = IntArray(2)
+            if (!EGL14.eglInitialize(eglDisplay, versions, 0, versions, 1)) return false
+
+            val attribList = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL_RECORDABLE_ANDROID, 1,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            if (!EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+                return false
+            }
+            val eglConfig = configs[0] ?: return false
+            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            if (eglContext == EGL14.EGL_NO_CONTEXT) return false
+
+            val surfAttribs = intArrayOf(EGL14.EGL_NONE)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, encSurface, surfAttribs, 0)
+            if (eglSurface == EGL14.EGL_NO_SURFACE) return false
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false
+
+            // 3. Compile OpenGL ES 2.0 Shaders (Video External OES + 2D Subtitle Overlay)
+            videoProg = createGlProgram(VIDEO_VERTEX_SHADER, VIDEO_FRAGMENT_SHADER)
+            subProg = createGlProgram(SUB_VERTEX_SHADER, SUB_FRAGMENT_SHADER)
+            if (videoProg == 0 || subProg == 0) return false
+
+            GLES20.glGenTextures(2, texIds, 0)
+            val videoTexId = texIds[0]
+            val subTexId = texIds[1]
+
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexId)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subTexId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            val subBandH = (encH * 0.36f).toInt().coerceIn(80, encH)
+            val bmp = Bitmap.createBitmap(encW, subBandH, Bitmap.Config.ARGB_8888)
+            subBitmap = bmp
+            val subCanvas = Canvas(bmp)
+
+            // Video quad: X, Y, U, V (standard bottom-up for SurfaceTexture stMatrix)
+            val videoQuadBuf = createFloatBuffer(
+                floatArrayOf(
+                    -1f, -1f, 0f, 0f,
+                    1f, -1f, 1f, 0f,
+                    -1f, 1f, 0f, 1f,
+                    1f, 1f, 1f, 1f
+                )
+            )
+            // Subtitle bottom-band quad: X, Y, U, V (Bitmap row 0 = top -> v=0 at bandTopNdc, v=1 at y=-1)
+            val bandTopNdc = -1f + (2f * subBandH.toFloat() / encH.toFloat())
+            val subQuadBuf = createFloatBuffer(
+                floatArrayOf(
+                    -1f, -1f, 0f, 1f,
+                    1f, -1f, 1f, 1f,
+                    -1f, bandTopNdc, 0f, 0f,
+                    1f, bandTopNdc, 1f, 0f
+                )
+            )
+
+            val aVidPos = GLES20.glGetAttribLocation(videoProg, "aPosition")
+            val aVidTex = GLES20.glGetAttribLocation(videoProg, "aTextureCoord")
+            val uVidStMat = GLES20.glGetUniformLocation(videoProg, "uSTMatrix")
+            val uVidSampler = GLES20.glGetUniformLocation(videoProg, "sTexture")
+
+            val aSubPos = GLES20.glGetAttribLocation(subProg, "aPosition")
+            val aSubTex = GLES20.glGetAttribLocation(subProg, "aTexCoord")
+            val uSubSampler = GLES20.glGetUniformLocation(subProg, "sSubTexture")
+
+            // 4. Create SurfaceTexture + callback HandlerThread using ReentrantLock/Condition
+            val ht = HandlerThread("OmniSubBurnFrameCb").apply { start() }
+            cbThread = ht
+            val cbHandler = Handler(ht.looper)
+            val frameLock = ReentrantLock()
+            val frameCondition = frameLock.newCondition()
+            var frameAvailable = false
+
+            val st = SurfaceTexture(videoTexId)
+            surfaceTexture = st
+            st.setOnFrameAvailableListener({
+                frameLock.withLock {
+                    frameAvailable = true
+                    frameCondition.signalAll()
+                }
+            }, cbHandler)
+            val decSurf = Surface(st)
+            decoderOutputSurface = decSurf
+
+            // 5. Configure Hardware Video Decoder
+            videoExtractor.selectTrack(videoTrackIdx)
+            val dec = MediaCodec.createDecoderByType(videoMime)
+            decoder = dec
+            dec.configure(videoFormat, decSurf, null, 0)
+            dec.start()
+
+            // 6. Prepare MediaMuxer + optional lossless audio extractor
+            if (outputMp4.exists()) outputMp4.delete()
+            val mx = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = mx
+            if (rotation != 0) runCatching { mx.setOrientationHint(rotation) }
+
+            var muxAudioTrack = -1
+            var muxVideoTrack = -1
+            var audioDone = true
+            var audioBuf: ByteBuffer? = null
+            val audioBufInfo = MediaCodec.BufferInfo()
+            var firstAudioPtsUs = -1L
+            var lastWrittenAudioPtsUs = -1L
+
+            if (audioTrackIdx >= 0 && audioFormat != null) {
+                val addedAud = runCatching { mx.addTrack(audioFormat) }.getOrNull()
+                if (addedAud != null && addedAud >= 0) {
+                    muxAudioTrack = addedAud
+                    val aEx = MediaExtractor()
+                    aEx.setDataSource(inputMp4.absolutePath)
+                    aEx.selectTrack(audioTrackIdx)
+                    audioExtractor = aEx
+                    audioBuf = ByteBuffer.allocateDirect(512 * 1024)
+                    audioDone = false
+                }
+            }
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            val stMatrix = FloatArray(16)
+
+            var extractorDone = false
+            var decoderDone = false
+            var encoderDone = false
+            var eosWaitTries = 0
+            var firstVideoPtsUs = -1L
+            var lastSentVideoPtsUs = -1L
+            var lastWrittenVideoPtsUs = -1L
+            var lastRenderedCue = "\u0000__INIT__"
+            var hasActiveSubTexture = false
+            var framesRendered = 0L
+            var lastProgressMs = 0L
+            var lastReportedPct = -1
+
+            fun pumpAudioUpTo(limitVideoPtsUs: Long) {
+                val aEx = audioExtractor ?: return
+                val aBuf = audioBuf ?: return
+                if (!muxerStarted || muxAudioTrack < 0 || audioDone) return
+                while (!audioDone) {
+                    val sampleTrack = aEx.sampleTrackIndex
+                    if (sampleTrack < 0) {
+                        audioDone = true
+                        break
+                    }
+                    val rawAudPts = aEx.sampleTime
+                    if (rawAudPts < 0L) {
+                        audioDone = true
+                        break
+                    }
+                    if (firstAudioPtsUs < 0L) firstAudioPtsUs = rawAudPts
+                    val base = if (firstVideoPtsUs >= 0L) firstVideoPtsUs else firstAudioPtsUs
+                    var normAudPts = (rawAudPts - base).coerceAtLeast(0L)
+                    if (limitVideoPtsUs != Long.MAX_VALUE && normAudPts > limitVideoPtsUs) break
+
+                    aBuf.clear()
+                    val sz = aEx.readSampleData(aBuf, 0)
+                    if (sz < 0) {
+                        audioDone = true
+                        break
+                    }
+                    if (sz > 0) {
+                        if (lastWrittenAudioPtsUs >= 0L && normAudPts <= lastWrittenAudioPtsUs) {
+                            normAudPts = lastWrittenAudioPtsUs + 1L
+                        }
+                        audioBufInfo.offset = 0
+                        audioBufInfo.size = sz
+                        audioBufInfo.presentationTimeUs = normAudPts
+                        audioBufInfo.flags = if ((aEx.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        runCatching { mx.writeSampleData(muxAudioTrack, aBuf, audioBufInfo) }
+                        lastWrittenAudioPtsUs = normAudPts
+                    }
+                    aEx.advance()
+                }
+            }
+
+            fun drainEncoder(waitForEos: Boolean) {
+                val timeoutUs = if (waitForEos) 10_000L else 0L
+                while (true) {
+                    val encOutIdx = enc.dequeueOutputBuffer(encInfo, timeoutUs)
+                    when {
+                        encOutIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (waitForEos && ++eosWaitTries > 300) {
+                                encoderDone = true
+                            }
+                            break
+                        }
+                        encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                muxVideoTrack = mx.addTrack(enc.outputFormat)
+                                mx.start()
+                                muxerStarted = true
+                            }
+                        }
+                        encOutIdx >= 0 -> {
+                            eosWaitTries = 0
+                            val encodedData = enc.getOutputBuffer(encOutIdx)
+                            if (encodedData != null && encInfo.size > 0 &&
+                                (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                                muxerStarted && muxVideoTrack >= 0
+                            ) {
+                                encodedData.position(encInfo.offset)
+                                encodedData.limit(encInfo.offset + encInfo.size)
+                                var pts = encInfo.presentationTimeUs.coerceAtLeast(0L)
+                                if (lastWrittenVideoPtsUs >= 0L && pts <= lastWrittenVideoPtsUs) {
+                                    pts = lastWrittenVideoPtsUs + 1L
+                                    encInfo.presentationTimeUs = pts
+                                }
+                                mx.writeSampleData(muxVideoTrack, encodedData, encInfo)
+                                lastWrittenVideoPtsUs = pts
+                                pumpAudioUpTo(pts + 200_000L)
+                            }
+                            val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                            enc.releaseOutputBuffer(encOutIdx, false)
+                            if (isEos) {
+                                encoderDone = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            GLES20.glViewport(0, 0, encW, encH)
+
+            // 7. Main Hardware Decode -> OpenGL Subtitle Composite -> Hardware Encode Loop
+            while (!encoderDone) {
+                if (cancelFlag.get()) return false
+
+                if (!extractorDone) {
+                    val inIdx = dec.dequeueInputBuffer(2_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sz = videoExtractor.readSampleData(inBuf, 0)
+                            if (sz < 0) {
+                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                extractorDone = true
+                            } else {
+                                val pts = videoExtractor.sampleTime.coerceAtLeast(0L)
+                                dec.queueInputBuffer(inIdx, 0, sz, pts, 0)
+                                videoExtractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                drainEncoder(waitForEos = false)
+
+                if (!decoderDone) {
+                    val outIdx = dec.dequeueOutputBuffer(decInfo, 5_000L)
+                    if (outIdx >= 0) {
+                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val doRender = decInfo.size > 0 && (decInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                        if (doRender) {
+                            frameLock.withLock { frameAvailable = false }
+                            dec.releaseOutputBuffer(outIdx, true)
+
+                            val deadlineMs = System.currentTimeMillis() + 2_500L
+                            val gotFrame = frameLock.withLock {
+                                while (!frameAvailable && !cancelFlag.get()) {
+                                    val rem = deadlineMs - System.currentTimeMillis()
+                                    if (rem <= 0L) break
+                                    runCatching { frameCondition.await(rem, TimeUnit.MILLISECONDS) }
+                                }
+                                val ok = frameAvailable
+                                frameAvailable = false
+                                ok
+                            }
+
+                            if (gotFrame && !cancelFlag.get()) {
+                                st.updateTexImage()
+                                st.getTransformMatrix(stMatrix)
+
+                                val rawPtsUs = decInfo.presentationTimeUs.coerceAtLeast(0L)
+                                if (firstVideoPtsUs < 0L) firstVideoPtsUs = rawPtsUs
+                                var normPtsUs = (rawPtsUs - firstVideoPtsUs).coerceAtLeast(0L)
+                                if (lastSentVideoPtsUs >= 0L && normPtsUs <= lastSentVideoPtsUs) {
+                                    normPtsUs = lastSentVideoPtsUs + 1_000L
+                                }
+                                lastSentVideoPtsUs = normPtsUs
+
+                                val cueText = MovieSubtitleParser.activeCueAt(cues, normPtsUs / 1000L, subStyle.syncOffsetMs)
+                                if (cueText != lastRenderedCue) {
+                                    lastRenderedCue = cueText
+                                    if (cueText.isNotBlank()) {
+                                        drawSubtitleBitmap(bmp, subCanvas, cueText, encH, subStyle)
+                                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subTexId)
+                                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                                        hasActiveSubTexture = true
+                                    } else {
+                                        hasActiveSubTexture = false
+                                    }
+                                }
+
+                                // Pass 1: Draw decoded hardware video frame
+                                GLES20.glDisable(GLES20.GL_BLEND)
+                                GLES20.glUseProgram(videoProg)
+                                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexId)
+                                GLES20.glUniform1i(uVidSampler, 0)
+                                GLES20.glUniformMatrix4fv(uVidStMat, 1, false, stMatrix, 0)
+                                videoQuadBuf.position(0)
+                                GLES20.glEnableVertexAttribArray(aVidPos)
+                                GLES20.glVertexAttribPointer(aVidPos, 2, GLES20.GL_FLOAT, false, 16, videoQuadBuf)
+                                videoQuadBuf.position(2)
+                                GLES20.glEnableVertexAttribArray(aVidTex)
+                                GLES20.glVertexAttribPointer(aVidTex, 2, GLES20.GL_FLOAT, false, 16, videoQuadBuf)
+                                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                                // Pass 2: Alpha-blend Hebrew/English subtitle band directly onto video pixels
+                                if (hasActiveSubTexture) {
+                                    GLES20.glEnable(GLES20.GL_BLEND)
+                                    GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                                    GLES20.glUseProgram(subProg)
+                                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subTexId)
+                                    GLES20.glUniform1i(uSubSampler, 0)
+                                    subQuadBuf.position(0)
+                                    GLES20.glEnableVertexAttribArray(aSubPos)
+                                    GLES20.glVertexAttribPointer(aSubPos, 2, GLES20.GL_FLOAT, false, 16, subQuadBuf)
+                                    subQuadBuf.position(2)
+                                    GLES20.glEnableVertexAttribArray(aSubTex)
+                                    GLES20.glVertexAttribPointer(aSubTex, 2, GLES20.GL_FLOAT, false, 16, subQuadBuf)
+                                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                                    GLES20.glDisable(GLES20.GL_BLEND)
+                                }
+
+                                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, normPtsUs * 1000L)
+                                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                                framesRendered++
+
+                                val nowMs = System.currentTimeMillis()
+                                if (durationUs > 0L && nowMs - lastProgressMs >= 420L) {
+                                    lastProgressMs = nowMs
+                                    val pct = ((normPtsUs * 100L) / durationUs).toInt().coerceIn(1, 99)
+                                    if (pct != lastReportedPct) {
+                                        lastReportedPct = pct
+                                        onProgressPct(pct)
+                                    }
+                                }
+                            }
+                        } else {
+                            dec.releaseOutputBuffer(outIdx, false)
+                        }
+                        if (isEos) {
+                            decoderDone = true
+                            enc.signalEndOfInputStream()
+                        }
+                    }
+                } else {
+                    drainEncoder(waitForEos = true)
+                }
+            }
+
+            pumpAudioUpTo(Long.MAX_VALUE)
+
+            if (muxerStarted) {
+                mx.stop()
+                muxerStarted = false
+            }
+            onProgressPct(100)
+            framesRendered > 10L && outputMp4.exists() && outputMp4.length() > 16_384L
+        } catch (_: Throwable) {
+            runCatching { if (outputMp4.exists()) outputMp4.delete() }
+            false
+        } finally {
+            runCatching { if (muxerStarted) muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor?.release() }
+            runCatching { decoderOutputSurface?.release() }
+            runCatching { surfaceTexture?.release() }
+            runCatching { cbThread?.quitSafely() }
+            runCatching {
+                if (videoProg != 0) GLES20.glDeleteProgram(videoProg)
+                if (subProg != 0) GLES20.glDeleteProgram(subProg)
+                GLES20.glDeleteTextures(2, texIds, 0)
+            }
+            runCatching {
+                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                    if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                    EGL14.eglTerminate(eglDisplay)
+                }
+            }
+            runCatching { encoderInputSurface?.release() }
+            runCatching { subBitmap?.recycle() }
+        }
+    }
+
+    private fun drawSubtitleBitmap(
+        bitmap: Bitmap,
+        canvas: Canvas,
+        text: String,
+        videoHeight: Int,
+        subStyle: MovieSubtitleStylePrefs
+    ) {
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
+
+        val width = bitmap.width
+        val height = bitmap.height
+        val sizeScale = (subStyle.fontSizeSp / 18f).coerceIn(0.75f, 1.50f)
+        val fontSizePx = (videoHeight * 0.048f * sizeScale).coerceIn(18f, 92f)
+        val maxTextWidth = (width * 0.86f).toInt().coerceAtLeast(120)
+
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = subStyle.textColorArgb.toInt()
+            textSize = fontSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(fontSizePx * 0.08f, 0f, fontSizePx * 0.05f, Color.argb(215, 0, 0, 0))
+        }
+        val strokePaint = TextPaint(fillPaint).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (fontSizePx * 0.11f).coerceIn(2.5f, 9f)
+            strokeJoin = Paint.Join.ROUND
+            color = Color.argb(235, 0, 0, 0)
+            clearShadowLayer()
+        }
+
+        val layoutFill = buildStaticLayout(cleanText, fillPaint, maxTextWidth)
+        val layoutStroke = buildStaticLayout(cleanText, strokePaint, maxTextWidth)
+
+        var maxLineW = 0f
+        for (lineIdx in 0 until layoutFill.lineCount) {
+            val lw = layoutFill.getLineWidth(lineIdx)
+            if (lw > maxLineW) maxLineW = lw
+        }
+        val textHeight = layoutFill.height.toFloat()
+        val padH = (fontSizePx * 0.55f).coerceIn(10f, 36f)
+        val padV = (fontSizePx * 0.28f).coerceIn(6f, 22f)
+        val bottomMargin = (videoHeight * 0.042f).coerceIn(14f, height * 0.24f)
+
+        val boxTop = (height - bottomMargin - textHeight - padV * 2f).coerceAtLeast(4f)
+        val boxBottom = (boxTop + textHeight + padV * 2f).coerceAtMost(height - 2f)
+        val boxWidth = (maxLineW + padH * 2f).coerceAtMost(width - 16f)
+        val boxLeft = (width - boxWidth) / 2f
+        val boxRight = boxLeft + boxWidth
+
+        val bgAlphaInt = (subStyle.bgAlpha.coerceIn(0.45f, 0.88f) * 255f).toInt()
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(bgAlphaInt, 8, 10, 16)
+            style = Paint.Style.FILL
+        }
+        val cornerR = (fontSizePx * 0.34f).coerceIn(8f, 24f)
+        canvas.drawRoundRect(RectF(boxLeft, boxTop, boxRight, boxBottom), cornerR, cornerR, bgPaint)
+
+        val tx = (width - maxTextWidth) / 2f
+        val ty = boxTop + padV
+        canvas.save()
+        canvas.translate(tx, ty)
+        layoutStroke.draw(canvas)
+        layoutFill.draw(canvas)
+        canvas.restore()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun buildStaticLayout(text: String, paint: TextPaint, maxWidth: Int): StaticLayout {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, maxWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(0f, 1.15f)
+                .setIncludePad(false)
+                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .build()
+        } else {
+            StaticLayout(text, paint, maxWidth, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
+        }
+    }
+
+    private fun createFloatBuffer(coords: FloatArray): FloatBuffer {
+        return ByteBuffer.allocateDirect(coords.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(coords)
+                position(0)
+            }
+    }
+
+    private fun loadShader(type: Int, source: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        if (shader == 0) return 0
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
+        return shader
+    }
+
+    private fun createGlProgram(vertexSrc: String, fragmentSrc: String): Int {
+        val vShader = loadShader(GLES20.GL_VERTEX_SHADER, vertexSrc)
+        if (vShader == 0) return 0
+        val fShader = loadShader(GLES20.GL_FRAGMENT_SHADER, fragmentSrc)
+        if (fShader == 0) {
+            GLES20.glDeleteShader(vShader)
+            return 0
+        }
+        val prog = GLES20.glCreateProgram()
+        if (prog == 0) return 0
+        GLES20.glAttachShader(prog, vShader)
+        GLES20.glAttachShader(prog, fShader)
+        GLES20.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        GLES20.glDeleteShader(vShader)
+        GLES20.glDeleteShader(fShader)
+        if (linkStatus[0] != GLES20.GL_TRUE) {
+            GLES20.glDeleteProgram(prog)
+            return 0
+        }
+        return prog
+    }
+}
+
+// =====================================================================
 // SUBTITLE STREAMING PARSER & SRT EXPORTER (WebVTT + SRT)
 // =====================================================================
 object MovieSubtitleParser {
@@ -2903,6 +3718,7 @@ object OmniBeatMoviesStore {
                 put("subLabel", r.subtitleLabel)
                 put("withSubs", r.includesSubtitles)
                 put("embeddedSubs", r.hasEmbeddedSubtitles)
+                put("hardcodedSubs", r.hasHardcodedSubtitles)
                 put("sizeBytes", r.sizeBytes)
                 put("ts", r.downloadedAtMs)
             })
@@ -2926,6 +3742,7 @@ object OmniBeatMoviesStore {
                         subtitleLabel = o.optString("subLabel"),
                         includesSubtitles = o.optBoolean("withSubs", false),
                         hasEmbeddedSubtitles = o.optBoolean("embeddedSubs", false),
+                        hasHardcodedSubtitles = o.optBoolean("hardcodedSubs", false),
                         sizeBytes = o.optLong("sizeBytes", 0L),
                         downloadedAtMs = o.optLong("ts", 0L)
                     )
@@ -3074,7 +3891,8 @@ object OmniBeatSubtitleSourcesEngine {
         url: String,
         label: String = "כתוביות אונליין",
         language: String = "he",
-        referer: String = ""
+        referer: String = "",
+        extraHeaders: Map<String, String> = emptyMap()
     ): MovieSubtitleTrack? = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return@withContext null
@@ -3127,7 +3945,9 @@ object OmniBeatSubtitleSourcesEngine {
                 u.contains("gestdown.info", true) -> "https://api.gestdown.info/"
                 else -> referer
             }
-            val bytes = httpGetBytes(u, referer = effRef) ?: continue
+            val bytes = httpGetBytes(u, referer = effRef, extraHeaders = extraHeaders)
+                ?: (if (extraHeaders.isNotEmpty()) httpGetBytes(u, referer = effRef) else null)
+                ?: continue
             val text = decodeSubtitlePayload(bytes)
             if (text.isBlank() || MovieSubtitleParser.isHtmlOrJsonPayload(text)) continue
             val cues = MovieSubtitleParser.parse(text)
@@ -3799,7 +4619,11 @@ object OmniBeatSubtitleSourcesEngine {
         }.getOrNull()
     }
 
-    private fun httpGetBytes(url: String, referer: String = ""): ByteArray? {
+    private fun httpGetBytes(
+        url: String,
+        referer: String = "",
+        extraHeaders: Map<String, String> = emptyMap()
+    ): ByteArray? {
         return runCatching {
             val rb = Request.Builder()
                 .url(url)
@@ -3808,7 +4632,22 @@ object OmniBeatSubtitleSourcesEngine {
             if (url.contains("opensubtitles.org", true)) {
                 rb.header("X-User-Agent", "TemporaryUserAgent")
             }
-            if (referer.isNotBlank()) rb.header("Referer", referer)
+            val skipKeys = setOf("host", "content-length", "connection", "accept-encoding", "range")
+            var hasRef = false
+            var hasCookie = false
+            extraHeaders.forEach { (k, v) ->
+                val kl = k.trim().lowercase()
+                if (kl.isNotBlank() && v.isNotBlank() && kl !in skipKeys && !kl.startsWith("sec-ch-")) {
+                    rb.header(k.trim(), v.trim())
+                    if (kl == "referer") hasRef = true
+                    if (kl == "cookie") hasCookie = true
+                }
+            }
+            if (!hasRef && referer.isNotBlank()) rb.header("Referer", referer)
+            if (!hasCookie) {
+                val c = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+                if (c.isNotBlank()) rb.header("Cookie", c)
+            }
             subHttp.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 resp.body?.bytes()
@@ -3949,7 +4788,7 @@ object OmniBeatMovieDownloadManager {
         referer: String,
         requestHeaders: Map<String, String>
     ): Boolean = withContext(Dispatchers.IO) {
-        val probed = probeStreamCandidate(candidateUrl, referer, requestHeaders, allowJsonUnwrap = true, quickProbe = true)
+        val probed = probeStreamCandidate(candidateUrl, referer, requestHeaders, allowJsonUnwrap = true, quickProbe = true, pageUrlForSubCapture = pageUrl)
             ?: return@withContext false
         if (probed.isHls) {
             OmniBeatDetectedStreamCache.recordVerifiedManifest(
@@ -3980,6 +4819,7 @@ object OmniBeatMovieDownloadManager {
         includeSubtitles: Boolean = true,
         embedSubtitlesInSingleFile: Boolean = false,
         preferredSubtitleTrack: MovieSubtitleTrack? = null,
+        subtitleStyle: MovieSubtitleStylePrefs = OmniBeatMoviesStore.subtitleStyle.value,
         explicitStreamUrl: String = "",
         explicitReferer: String = "",
         playerAlreadyActive: Boolean = false,
@@ -4292,6 +5132,7 @@ object OmniBeatMovieDownloadManager {
                 var finalSubLabel = ""
                 var savedSubCues = false
                 var embeddedIntoSingleFile = false
+                var hardcodedSubtitles = false
                 if (includeSubtitles) {
                     if (!isActive || isCancelled(movie.id, dlToken)) throw CancellationException()
                     updateProgress(
@@ -4300,7 +5141,7 @@ object OmniBeatMovieDownloadManager {
                             title = movie.title,
                             progressPct = 97,
                             statusLabel = if (embedSubtitlesInSingleFile) {
-                                if (isEn) "Preparing subtitles to embed..." else "מכין כתוביות להטמעה בקובץ אחד..."
+                                if (isEn) "Preparing subtitles to burn into video..." else "מכין כתוביות לצריבה בתוך הסרט..."
                             } else {
                                 if (isEn) "Saving subtitles..." else "שומר כתוביות..."
                             },
@@ -4323,39 +5164,83 @@ object OmniBeatMovieDownloadManager {
                         token = dlToken
                     )
                     if (resolvedTrack != null && resolvedTrack.cues.isNotEmpty()) {
-                        if (embedSubtitlesInSingleFile && ext.equals("mp4", ignoreCase = true)) {
+                        if (embedSubtitlesInSingleFile) {
+                            // Step 1: TRUE Hardware-Accelerated Hardsub Burn-In onto video frames (works in EVERY gallery & player!)
+                            val burnedMp4 = File(moviesDir, "$filePrefix.hardsub.mp4")
+                            if (burnedMp4.exists()) burnedMp4.delete()
                             updateProgress(
                                 MovieDownloadProgress(
                                     movieId = movie.id,
                                     title = movie.title,
-                                    progressPct = 98,
-                                    statusLabel = if (isEn) "Embedding subtitles into single MP4..." else "מטמיע כתוביות בתוך קובץ הסרט...",
+                                    progressPct = 1,
+                                    statusLabel = if (isEn) "Burning subtitles into video • 1%" else "צורב כתוביות לתוך הסרט • 1%",
                                     includesSubtitles = true,
                                     downloadedBytes = downloadedBytes,
                                     totalBytes = downloadedBytes
                                 ),
                                 dlToken
                             )
-                            val embeddedMp4 = File(moviesDir, "$filePrefix.embedded.mp4")
-                            if (embeddedMp4.exists()) embeddedMp4.delete()
-                            val embedOk = OmniBeatMp4SubtitleMuxer.embedSubtitlesIntoMp4(
+                            val burnOk = OmniBeatMp4SubtitleBurner.burnSubtitlesIntoMp4(
                                 inputMp4 = sourceReadyFile,
-                                outputMp4 = embeddedMp4,
+                                outputMp4 = burnedMp4,
                                 cues = resolvedTrack.cues,
-                                language = resolvedTrack.language.ifBlank { "he" },
-                                trackLabel = resolvedTrack.label.ifBlank { if (isEn) "Subtitles" else "עברית" }
+                                subStyle = subtitleStyle,
+                                isCancelledCheck = { isCancelled(movie.id, dlToken) },
+                                onProgressPct = { pct ->
+                                    updateProgress(
+                                        MovieDownloadProgress(
+                                            movieId = movie.id,
+                                            title = movie.title,
+                                            progressPct = pct.coerceIn(1, 99),
+                                            statusLabel = if (isEn) "Burning subtitles into video • $pct%" else "צורב כתוביות לתוך הסרט • $pct%",
+                                            includesSubtitles = true,
+                                            downloadedBytes = downloadedBytes,
+                                            totalBytes = downloadedBytes
+                                        ),
+                                        dlToken
+                                    )
+                                }
                             )
-                            if (embedOk && embeddedMp4.exists() && OmniBeatSecurityGuard.verifyDownloadedVideoFileSafe(embeddedMp4)) {
+                            if (!isActive || isCancelled(movie.id, dlToken)) {
+                                runCatching { burnedMp4.delete() }
+                                throw CancellationException()
+                            }
+                            if (burnOk && burnedMp4.exists() && OmniBeatSecurityGuard.verifyDownloadedVideoFileSafe(burnedMp4)) {
                                 runCatching { sourceReadyFile.delete() }
-                                sourceReadyFile = embeddedMp4
-                                tempVideoRef = embeddedMp4
-                                tempPartFiles[movie.id] = embeddedMp4
-                                downloadedBytes = embeddedMp4.length()
+                                sourceReadyFile = burnedMp4
+                                tempVideoRef = burnedMp4
+                                tempPartFiles[movie.id] = burnedMp4
+                                downloadedBytes = burnedMp4.length()
+                                ext = "mp4"
                                 finalSubLabel = resolvedTrack.label
                                 savedSubCues = true
                                 embeddedIntoSingleFile = true
+                                hardcodedSubtitles = true
                             } else {
-                                runCatching { embeddedMp4.delete() }
+                                runCatching { burnedMp4.delete() }
+                                if (ext.equals("mp4", ignoreCase = true)) {
+                                    val embeddedMp4 = File(moviesDir, "$filePrefix.embedded.mp4")
+                                    if (embeddedMp4.exists()) embeddedMp4.delete()
+                                    val embedOk = OmniBeatMp4SubtitleMuxer.embedSubtitlesIntoMp4(
+                                        inputMp4 = sourceReadyFile,
+                                        outputMp4 = embeddedMp4,
+                                        cues = resolvedTrack.cues,
+                                        language = resolvedTrack.language.ifBlank { "he" },
+                                        trackLabel = resolvedTrack.label.ifBlank { if (isEn) "Subtitles" else "עברית" }
+                                    )
+                                    if (embedOk && embeddedMp4.exists() && OmniBeatSecurityGuard.verifyDownloadedVideoFileSafe(embeddedMp4)) {
+                                        runCatching { sourceReadyFile.delete() }
+                                        sourceReadyFile = embeddedMp4
+                                        tempVideoRef = embeddedMp4
+                                        tempPartFiles[movie.id] = embeddedMp4
+                                        downloadedBytes = embeddedMp4.length()
+                                        finalSubLabel = resolvedTrack.label
+                                        savedSubCues = true
+                                        embeddedIntoSingleFile = true
+                                    } else {
+                                        runCatching { embeddedMp4.delete() }
+                                    }
+                                }
                             }
                         }
                         if (!embeddedIntoSingleFile) {
@@ -4416,16 +5301,27 @@ object OmniBeatMovieDownloadManager {
                         subtitleLabel = finalSubLabel,
                         includesSubtitles = savedSubCues,
                         hasEmbeddedSubtitles = embeddedIntoSingleFile,
+                        hasHardcodedSubtitles = hardcodedSubtitles,
                         sizeBytes = finalVideo.length(),
                         downloadedAtMs = System.currentTimeMillis()
                     )
                 )
 
                 _lastNotice.value = when {
-                    embeddedIntoSingleFile -> if (isEn) {
-                        "Downloaded \"${movie.title}\" in a single MP4 with embedded subtitles!"
+                    hardcodedSubtitles -> if (isEn) {
+                        "Downloaded \"${movie.title}\" in one MP4 with burned-in subtitles!"
                     } else {
-                        "\"${movie.title}\" הורד בקובץ MP4 אחד כולל כתוביות מוטמעות!"
+                        "\"${movie.title}\" הורד בקובץ MP4 אחד עם כתוביות צרובות בסרט!"
+                    }
+                    embeddedIntoSingleFile -> if (isEn) {
+                        "Downloaded \"${movie.title}\" in one MP4 with subtitle track!"
+                    } else {
+                        "\"${movie.title}\" הורד בקובץ MP4 אחד עם רצועת כתוביות פנימית!"
+                    }
+                    embedSubtitlesInSingleFile && !savedSubCues -> if (isEn) {
+                        "No subtitles found to embed — \"${movie.title}\" saved without subtitles."
+                    } else {
+                        "לא נמצאו כתוביות להטמעה — \"${movie.title}\" נשמר ללא כתוביות."
                     }
                     includeSubtitles && savedSubCues -> if (isEn) {
                         "Downloaded \"${movie.title}\" + subtitles!"
@@ -4516,7 +5412,8 @@ object OmniBeatMovieDownloadManager {
         capturedHeaders: Map<String, String>,
         allowJsonUnwrap: Boolean = true,
         quickProbe: Boolean = false,
-        callTag: String = ""
+        callTag: String = "",
+        pageUrlForSubCapture: String = ""
     ): ProbedStream? {
         if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) return null
         if (OmniBeatSecurityGuard.isBlockedTrackerOrAdUrl(url)) return null
@@ -4602,6 +5499,31 @@ object OmniBeatMovieDownloadManager {
                             OmniBeatSecurityGuard.hasDangerousMagicBytes(peekBuf, totalRead)
                         ) {
                             OmniBeatSecurityGuard.recordBlocked()
+                            return@use null
+                        }
+
+                        val looksLikeSubPayload = ct.contains("text/vtt") || ct.contains("subrip") ||
+                            peekText.startsWith("WEBVTT", ignoreCase = true) ||
+                            (peekText.take(600).contains("-->") && !peekText.take(1500).contains("#xywh=", ignoreCase = true))
+                        if (looksLikeSubPayload && pageUrlForSubCapture.isNotBlank() && !MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(finalUrl)) {
+                            val fullSubText = if (!useRange && totalRead < peekBuf.size) peekRaw else fetchTextWithHeaders(finalUrl, hdrs, callTag).orEmpty()
+                            val parsedCues = MovieSubtitleParser.parse(fullSubText)
+                            if (parsedCues.isNotEmpty()) {
+                                val isHe = parsedCues.take(8).any { c -> c.text.any { ch -> ch in '\u0590'..'\u05FF' } } ||
+                                    finalUrl.contains("/he", true) || finalUrl.contains("heb", true) || finalUrl.contains("lang=he", true)
+                                OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(
+                                    pageUrl = pageUrlForSubCapture,
+                                    track = MovieSubtitleTrack(
+                                        id = "probe_sub_${finalUrl.hashCode()}",
+                                        label = if (isHe) "עברית • כתוביות מהשרת" else "כתוביות מהשרת",
+                                        language = if (isHe) "he" else "auto",
+                                        url = finalUrl,
+                                        cues = parsedCues,
+                                        isFromSource = true
+                                    ),
+                                    isOnScreenShowing = true
+                                )
+                            }
                             return@use null
                         }
 
@@ -5468,7 +6390,7 @@ object OmniBeatMovieDownloadManager {
         val tempRemux = File(parentDir, "${baseNameNoExt}_seekfix.mp4")
         if (tempRemux.exists()) tempRemux.delete()
 
-        val existingEmbeddedSub = if (record.hasEmbeddedSubtitles) {
+        val existingEmbeddedSub = if (record.hasEmbeddedSubtitles && !record.hasHardcodedSubtitles) {
             OmniBeatMp4SubtitleMuxer.extractEmbeddedSubtitles(srcFile)
         } else null
         val ok = remuxToSeekableMp4(
