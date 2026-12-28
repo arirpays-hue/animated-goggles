@@ -489,6 +489,107 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
         var ticks = 0;
         var pureVideoMode = false;
         var pureVideoFit = 'contain';
+        var sentServerSubKeys = {};
+
+        function fmtVttTs(sec) {
+            var s = Math.max(0, Number(sec) || 0);
+            var h = Math.floor(s / 3600);
+            var m = Math.floor((s % 3600) / 60);
+            var ss = Math.floor(s % 60);
+            var ms = Math.floor((s - Math.floor(s)) * 1000);
+            function pad2(n) { return n < 10 ? ('0' + n) : ('' + n); }
+            function pad3(n) { return n < 10 ? ('00' + n) : (n < 100 ? ('0' + n) : ('' + n)); }
+            return pad2(h) + ':' + pad2(m) + ':' + pad2(ss) + '.' + pad3(ms);
+        }
+
+        function guessLangFromUrlOrText(u, txt) {
+            var ul = (u || '').toLowerCase();
+            if (/[\u0590-\u05FF]/.test((txt || '').slice(0, 1500))) return 'he';
+            if (ul.indexOf('/he') !== -1 || ul.indexOf('.he.') !== -1 || ul.indexOf('heb') !== -1 || ul.indexOf('iw') !== -1) return 'he';
+            if (ul.indexOf('/en') !== -1 || ul.indexOf('.en.') !== -1 || ul.indexOf('eng') !== -1) return 'en';
+            return 'auto';
+        }
+
+        function reportRawServerSubText(srcUrl, rawText, explicitLabel, explicitLang, isShowing) {
+            try {
+                if (!rawText || typeof rawText !== 'string' || rawText.length < 30 || rawText.length > 1500000) return;
+                if (!window.OmniCinemaBridge || !window.OmniCinemaBridge.onServerSubtitlePayload) return;
+                var head = rawText.replace(/^\uFEFF/, '').trimStart().slice(0, 400);
+                var looksVtt = head.indexOf('WEBVTT') === 0 || head.indexOf('-->') !== -1 || rawText.slice(0, 1200).indexOf('-->') !== -1;
+                if (!looksVtt) return;
+                if (rawText.slice(0, 1800).toLowerCase().indexOf('#xywh=') !== -1) return;
+                var lang = explicitLang || guessLangFromUrlOrText(srcUrl, rawText);
+                var lbl = explicitLabel || (lang === 'he' ? 'עברית (כתוביות מהשרת)' : 'כתוביות מהשרת');
+                var key = (isShowing ? 'S:' : 'H:') + lbl + '|' + lang + '|' + rawText.length;
+                if (sentServerSubKeys[key]) return;
+                sentServerSubKeys[key] = true;
+                window.OmniCinemaBridge.onServerSubtitlePayload(SECRET, SESSION, lbl, lang, !!isShowing, rawText);
+            } catch(e) {}
+        }
+
+        // Passive read-only sniffer for server subtitle payloads fetched via fetch() or XHR (catches Blob/obfuscated/CORS subs!)
+        try {
+            if (!window.__omniSubFetchHooked && typeof window.fetch === 'function') {
+                window.__omniSubFetchHooked = true;
+                var origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                    var reqUrl = (typeof input === 'string') ? input : ((input && input.url) ? input.url : '');
+                    var p = origFetch.apply(this, arguments);
+                    try {
+                        var low = (reqUrl || '').toLowerCase();
+                        var skip = low.indexOf('sprite') !== -1 || low.indexOf('thumb') !== -1 || low.indexOf('storyboard') !== -1 ||
+                            low.indexOf('.ts') !== -1 || low.indexOf('.m4s') !== -1 || low.indexOf('.mp4') !== -1 ||
+                            low.indexOf('.jpg') !== -1 || low.indexOf('.png') !== -1 || low.indexOf('.webp') !== -1 || low.indexOf('.js') !== -1;
+                        if (!skip && p && typeof p.then === 'function') {
+                            p.then(function(resp) {
+                                try {
+                                    if (!resp || !resp.ok) return;
+                                    var ct = ((resp.headers && resp.headers.get && resp.headers.get('content-type')) || '').toLowerCase();
+                                    var urlHintsSub = low.indexOf('.vtt') !== -1 || low.indexOf('.srt') !== -1 || low.indexOf('subtitle') !== -1 ||
+                                        low.indexOf('/sub') !== -1 || low.indexOf('caption') !== -1 || low.indexOf('wizdom') !== -1 || low.indexOf('wyzie') !== -1;
+                                    var ctHintsSub = ct.indexOf('vtt') !== -1 || ct.indexOf('subrip') !== -1 || ct.indexOf('srt') !== -1 ||
+                                        (ct.indexOf('text/plain') !== -1 && urlHintsSub);
+                                    if (urlHintsSub || ctHintsSub) {
+                                        resp.clone().text().then(function(t) {
+                                            reportRawServerSubText(reqUrl, t, '', '', true);
+                                        }).catch(function(){});
+                                    }
+                                } catch(e) {}
+                            }).catch(function(){});
+                        }
+                    } catch(e) {}
+                    return p;
+                };
+            }
+            if (!window.__omniSubXhrHooked && window.XMLHttpRequest) {
+                window.__omniSubXhrHooked = true;
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(m, u) {
+                    this.__omniXhrUrl = (typeof u === 'string') ? u : '';
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    try {
+                        var xhr = this;
+                        var u = (xhr.__omniXhrUrl || '').toLowerCase();
+                        var urlHints = u.indexOf('.vtt') !== -1 || u.indexOf('.srt') !== -1 || u.indexOf('subtitle') !== -1 ||
+                            u.indexOf('/sub') !== -1 || u.indexOf('caption') !== -1 || u.indexOf('wizdom') !== -1 || u.indexOf('wyzie') !== -1;
+                        var skip = u.indexOf('sprite') !== -1 || u.indexOf('thumb') !== -1 || u.indexOf('storyboard') !== -1;
+                        if (urlHints && !skip) {
+                            xhr.addEventListener('load', function() {
+                                try {
+                                    if (xhr.status >= 200 && xhr.status < 300 && (!xhr.responseType || xhr.responseType === 'text')) {
+                                        reportRawServerSubText(xhr.__omniXhrUrl, xhr.responseText || '', '', '', true);
+                                    }
+                                } catch(e) {}
+                            });
+                        }
+                    } catch(e) {}
+                    return origSend.apply(this, arguments);
+                };
+            }
+        } catch(e) {}
 
         // 1. Ironclad Anti-Popup & Anti-Ad-Overlay Shield
         try {
@@ -1312,13 +1413,50 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
             var cueTxt = '';
             try {
                 if (v.textTracks && v.textTracks.length > 0) {
+                    var hasExplicitShowing = false;
+                    for (var si = 0; si < v.textTracks.length; si++) {
+                        var stt = v.textTracks[si];
+                        var skind = (stt.kind || '').toLowerCase();
+                        if ((skind === 'subtitles' || skind === 'captions') && stt.mode === 'showing') {
+                            hasExplicitShowing = true;
+                            break;
+                        }
+                    }
                     var fallbackCue = '';
                     for (var i = 0; i < v.textTracks.length; i++) {
                         var tt = v.textTracks[i];
                         var kind = (tt.kind || '').toLowerCase();
                         // STRICTLY ignore metadata/chapters/descriptions tracks (those carry sprite thumbnails!)
                         if (kind !== 'subtitles' && kind !== 'captions') continue;
-                        if (tt.mode === 'disabled') tt.mode = 'hidden';
+                        var isShowingNow = (tt.mode === 'showing');
+                        if (!hasExplicitShowing && tt.mode === 'disabled') tt.mode = 'hidden';
+                        // Serialize full cue list from the server's active textTrack for single-file embedded download!
+                        if (tt.cues && tt.cues.length > 0 && window.OmniCinemaBridge && window.OmniCinemaBridge.onServerSubtitlePayload) {
+                            var tLbl = (tt.label || '').trim();
+                            var tLng = (tt.language || '').trim().toLowerCase();
+                            var dumpKey = (isShowingNow ? 'SHOW:' : 'HID:') + tLbl + '|' + tLng + '|' + tt.cues.length;
+                            if (!sentServerSubKeys[dumpKey]) {
+                                var vttLines = ['WEBVTT', ''];
+                                var validCnt = 0;
+                                for (var ci = 0; ci < tt.cues.length; ci++) {
+                                    var cueObj = tt.cues[ci];
+                                    var cText = (cueObj && cueObj.text) ? ('' + cueObj.text).trim() : '';
+                                    if (!cText || isSpriteCueText(cText)) continue;
+                                    if (typeof cueObj.startTime === 'number' && typeof cueObj.endTime === 'number' && cueObj.endTime > cueObj.startTime) {
+                                        vttLines.push(fmtVttTs(cueObj.startTime) + ' --> ' + fmtVttTs(cueObj.endTime));
+                                        vttLines.push(cText);
+                                        vttLines.push('');
+                                        validCnt++;
+                                    }
+                                }
+                                if (validCnt > 0) {
+                                    sentServerSubKeys[dumpKey] = true;
+                                    var inferredLang = tLng || guessLangFromUrlOrText('', vttLines.slice(0, 24).join(' '));
+                                    var finalLbl = tLbl || (inferredLang === 'he' ? 'עברית (כתוביות מהשרת)' : 'כתוביות מהשרת');
+                                    window.OmniCinemaBridge.onServerSubtitlePayload(SECRET, SESSION, finalLbl, inferredLang, isShowingNow, vttLines.join('\n'));
+                                }
+                            }
+                        }
                         if (tt.activeCues && tt.activeCues.length > 0) {
                             var parts = [];
                             for (var c = 0; c < tt.activeCues.length; c++) {
@@ -1328,9 +1466,11 @@ private fun buildCleanEmbedBridgeJs(initialResumeSec: Long, sessionToken: Int, b
                             var joined = parts.join('\n').trim();
                             if (joined && !isSpriteCueText(joined)) {
                                 var tLang = (tt.language || '').toLowerCase();
-                                if (tLang.indexOf('he') === 0 || tLang.indexOf('iw') === 0) {
+                                if (isShowingNow) {
                                     cueTxt = joined;
                                     break;
+                                } else if (tLang.indexOf('he') === 0 || tLang.indexOf('iw') === 0) {
+                                    cueTxt = joined;
                                 } else if (!fallbackCue) {
                                     fallbackCue = joined;
                                 }
@@ -1589,6 +1729,7 @@ fun OmniBeatMovieCinemaPlayer(
         mutableIntStateOf(if (cleanInitialSubs.isNotEmpty()) 0 else -1)
     }
     var liveDomSubCue by remember { mutableStateOf("") }
+    var activeServerOnScreenSubTrack by remember(detail.movie.pageUrl) { mutableStateOf<MovieSubtitleTrack?>(null) }
     var isSearchingPublicSubs by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     var isLoadingActiveSub by remember(detail.movie.pageUrl) { mutableStateOf(false) }
     var userManuallySelectedSub by remember(detail.movie.pageUrl) { mutableStateOf(false) }
@@ -2890,6 +3031,10 @@ fun OmniBeatMovieCinemaPlayer(
                 referer = activeEmbedUrl.ifBlank { activeMovie.pageUrl }
             )
             if (loaded != null && loaded.cues.isNotEmpty()) {
+                OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(activeMovie.pageUrl, loaded, isOnScreenShowing = false)
+                if (activeServerOnScreenSubTrack == null) {
+                    activeServerOnScreenSubTrack = loaded
+                }
                 val merged = (subtitleTracks + loaded).distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
                 subtitleTracks = merged
                 val cur = merged.getOrNull(activeSubIndex)
@@ -3112,6 +3257,48 @@ fun OmniBeatMovieCinemaPlayer(
                                 val clean = url.trim()
                                 if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean) || isBlockedAdUrl(clean)) return
                                 post { ingestSniffedSubtitleUrl(clean) }
+                            }
+
+                            @JavascriptInterface
+                            fun onServerSubtitlePayload(
+                                secret: String,
+                                session: Int,
+                                label: String,
+                                lang: String,
+                                isShowing: Boolean,
+                                rawPayload: String
+                            ) {
+                                if (secret != latestBridgeSecret) return
+                                if (rawPayload.length !in 20..1_500_000) return
+                                val pUrl = latestMoviePageUrl
+                                scope.launch(Dispatchers.IO) {
+                                    val cues = MovieSubtitleParser.parse(rawPayload)
+                                    if (cues.isEmpty()) return@launch
+                                    val cleanLang = lang.trim().lowercase().ifBlank {
+                                        if (cues.take(8).any { c -> c.text.any { ch -> ch in '\u0590'..'\u05FF' } }) "he" else "auto"
+                                    }
+                                    val cleanLabel = label.trim().take(48).ifBlank {
+                                        if (cleanLang == "he") "עברית • כתוביות מהשרת" else "כתוביות מהשרת"
+                                    }
+                                    val track = MovieSubtitleTrack(
+                                        id = "srv_screen_${cleanLang}_${cleanLabel.hashCode()}",
+                                        label = if (isShowing && !cleanLabel.contains("מהשרת")) "$cleanLabel • מהשרת" else cleanLabel,
+                                        language = cleanLang,
+                                        url = "",
+                                        cues = cues,
+                                        isFromSource = true
+                                    )
+                                    OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(pUrl, track, isOnScreenShowing = isShowing)
+                                    withContext(Dispatchers.Main) {
+                                        if (session != latestSessionToken) return@withContext
+                                        val cur = activeServerOnScreenSubTrack
+                                        if (isShowing || cur == null || track.cues.size > cur.cues.size) {
+                                            activeServerOnScreenSubTrack = track
+                                        }
+                                        val updatedList = (listOf(track) + subtitleTracks.filterNot { it.id == track.id })
+                                        subtitleTracks = updatedList
+                                    }
+                                }
                             }
 
                             @JavascriptInterface
@@ -4585,13 +4772,40 @@ fun OmniBeatMovieCinemaPlayer(
 
     if (showDownloadChoiceDialog) {
         val activeSubTrack = subtitleTracks.getOrNull(activeSubIndex)
+        val onScreenSubTrack = when {
+            subStyle.enabled && activeSubTrack != null && activeSubTrack.cues.isNotEmpty() -> activeSubTrack
+            activeServerOnScreenSubTrack != null && activeServerOnScreenSubTrack!!.cues.isNotEmpty() -> activeServerOnScreenSubTrack
+            else -> OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(activeMovie.pageUrl) ?: activeSubTrack
+        }
         MovieDownloadOptionsDialog(
             movieTitle = activeMovie.title,
             isEn = isEn,
+            onScreenSubtitleLabel = onScreenSubTrack?.label.orEmpty(),
             onDismiss = {
                 showDownloadChoiceDialog = false
                 explicitDownloadUrl = ""
                 explicitDownloadReferer = ""
+            },
+            onDownloadEmbeddedSingleFile = {
+                val dlUrl = explicitDownloadUrl
+                val dlRef = explicitDownloadReferer.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
+                showDownloadChoiceDialog = false
+                explicitDownloadUrl = ""
+                explicitDownloadReferer = ""
+                cinemaBannerText = if (isEn) "Starting single-file download with embedded subtitles..." else "מתחיל הורדה בקובץ אחד כולל כתוביות מוטמעות..."
+                OmniBeatMovieDownloadManager.startMovieDownload(
+                    context = context,
+                    detail = resolvedDetail,
+                    source = source,
+                    serverIndex = serverIdx,
+                    includeSubtitles = true,
+                    embedSubtitlesInSingleFile = true,
+                    preferredSubtitleTrack = onScreenSubTrack,
+                    explicitStreamUrl = dlUrl,
+                    explicitReferer = dlRef,
+                    playerAlreadyActive = (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO),
+                    isEn = isEn
+                )
             },
             onDownloadWithSubtitles = {
                 val dlUrl = explicitDownloadUrl
@@ -4606,7 +4820,8 @@ fun OmniBeatMovieCinemaPlayer(
                     source = source,
                     serverIndex = serverIdx,
                     includeSubtitles = true,
-                    preferredSubtitleTrack = activeSubTrack,
+                    embedSubtitlesInSingleFile = false,
+                    preferredSubtitleTrack = onScreenSubTrack,
                     explicitStreamUrl = dlUrl,
                     explicitReferer = dlRef,
                     playerAlreadyActive = (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO),
