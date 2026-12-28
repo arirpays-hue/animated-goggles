@@ -10,6 +10,10 @@ import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.SoundPool
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -55,20 +59,33 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -80,14 +97,15 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // =====================================================================
-// ARCADE 3D ROYAL CHESS — NANO BANANA SCULPTED MARBLE SPRITES EDITION
+// ARCADE 3D ROYAL CHESS — NANO BANANA MARBLE SPRITES + REAL CHESS AUDIO
 //
-// - Loads `res/drawable/chess_sprites_white.png` & `chess_sprites_black.png`
-//   with dynamic transparent-valley slicing (works with both repacked
-//   and raw 3x2 sheets) + automatic white-background cleanup if needed.
-// - True 3D tabletop perspective board (3D 30° / 2.5D 16° / 2D 0°)
-//   with sculpted wood/marble slab, upright standing 3D pieces sorted
-//   back-to-front, dual-layer grounded shadows & parabolic Knight hop!
+// - Downloads & caches real authentic studio wooden chess MP3 sounds
+//   (Move, Opponent Move, Capture, Check, Castle, Promote, Start, End)
+//   into SoundPool for instant zero-latency offline playback!
+// - Full-screen edge-to-edge layout with bulletproof safe insets on
+//   Android / HyperOS so no button ever clips or goes off-screen.
+// - Tight centered stage: Top Player -> 96%-width 3D Board -> Bottom Player
+//   + sleek unified bottom action dock.
 // - Complete FIDE legal rules + Alpha-Beta Quiescence AI + 2-Player mode.
 // =====================================================================
 
@@ -100,21 +118,32 @@ fun Chess3DGameDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
     ) {
+        val view = LocalView.current
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { win ->
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                win.setGravity(Gravity.FILL)
+                win.setDimAmount(0f)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                win.setBackgroundDrawableResource(android.R.color.transparent)
+            }
+        }
         ArcadeChess3DScreen(isEn = isEn, onClose = onDismiss)
     }
 }
 
 internal enum class ChessPieceType(val code: Int, val material: Int, val heightRatio: Float, val symbol: String) {
-    PAWN(1, 100, 0.98f, "♟"),
-    KNIGHT(2, 320, 1.24f, "♞"),
-    BISHOP(3, 330, 1.30f, "♝"),
-    ROOK(4, 500, 1.15f, "♜"),
-    QUEEN(5, 900, 1.40f, "♛"),
-    KING(6, 20000, 1.54f, "♚");
+    PAWN(1, 100, 0.96f, "♟"),
+    KNIGHT(2, 320, 1.22f, "♞"),
+    BISHOP(3, 330, 1.28f, "♝"),
+    ROOK(4, 500, 1.14f, "♜"),
+    QUEEN(5, 900, 1.38f, "♛"),
+    KING(6, 20000, 1.50f, "♚");
 
     companion object {
         fun fromCode(absCode: Int): ChessPieceType? = when (absCode) {
@@ -158,7 +187,7 @@ private enum class ChessDifficulty(val labelHe: String, val labelEn: String, val
 }
 
 private enum class ChessCameraMode(val label: String, val tiltDeg: Float) {
-    TABLETOP_3D("3D", 30f),
+    TABLETOP_3D("3D", 28f),
     CLASSIC_25D("2.5D", 16f),
     FLAT_2D("2D", 0f)
 }
@@ -710,7 +739,7 @@ private object ArcadeChessEngine {
 }
 
 // =====================================================================
-// NANO BANANA 3D SPRITE SHEET LOADER (AUTO VALLEY-SPLIT + ALPHA CLEANUP)
+// NANO BANANA 3D SPRITE SHEET LOADER (AUTO VALLEY-SPLIT + CONTRAST GUARD)
 // =====================================================================
 
 internal data class ChessSpriteSlice(
@@ -767,7 +796,6 @@ internal class Chess3DSpriteAtlas(
             val allPixels = IntArray(w * h)
             src.getPixels(allPixels, 0, w, 0, 0, w, h)
 
-            // Detect native alpha vs opaque white background across full sheet
             val corners = intArrayOf(allPixels[0], allPixels[w - 1], allPixels[(h - 1) * w], allPixels[h * w - 1])
             val hasNativeAlpha = corners.count { ((it ushr 24) and 0xFF) < 28 } >= 3
 
@@ -783,7 +811,6 @@ internal class Chess3DSpriteAtlas(
                 return !(r >= 232 && g >= 230 && b >= 224 && (maxC - minC) <= 22)
             }
 
-            // Dynamically find the exact empty horizontal gap between Row 0 and Row 1!
             val yMinSearch = (h * 0.34f).toInt()
             val yMaxSearch = (h * 0.66f).toInt()
             var bestY = h / 2
@@ -838,7 +865,6 @@ internal class Chess3DSpriteAtlas(
             val xBounds = intArrayOf(0, splitX1, splitX2, w)
             val yBounds = intArrayOf(0, splitY, h)
 
-            // Row 0: King, Queen, Rook | Row 1: Bishop, Knight, Pawn
             val layout = arrayOf(
                 Triple(0, 0, ChessPieceType.KING),
                 Triple(1, 0, ChessPieceType.QUEEN),
@@ -946,8 +972,6 @@ internal class Chess3DSpriteAtlas(
             for (y in 0 until th) {
                 System.arraycopy(pixels, (ty + y) * w + tx, outPixels, y * tw, tw)
             }
-            // Safety guard: if a dark/black sprite sheet was accidentally saved as white (or vice versa),
-            // preserve the brushed gold rings and re-tone the marble so both sides are always clearly distinct!
             var lumSum = 0.0
             var lumCount = 0
             for (px in outPixels) {
@@ -1009,63 +1033,224 @@ internal class Chess3DSpriteAtlas(
 }
 
 // =====================================================================
-// PROCEDURAL WOOD / MARBLE CHESS SOUND EFFECTS (100% OFFLINE)
+// REAL DOWNLOADABLE CHESS SOUND PACK MANAGER (SOUNDPOOL + PERMANENT CACHE)
+// Downloads authentic wooden chess MP3s once from Chess.com / Lichess CDN
+// and caches them in filesDir for instant offline playback!
 // =====================================================================
 
-private object Chess3DSoundFx {
-    enum class Kind { MOVE, CAPTURE, CHECK, CASTLE, WIN }
+private object Chess3DRealSoundManager {
+    enum class SoundKind(val fileName: String, val urls: List<String>) {
+        MOVE_SELF(
+            "move_self.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/move-self.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/Move.mp3"
+            )
+        ),
+        MOVE_OPPONENT(
+            "move_opponent.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/move-opponent.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/Move.mp3"
+            )
+        ),
+        CAPTURE(
+            "capture.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/capture.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/Capture.mp3"
+            )
+        ),
+        CHECK(
+            "check.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/move-check.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/GenericNotify.mp3"
+            )
+        ),
+        CASTLE(
+            "castle.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/castle.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/Move.mp3"
+            )
+        ),
+        PROMOTE(
+            "promote.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/promote.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/GenericNotify.mp3"
+            )
+        ),
+        GAME_START(
+            "game_start.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/game-start.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/GenericNotify.mp3"
+            )
+        ),
+        GAME_END(
+            "game_end.mp3",
+            listOf(
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/game-end.mp3",
+                "https://raw.githubusercontent.com/lichess-org/lila/master/public/sound/standard/Victory.mp3"
+            )
+        )
+    }
 
-    fun play(kind: Kind, enabled: Boolean) {
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    @Volatile private var soundPool: SoundPool? = null
+    @Volatile private var warmingUp = false
+    private val sampleIds = ConcurrentHashMap<SoundKind, Int>()
+    private val readySamples = ConcurrentHashMap<Int, Boolean>()
+
+    private val _isDownloading = MutableStateFlow(false)
+    val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow()
+
+    private val _realSoundsReady = MutableStateFlow(false)
+    val realSoundsReady: StateFlow<Boolean> = _realSoundsReady.asStateFlow()
+
+    private fun ensurePool(): SoundPool {
+        soundPool?.let { return it }
+        val pool = SoundPool.Builder()
+            .setMaxStreams(6)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .build()
+        pool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                readySamples[sampleId] = true
+                if (readySamples.size >= 4) _realSoundsReady.value = true
+            }
+        }
+        soundPool = pool
+        return pool
+    }
+
+    fun warmUpAndDownload(context: Context) {
+        if (_realSoundsReady.value && sampleIds.size >= SoundKind.entries.size) return
+        if (warmingUp) return
+        warmingUp = true
+        val appCtx = context.applicationContext
+        val pool = ensurePool()
+
+        Thread {
+            try {
+                val dir = File(appCtx.filesDir, "sonify_chess_real_sfx_v1").apply { mkdirs() }
+                val missingAny = SoundKind.entries.any { k ->
+                    val f = File(dir, k.fileName)
+                    !f.exists() || f.length() < 512L
+                }
+                if (missingAny) _isDownloading.value = true
+
+                for (kind in SoundKind.entries) {
+                    val file = File(dir, kind.fileName)
+                    if (!file.exists() || file.length() < 512L) {
+                        downloadFile(kind.urls, file)
+                    }
+                    if (file.exists() && file.length() >= 512L && !sampleIds.containsKey(kind)) {
+                        val spId = runCatching { pool.load(file.absolutePath, 1) }.getOrDefault(0)
+                        if (spId > 0) sampleIds[kind] = spId
+                    }
+                }
+                if (sampleIds.size >= 4) _realSoundsReady.value = true
+            } finally {
+                _isDownloading.value = false
+                warmingUp = false
+            }
+        }.start()
+    }
+
+    private fun downloadFile(urls: List<String>, target: File): Boolean {
+        for (url in urls) {
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Android) OmniBeatChess/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val bytes = resp.body?.bytes() ?: return@use false
+                    if (bytes.size < 512) return@use false
+                    val tmp = File(target.parentFile, "${target.name}.tmp")
+                    FileOutputStream(tmp).use { it.write(bytes) }
+                    if (target.exists()) target.delete()
+                    tmp.renameTo(target)
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    fun play(context: Context, kind: SoundKind, enabled: Boolean) {
         if (!enabled) return
+        val pool = soundPool
+        val spId = sampleIds[kind]
+        if (pool != null && spId != null && readySamples[spId] == true) {
+            pool.play(spId, 0.92f, 0.92f, 1, 0, 1.0f)
+            return
+        }
+        if (!warmingUp && !sampleIds.containsKey(kind)) {
+            warmUpAndDownload(context)
+        }
+        // Fallback procedural wooden knock ONLY until the real MP3s finish downloading
+        playFallbackWoodClick(kind)
+    }
+
+    private fun playFallbackWoodClick(kind: SoundKind) {
         Thread {
             runCatching {
                 val sr = 22050
                 val dur = when (kind) {
-                    Kind.MOVE -> 0.085
-                    Kind.CAPTURE -> 0.125
-                    Kind.CASTLE -> 0.185
-                    Kind.CHECK -> 0.21
-                    Kind.WIN -> 0.44
+                    SoundKind.MOVE_SELF, SoundKind.MOVE_OPPONENT -> 0.08
+                    SoundKind.CAPTURE -> 0.12
+                    SoundKind.CASTLE -> 0.17
+                    SoundKind.CHECK, SoundKind.PROMOTE -> 0.19
+                    SoundKind.GAME_START, SoundKind.GAME_END -> 0.34
                 }
                 val n = (sr * dur).toInt()
                 val pcm = ShortArray(n)
                 for (i in 0 until n) {
                     val t = i.toDouble() / sr
                     val s = when (kind) {
-                        Kind.MOVE -> {
-                            val env = exp(-t * 48.0)
-                            val f = 195.0 - 90.0 * min(1.0, t * 14.0)
-                            (sin(2.0 * PI * f * t) * 0.72 + sin(2.0 * PI * 420.0 * t) * 0.22 * exp(-t * 90.0)) * env
+                        SoundKind.MOVE_SELF, SoundKind.MOVE_OPPONENT -> {
+                            val env = exp(-t * 50.0)
+                            val f = if (kind == SoundKind.MOVE_SELF) 195.0 else 172.0
+                            (sin(2.0 * PI * (f - 70.0 * min(1.0, t * 14.0)) * t) * 0.72 + sin(2.0 * PI * 420.0 * t) * 0.22 * exp(-t * 90.0)) * env
                         }
-                        Kind.CAPTURE -> {
+                        SoundKind.CAPTURE -> {
                             val env = exp(-t * 36.0)
                             (sin(2.0 * PI * 145.0 * t) * 0.65 + sin(2.0 * PI * 360.0 * t) * 0.35 + sin(2.0 * PI * 740.0 * t) * 0.20 * exp(-t * 80.0)) * env
                         }
-                        Kind.CASTLE -> {
+                        SoundKind.CASTLE -> {
                             val a = sin(2.0 * PI * 185.0 * t) * exp(-t * 50.0)
                             val t2 = (t - 0.085).coerceAtLeast(0.0)
                             val b = if (t >= 0.085) sin(2.0 * PI * 225.0 * t2) * exp(-t2 * 50.0) else 0.0
                             (a + b) * 0.75
                         }
-                        Kind.CHECK -> {
-                            val env = exp(-t * 14.0)
-                            (sin(2.0 * PI * 880.0 * t) * 0.48 + sin(2.0 * PI * 1320.0 * t) * 0.28) * env
+                        SoundKind.CHECK, SoundKind.PROMOTE -> {
+                            val env = exp(-t * 15.0)
+                            (sin(2.0 * PI * 820.0 * t) * 0.48 + sin(2.0 * PI * 1240.0 * t) * 0.26) * env
                         }
-                        Kind.WIN -> {
-                            val freq = when {
-                                t < 0.12 -> 523.25
-                                t < 0.24 -> 659.25
-                                else -> 783.99
-                            }
-                            val localT = when {
-                                t < 0.12 -> t
-                                t < 0.24 -> t - 0.12
-                                else -> t - 0.24
-                            }
-                            sin(2.0 * PI * freq * t) * exp(-localT * 10.0) * 0.55
+                        SoundKind.GAME_START, SoundKind.GAME_END -> {
+                            val freq = if (t < 0.14) 523.25 else 783.99
+                            val lt = if (t < 0.14) t else t - 0.14
+                            sin(2.0 * PI * freq * t) * exp(-lt * 11.0) * 0.50
                         }
                     }
-                    pcm[i] = (s.coerceIn(-1.0, 1.0) * 19000.0).toInt().toShort()
+                    pcm[i] = (s.coerceIn(-1.0, 1.0) * 18000.0).toInt().toShort()
                 }
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -1086,7 +1271,7 @@ private object Chess3DSoundFx {
                     .build()
                 track.write(pcm, 0, pcm.size)
                 track.play()
-                Thread.sleep((dur * 1000).toLong() + 45L)
+                Thread.sleep((dur * 1000).toLong() + 40L)
                 track.release()
             }
         }.start()
@@ -1094,14 +1279,14 @@ private object Chess3DSoundFx {
 }
 
 // =====================================================================
-// EXACT INVERTIBLE 3D PERSPECTIVE BOARD PROJECTION
+// EXACT INVERTIBLE 3D PERSPECTIVE BOARD PROJECTION (96% WIDTH FILL!)
 // =====================================================================
 
 private class Board3DProjection(
     canvasWidth: Float,
     canvasHeight: Float,
     val tiltDeg: Float,
-    val cameraD: Float = 3.4f
+    val cameraD: Float = 3.6f
 ) {
     private val rad = Math.toRadians(tiltDeg.toDouble())
     private val cosT = cos(rad).toFloat()
@@ -1109,24 +1294,26 @@ private class Board3DProjection(
     private val frontPersp = cameraD / (cameraD - sinT)
     private val backPersp = cameraD / (cameraD + sinT)
 
+    val frameMargin = 0.30f
     val halfW: Float
     val halfH: Float
     val centerX: Float
     val centerY: Float
 
     init {
-        val usableW = canvasWidth * 0.90f
-        val maxHalfWByWidth = (usableW * 0.5f) / frontPersp
-        val verticalFactor = (cosT * backPersp) + (cosT * frontPersp) + 0.52f
-        val maxHalfWByHeight = (canvasHeight * 0.92f) / verticalFactor
+        val outerNorm = 1f + frameMargin / 4f
+        val usableW = canvasWidth * 0.96f
+        val maxHalfWByWidth = (usableW * 0.5f) / (outerNorm * frontPersp)
+        val topFactor = outerNorm * cosT * backPersp + 0.30f
+        val botFactor = outerNorm * cosT * frontPersp + 0.13f
+        val maxHalfWByHeight = (canvasHeight * 0.97f) / (topFactor + botFactor)
         val baseHalf = min(maxHalfWByWidth, maxHalfWByHeight).coerceAtLeast(40f)
         halfW = baseHalf
         halfH = baseHalf
         centerX = canvasWidth * 0.5f
-        val topNeed = baseHalf * (cosT * backPersp + 0.34f)
-        val bottomNeed = baseHalf * (cosT * frontPersp + 0.18f)
-        val totalSpan = topNeed + bottomNeed
-        centerY = (canvasHeight - totalSpan) * 0.5f + topNeed
+        val topNeed = baseHalf * topFactor
+        val botNeed = baseHalf * botFactor
+        centerY = (canvasHeight - (topNeed + botNeed)) * 0.5f + topNeed
     }
 
     fun project(u: Float, v: Float): Offset {
@@ -1164,7 +1351,7 @@ private data class ActiveChessMoveAnim(
 )
 
 // =====================================================================
-// FULL-SCREEN 3D SPRITE CHESS SCREEN
+// FULL-SCREEN 3D SPRITE CHESS SCREEN (CLEAN BALANCED LAYOUT + ZERO CLIPPING)
 // =====================================================================
 
 @Composable
@@ -1175,11 +1362,29 @@ private fun ArcadeChess3DScreen(
     BackHandler(onBack = onClose)
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    // Bulletproof top & bottom safe area calculation (handles HyperOS / Android 15 Dialog insets!)
+    val topInsetDp = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+    val bottomInsetDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val sysStatusBarDp = remember(context, density) {
+        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (id > 0) with(density) { context.resources.getDimensionPixelSize(id).toDp() } else 28.dp
+    }
+    val sysNavBarDp = remember(context, density) {
+        val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        if (id > 0) with(density) { context.resources.getDimensionPixelSize(id).toDp() } else 28.dp
+    }
+    val safeTopPad = maxOf(topInsetDp, sysStatusBarDp).coerceIn(24.dp, 56.dp) + 6.dp
+    val safeBottomPad = maxOf(bottomInsetDp, sysNavBarDp.coerceIn(24.dp, 48.dp)) + 10.dp
+
     var atlas by remember { mutableStateOf<Chess3DSpriteAtlas?>(null) }
+    val soundsDownloading by Chess3DRealSoundManager.isDownloading.collectAsState()
+
     LaunchedEffect(Unit) {
+        Chess3DRealSoundManager.warmUpAndDownload(context)
         atlas = withContext(Dispatchers.IO) { Chess3DSpriteAtlas.load(context) }
     }
 
@@ -1225,14 +1430,24 @@ private fun ArcadeChess3DScreen(
         pendingPromotionMoves = null
         gameState = nextState
 
+        val isOverNow = nextState.status in setOf(
+            ChessStatus.WHITE_WINS,
+            ChessStatus.BLACK_WINS,
+            ChessStatus.DRAW_STALEMATE,
+            ChessStatus.DRAW_INSUFFICIENT,
+            ChessStatus.DRAW_FIFTY_MOVE,
+            ChessStatus.DRAW_REPETITION
+        )
         val soundKind = when {
-            nextState.status == ChessStatus.WHITE_WINS || nextState.status == ChessStatus.BLACK_WINS -> Chess3DSoundFx.Kind.WIN
-            nextState.status == ChessStatus.CHECK -> Chess3DSoundFx.Kind.CHECK
-            move.isCastleKing || move.isCastleQueen -> Chess3DSoundFx.Kind.CASTLE
-            move.captured != 0 -> Chess3DSoundFx.Kind.CAPTURE
-            else -> Chess3DSoundFx.Kind.MOVE
+            isOverNow -> Chess3DRealSoundManager.SoundKind.GAME_END
+            nextState.status == ChessStatus.CHECK -> Chess3DRealSoundManager.SoundKind.CHECK
+            move.promotion != 0 -> Chess3DRealSoundManager.SoundKind.PROMOTE
+            move.isCastleKing || move.isCastleQueen -> Chess3DRealSoundManager.SoundKind.CASTLE
+            move.captured != 0 -> Chess3DRealSoundManager.SoundKind.CAPTURE
+            fromAi -> Chess3DRealSoundManager.SoundKind.MOVE_OPPONENT
+            else -> Chess3DRealSoundManager.SoundKind.MOVE_SELF
         }
-        Chess3DSoundFx.play(soundKind, soundEnabled)
+        Chess3DRealSoundManager.play(context, soundKind, soundEnabled)
         if (!fromAi || move.captured != 0 || nextState.status == ChessStatus.CHECK) {
             haptic.performHapticFeedback(
                 if (move.captured != 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
@@ -1242,20 +1457,20 @@ private fun ArcadeChess3DScreen(
         scope.launch {
             activeAnim = ActiveChessMoveAnim(move, isKnight = abs(move.piece) == 2)
             animProgress.snapTo(0f)
-            animProgress.animateTo(1f, animationSpec = tween(265, easing = FastOutSlowInEasing))
+            animProgress.animateTo(1f, animationSpec = tween(250, easing = FastOutSlowInEasing))
             activeAnim = null
         }
         if (move.captured != 0) {
             scope.launch {
                 captureFlashSq = move.to
                 captureFlashAnim.snapTo(0f)
-                captureFlashAnim.animateTo(1f, animationSpec = tween(360))
+                captureFlashAnim.animateTo(1f, animationSpec = tween(350))
                 captureFlashSq = null
             }
         }
     }
 
-    fun resetGame(newVsAi: Boolean = vsAi, playWhite: Boolean = humanPlaysWhite) {
+    fun resetGame(newVsAi: Boolean = vsAi, playWhite: Boolean = humanPlaysWhite, playStartSfx: Boolean = true) {
         vsAi = newVsAi
         humanPlaysWhite = playWhite
         flipped = newVsAi && !playWhite
@@ -1266,6 +1481,9 @@ private fun ArcadeChess3DScreen(
         pendingPromotionMoves = null
         aiThinking = false
         activeAnim = null
+        if (playStartSfx) {
+            Chess3DRealSoundManager.play(context, Chess3DRealSoundManager.SoundKind.GAME_START, soundEnabled)
+        }
     }
 
     fun undoLastTurn() {
@@ -1285,7 +1503,7 @@ private fun ArcadeChess3DScreen(
             return@LaunchedEffect
         }
         aiThinking = true
-        delay(290)
+        delay(280)
         val chosen = withContext(Dispatchers.Default) {
             ArcadeChessEngine.findBestMove(gameState, difficulty)
         }
@@ -1297,7 +1515,7 @@ private fun ArcadeChess3DScreen(
 
     val animatedTilt by animateFloatAsState(
         targetValue = cameraMode.tiltDeg,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        animationSpec = tween(400, easing = FastOutSlowInEasing),
         label = "chessBoardTilt"
     )
     val infinitePulse = rememberInfiniteTransition(label = "chessPulse")
@@ -1309,6 +1527,7 @@ private fun ArcadeChess3DScreen(
     )
 
     val topPlayerIsWhite = flipped
+    val bottomPlayerIsWhite = !topPlayerIsWhite
     val matAdvWhite = remember(gameState.board) { ArcadeChessEngine.materialAdvantageWhite(gameState.board) }
 
     Box(
@@ -1316,18 +1535,18 @@ private fun ArcadeChess3DScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF0E0D13), Color(0xFF17141F), Color(0xFF0B0A0F))
+                    listOf(Color(0xFF0E0D14), Color(0xFF171421), Color(0xFF0A090F))
                 )
             )
-            .safeDrawingPadding()
+            .padding(top = safeTopPad, bottom = safeBottomPad)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 14.dp),
+                .padding(horizontal = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // --- TOP HEADER BAR ---
+            // --- 1. COMPACT TOP HEADER ---
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1336,29 +1555,40 @@ private fun ArcadeChess3DScreen(
                 IconButton(
                     onClick = onClose,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF23202E))
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
                         text = if (isEn) "3D Royal Chess" else "שחמט תלת-ממד",
                         color = Color(0xFFF3D592),
                         fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildChessStatusLabel(gameState, vsAi, humanPlaysWhite, aiThinking, isEn),
-                        color = if (gameState.status == ChessStatus.CHECK) Color(0xFFFF6B6B) else Color(0xFFD5DCE8),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        text = if (soundsDownloading) {
+                            if (isEn) "Downloading real chess sounds..." else "מוריד צלילי שחמט אמיתיים..."
+                        } else {
+                            buildChessStatusLabel(gameState, vsAi, humanPlaysWhite, aiThinking, isEn)
+                        },
+                        color = if (gameState.status == ChessStatus.CHECK) Color(0xFFFF6B6B) else Color(0xFFC8D0E0),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         onClick = {
                             cameraMode = when (cameraMode) {
@@ -1367,17 +1597,17 @@ private fun ArcadeChess3DScreen(
                                 ChessCameraMode.FLAT_2D -> ChessCameraMode.TABLETOP_3D
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF282334),
+                        shape = RoundedCornerShape(11.dp),
+                        color = Color(0xFF262233),
                         border = BorderStroke(1.dp, Color(0x66E5BE72))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = Color(0xFFE5BE72), modifier = Modifier.size(16.dp))
-                            Text(cameraMode.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = Color(0xFFE5BE72), modifier = Modifier.size(15.dp))
+                            Text(cameraMode.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
 
@@ -1401,28 +1631,42 @@ private fun ArcadeChess3DScreen(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // --- MODE & DIFFICULTY SELECTOR ---
+            // --- 2. SLEEK UNIFIED MODE / DIFFICULTY / THEME STRIP ---
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ChessModeChip(
-                    selected = vsAi,
-                    label = if (isEn) "vs AI" else "מול מחשב",
-                    icon = Icons.Rounded.SmartToy,
-                    onClick = { if (!vsAi) resetGame(newVsAi = true, playWhite = humanPlaysWhite) },
-                    modifier = Modifier.weight(1f)
-                )
-                ChessModeChip(
-                    selected = !vsAi,
-                    label = if (isEn) "2 Players" else "2 שחקנים",
-                    icon = Icons.Rounded.People,
-                    onClick = { if (vsAi) resetGame(newVsAi = false, playWhite = true) },
-                    modifier = Modifier.weight(1f)
-                )
+                // Segmented AI / 2-Player pill
+                Surface(
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1D1A28),
+                    border = BorderStroke(1.dp, Color(0x2AFFFFFF))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        ChessSegmentPill(
+                            selected = vsAi,
+                            label = if (isEn) "vs AI" else "מול מחשב",
+                            icon = Icons.Rounded.SmartToy,
+                            onClick = { if (!vsAi) resetGame(newVsAi = true, playWhite = humanPlaysWhite) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ChessSegmentPill(
+                            selected = !vsAi,
+                            label = if (isEn) "2 Players" else "2 שחקנים",
+                            icon = Icons.Rounded.People,
+                            onClick = { if (vsAi) resetGame(newVsAi = false, playWhite = true) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 if (vsAi) {
                     Surface(
                         onClick = {
@@ -1432,20 +1676,27 @@ private fun ArcadeChess3DScreen(
                                 ChessDifficulty.HARD -> ChessDifficulty.EASY
                             }
                         },
+                        modifier = Modifier.height(38.dp),
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF23202F),
-                        border = BorderStroke(1.dp, Color(0x44FFFFFF))
+                        color = Color(0xFF242031),
+                        border = BorderStroke(1.dp, Color(0x55E5BE72))
                     ) {
-                        Text(
-                            text = if (isEn) difficulty.labelEn else difficulty.labelHe,
-                            color = Color(0xFFF3D592),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isEn) difficulty.labelEn else difficulty.labelHe,
+                                color = Color(0xFFF3D592),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
-                IconButton(
+
+                Surface(
                     onClick = {
                         boardTheme = when (boardTheme) {
                             ChessBoardTheme.ROYAL_WALNUT -> ChessBoardTheme.EMERALD_MARBLE
@@ -1453,145 +1704,168 @@ private fun ArcadeChess3DScreen(
                             ChessBoardTheme.MIDNIGHT_OBSIDIAN -> ChessBoardTheme.ROYAL_WALNUT
                         }
                     },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFF23202F))
+                    modifier = Modifier.size(38.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF242031),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF))
                 ) {
-                    Icon(Icons.Rounded.Palette, contentDescription = "Theme", tint = boardTheme.trimGold, modifier = Modifier.size(18.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Palette, contentDescription = "Theme", tint = boardTheme.trimGold, modifier = Modifier.size(19.dp))
+                    }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
-
-            // --- TOP PLAYER CAPTURED TRAY ---
-            ChessCapturedRow(
-                title = when {
-                    !vsAi -> if (topPlayerIsWhite) (if (isEn) "White" else "לבן") else (if (isEn) "Black" else "שחור")
-                    topPlayerIsWhite == humanPlaysWhite -> if (isEn) "You" else "אתה"
-                    else -> if (isEn) "AI (${difficulty.labelEn})" else "בינה מלאכותית (${difficulty.labelHe})"
-                },
-                isWhitePlayer = topPlayerIsWhite,
-                isActiveTurn = !isGameOver && gameState.whiteToMove == topPlayerIsWhite,
-                capturedPieces = if (topPlayerIsWhite) gameState.capturedByWhite else gameState.capturedByBlack,
-                capturedAreWhite = !topPlayerIsWhite,
-                advantage = if (topPlayerIsWhite) matAdvWhite else -matAdvWhite,
-                atlas = atlas
-            )
-
-            // --- 3D INTERACTIVE SPRITE CHESSBOARD ---
-            Box(
+            // --- 3. CENTERED COHESIVE CHESS STAGE (PLAYER BARS HUG THE 3D BOARD!) ---
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Chess3DInteractiveBoard(
-                    state = gameState,
-                    atlas = atlas,
-                    boardTheme = boardTheme,
-                    tiltDeg = animatedTilt,
-                    flipped = flipped,
-                    selectedSq = selectedSq,
-                    legalMovesForSelected = selectedLegalMoves,
-                    hintMove = hintMove,
-                    activeAnim = activeAnim,
-                    animProgress = animProgress.value,
-                    captureFlashSq = captureFlashSq,
-                    captureFlashProgress = captureFlashAnim.value,
-                    pulse = pulseVal,
-                    onSquareTapped = { tappedSq ->
-                        if (isGameOver || aiThinking) return@Chess3DInteractiveBoard
-                        if (vsAi && gameState.whiteToMove != humanPlaysWhite) return@Chess3DInteractiveBoard
+                val playerBarHeight = 42.dp
+                val spacingTotal = 14.dp
+                val maxBoardH = (maxHeight - (playerBarHeight * 2) - spacingTotal).coerceAtLeast(180.dp)
+                val idealBoardH = (maxWidth * 1.04f).coerceAtMost(maxBoardH)
 
-                        val matchingMoves = selectedLegalMoves.filter { it.to == tappedSq }
-                        if (matchingMoves.isNotEmpty()) {
-                            if (matchingMoves.size > 1 && matchingMoves.any { it.promotion != 0 }) {
-                                pendingPromotionMoves = matchingMoves
-                            } else {
-                                commitMove(matchingMoves.first())
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    ChessCapturedRow(
+                        title = when {
+                            !vsAi -> if (topPlayerIsWhite) (if (isEn) "White" else "לבן") else (if (isEn) "Black" else "שחור")
+                            topPlayerIsWhite == humanPlaysWhite -> if (isEn) "You" else "אתה"
+                            else -> if (isEn) "AI (${difficulty.labelEn})" else "בינה מלאכותית (${difficulty.labelHe})"
+                        },
+                        isWhitePlayer = topPlayerIsWhite,
+                        isActiveTurn = !isGameOver && gameState.whiteToMove == topPlayerIsWhite,
+                        capturedPieces = if (topPlayerIsWhite) gameState.capturedByWhite else gameState.capturedByBlack,
+                        capturedAreWhite = !topPlayerIsWhite,
+                        advantage = if (topPlayerIsWhite) matAdvWhite else -matAdvWhite,
+                        atlas = atlas,
+                        modifier = Modifier.fillMaxWidth().height(playerBarHeight)
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(idealBoardH),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Chess3DInteractiveBoard(
+                            state = gameState,
+                            atlas = atlas,
+                            boardTheme = boardTheme,
+                            tiltDeg = animatedTilt,
+                            flipped = flipped,
+                            selectedSq = selectedSq,
+                            legalMovesForSelected = selectedLegalMoves,
+                            hintMove = hintMove,
+                            activeAnim = activeAnim,
+                            animProgress = animProgress.value,
+                            captureFlashSq = captureFlashSq,
+                            captureFlashProgress = captureFlashAnim.value,
+                            pulse = pulseVal,
+                            onSquareTapped = { tappedSq ->
+                                if (isGameOver || aiThinking) return@Chess3DInteractiveBoard
+                                if (vsAi && gameState.whiteToMove != humanPlaysWhite) return@Chess3DInteractiveBoard
+
+                                val matchingMoves = selectedLegalMoves.filter { it.to == tappedSq }
+                                if (matchingMoves.isNotEmpty()) {
+                                    if (matchingMoves.size > 1 && matchingMoves.any { it.promotion != 0 }) {
+                                        pendingPromotionMoves = matchingMoves
+                                    } else {
+                                        commitMove(matchingMoves.first())
+                                    }
+                                    return@Chess3DInteractiveBoard
+                                }
+
+                                val piece = gameState.board[tappedSq]
+                                if (piece != 0 && (piece > 0) == gameState.whiteToMove) {
+                                    selectedSq = if (selectedSq == tappedSq) null else tappedSq
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else {
+                                    selectedSq = null
+                                }
                             }
-                            return@Chess3DInteractiveBoard
-                        }
-
-                        val piece = gameState.board[tappedSq]
-                        if (piece != 0 && (piece > 0) == gameState.whiteToMove) {
-                            selectedSq = if (selectedSq == tappedSq) null else tappedSq
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        } else {
-                            selectedSq = null
-                        }
+                        )
                     }
-                )
+
+                    ChessCapturedRow(
+                        title = when {
+                            !vsAi -> if (bottomPlayerIsWhite) (if (isEn) "White" else "לבן") else (if (isEn) "Black" else "שחור")
+                            bottomPlayerIsWhite == humanPlaysWhite -> if (isEn) "You" else "אתה"
+                            else -> if (isEn) "AI (${difficulty.labelEn})" else "בינה מלאכותית (${difficulty.labelHe})"
+                        },
+                        isWhitePlayer = bottomPlayerIsWhite,
+                        isActiveTurn = !isGameOver && gameState.whiteToMove == bottomPlayerIsWhite,
+                        capturedPieces = if (bottomPlayerIsWhite) gameState.capturedByWhite else gameState.capturedByBlack,
+                        capturedAreWhite = !bottomPlayerIsWhite,
+                        advantage = if (bottomPlayerIsWhite) matAdvWhite else -matAdvWhite,
+                        atlas = atlas,
+                        modifier = Modifier.fillMaxWidth().height(playerBarHeight)
+                    )
+                }
             }
 
-            // --- BOTTOM PLAYER CAPTURED TRAY ---
-            val bottomPlayerIsWhite = !topPlayerIsWhite
-            ChessCapturedRow(
-                title = when {
-                    !vsAi -> if (bottomPlayerIsWhite) (if (isEn) "White" else "לבן") else (if (isEn) "Black" else "שחור")
-                    bottomPlayerIsWhite == humanPlaysWhite -> if (isEn) "You" else "אתה"
-                    else -> if (isEn) "AI (${difficulty.labelEn})" else "בינה מלאכותית (${difficulty.labelHe})"
-                },
-                isWhitePlayer = bottomPlayerIsWhite,
-                isActiveTurn = !isGameOver && gameState.whiteToMove == bottomPlayerIsWhite,
-                capturedPieces = if (bottomPlayerIsWhite) gameState.capturedByWhite else gameState.capturedByBlack,
-                capturedAreWhite = !bottomPlayerIsWhite,
-                advantage = if (bottomPlayerIsWhite) matAdvWhite else -matAdvWhite,
-                atlas = atlas
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            // --- BOTTOM ACTION CONTROLS ---
-            Row(
+            // --- 4. UNIFIED BOTTOM ACTION DOCK (100% INSIDE VISIBLE SCREEN!) ---
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .height(56.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF1C1927),
+                border = BorderStroke(1.dp, Color(0x44E5BE72))
             ) {
-                ChessActionButton(
-                    icon = Icons.Rounded.Undo,
-                    label = if (isEn) "Undo" else "בטל",
-                    enabled = history.isNotEmpty() && !aiThinking,
-                    onClick = { undoLastTurn() },
-                    modifier = Modifier.weight(1f)
-                )
-                ChessActionButton(
-                    icon = Icons.Rounded.Lightbulb,
-                    label = if (isEn) "Hint" else "רמז",
-                    enabled = !isGameOver && !aiThinking,
-                    onClick = {
-                        scope.launch {
-                            val best = withContext(Dispatchers.Default) {
-                                ArcadeChessEngine.findBestMove(gameState, ChessDifficulty.MEDIUM)
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChessDockButton(
+                        icon = Icons.Rounded.Undo,
+                        label = if (isEn) "Undo" else "בטל",
+                        enabled = history.isNotEmpty() && !aiThinking,
+                        onClick = { undoLastTurn() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ChessDockButton(
+                        icon = Icons.Rounded.Lightbulb,
+                        label = if (isEn) "Hint" else "רמז",
+                        enabled = !isGameOver && !aiThinking,
+                        onClick = {
+                            scope.launch {
+                                val best = withContext(Dispatchers.Default) {
+                                    ArcadeChessEngine.findBestMove(gameState, ChessDifficulty.MEDIUM)
+                                }
+                                hintMove = best
+                                selectedSq = best?.from
                             }
-                            hintMove = best
-                            selectedSq = best?.from
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ChessActionButton(
-                    icon = Icons.Rounded.SwapVert,
-                    label = if (isEn) "Flip" else "הפוך",
-                    enabled = true,
-                    onClick = {
-                        if (vsAi && history.isEmpty()) {
-                            resetGame(newVsAi = true, playWhite = !humanPlaysWhite)
-                        } else {
-                            flipped = !flipped
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ChessActionButton(
-                    icon = Icons.Rounded.Refresh,
-                    label = if (isEn) "New" else "חדש",
-                    enabled = true,
-                    onClick = { resetGame(newVsAi = vsAi, playWhite = humanPlaysWhite) },
-                    modifier = Modifier.weight(1f)
-                )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ChessDockButton(
+                        icon = Icons.Rounded.SwapVert,
+                        label = if (isEn) "Flip" else "הפוך",
+                        enabled = true,
+                        onClick = {
+                            if (vsAi && history.isEmpty()) {
+                                resetGame(newVsAi = true, playWhite = !humanPlaysWhite, playStartSfx = false)
+                            } else {
+                                flipped = !flipped
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ChessDockButton(
+                        icon = Icons.Rounded.Refresh,
+                        label = if (isEn) "New" else "חדש",
+                        enabled = true,
+                        onClick = { resetGame(newVsAi = vsAi, playWhite = humanPlaysWhite) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -1696,7 +1970,7 @@ private fun ArcadeChess3DScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Text(
-                            text = if (isEn) "Next Match" else "משחק חדש",
+                            text = if (isEn) "Play Again" else "משחק חדש",
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                         )
@@ -1767,8 +2041,8 @@ private fun Chess3DInteractiveBoard(
         val proj = Board3DProjection(size.width, size.height, tiltDeg)
         latestProj = proj
 
-        val slabDepth = (proj.halfH * 0.145f) * (0.35f + 0.65f * (tiltDeg / 30f))
-        val frameMargin = 0.34f
+        val slabDepth = (proj.halfH * 0.11f) * (0.35f + 0.65f * (tiltDeg / 30f))
+        val frameMargin = proj.frameMargin
         val fTL = proj.project(-frameMargin, -frameMargin)
         val fTR = proj.project(8f + frameMargin, -frameMargin)
         val fBR = proj.project(8f + frameMargin, 8f + frameMargin)
@@ -1776,10 +2050,10 @@ private fun Chess3DInteractiveBoard(
 
         // 1. Tabletop ambient shadow under slab
         val shadowPath = Path().apply {
-            moveTo(fBL.x - 10f, fBL.y + slabDepth + 8f)
-            lineTo(fBR.x + 10f, fBR.y + slabDepth + 8f)
-            lineTo(fBR.x + 22f, fBR.y + slabDepth + 28f)
-            lineTo(fBL.x - 22f, fBL.y + slabDepth + 28f)
+            moveTo(fBL.x - 6f, fBL.y + slabDepth + 4f)
+            lineTo(fBR.x + 6f, fBR.y + slabDepth + 4f)
+            lineTo(fBR.x + 14f, fBR.y + slabDepth + 18f)
+            lineTo(fBL.x - 14f, fBL.y + slabDepth + 18f)
             close()
         }
         drawPath(shadowPath, color = Color(0x66000000))
@@ -1895,15 +2169,15 @@ private fun Chess3DInteractiveBoard(
 
         // Board coordinates (a-h / 1-8)
         coordPaint.color = android.graphics.Color.argb(195, 232, 200, 134)
-        coordPaint.textSize = (proj.halfW * 0.068f).coerceIn(18f, 30f)
+        coordPaint.textSize = (proj.halfW * 0.062f).coerceIn(17f, 28f)
         for (vc in 0..7) {
             val fileChar = ('a' + (if (flipped) 7 - vc else vc)).toString()
-            val pos = proj.project(vc + 0.5f, 8.21f)
+            val pos = proj.project(vc + 0.5f, 8.19f)
             drawContext.canvas.nativeCanvas.drawText(fileChar, pos.x, pos.y + coordPaint.textSize * 0.32f, coordPaint)
         }
         for (vr in 0..7) {
             val rankChar = (if (flipped) vr + 1 else 8 - vr).toString()
-            val pos = proj.project(-0.20f, vr + 0.54f)
+            val pos = proj.project(-0.17f, vr + 0.54f)
             drawContext.canvas.nativeCanvas.drawText(rankChar, pos.x, pos.y + coordPaint.textSize * 0.34f, coordPaint)
         }
 
@@ -2079,12 +2353,13 @@ private fun ChessCapturedRow(
     capturedPieces: List<Int>,
     capturedAreWhite: Boolean,
     advantage: Int,
-    atlas: Chess3DSpriteAtlas?
+    atlas: Chess3DSpriteAtlas?,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isActiveTurn) Color(0xFF252030) else Color(0xFF171520),
+        modifier = modifier,
+        shape = RoundedCornerShape(13.dp),
+        color = if (isActiveTurn) Color(0xFF262133) else Color(0xFF171521),
         border = BorderStroke(
             width = if (isActiveTurn) 1.2.dp else 0.7.dp,
             color = if (isActiveTurn) Color(0xFFE5BE72) else Color(0x28FFFFFF)
@@ -2092,14 +2367,14 @@ private fun ChessCapturedRow(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(14.dp)
+                    .size(13.dp)
                     .clip(CircleShape)
                     .background(if (isWhitePlayer) Color(0xFFF6EFE0) else Color(0xFF232630))
                     .border(1.2.dp, Color(0xFFE5BE72), CircleShape)
@@ -2109,21 +2384,22 @@ private fun ChessCapturedRow(
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy((-4).dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                capturedPieces.take(12).forEach { code ->
+                capturedPieces.take(11).forEach { code ->
                     val type = ChessPieceType.fromCode(code)
                     val slice = type?.let { atlas?.get(it, capturedAreWhite) }
                     if (slice != null) {
                         Image(
                             bitmap = slice.bitmap,
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(21.dp),
                             contentScale = ContentScale.Fit
                         )
                     } else if (type != null) {
@@ -2132,7 +2408,7 @@ private fun ChessCapturedRow(
                 }
             }
             if (advantage > 0) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Color(0x33E5BE72)) {
+                Surface(shape = RoundedCornerShape(7.dp), color = Color(0x33E5BE72)) {
                     Text(
                         text = "+$advantage",
                         color = Color(0xFFF3D592),
@@ -2147,77 +2423,79 @@ private fun ChessCapturedRow(
 }
 
 @Composable
-private fun ChessModeChip(
+private fun ChessSegmentPill(
     selected: Boolean,
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) Color(0xFFE5BE72) else Color(0xFF211E2C),
-        border = BorderStroke(1.dp, if (selected) Color(0xFFFFE4A3) else Color(0x33FFFFFF))
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) Color(0xFFE5BE72) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) Color(0xFF1A140B) else Color(0xFFCDD4E3),
-                modifier = Modifier.size(16.dp)
+                tint = if (selected) Color(0xFF1A140B) else Color(0xFFC5CDDC),
+                modifier = Modifier.size(15.dp)
             )
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = label,
                 color = if (selected) Color(0xFF1A140B) else Color.White,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
 @Composable
-private fun ChessActionButton(
+private fun ChessDockButton(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = { if (enabled) onClick() },
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = if (enabled) Color(0xFF232030) else Color(0xFF171520),
-        border = BorderStroke(1.dp, if (enabled) Color(0x44E5BE72) else Color(0x18FFFFFF))
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 5.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (enabled) Color(0xFFF3D592) else Color(0xFF5D6270),
-                modifier = Modifier.size(19.dp)
-            )
-            Text(
-                text = label,
-                color = if (enabled) Color.White else Color(0xFF666C7A),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) Color(0xFFF3D592) else Color(0xFF565B69),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = if (enabled) Color.White else Color(0xFF5E6473),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
