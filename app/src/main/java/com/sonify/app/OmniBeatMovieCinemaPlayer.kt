@@ -275,11 +275,29 @@ private fun isLikelyRealSubtitleUrl(url: String): Boolean {
     if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
     if (isBlockedAdUrl(clean)) return false
     if (MovieSubtitleParser.isThumbnailOrNonSubtitleUrl(clean)) return false
-    val pathOnly = clean.lowercase().substringBefore('?').substringBefore('#')
-    return pathOnly.endsWith(".vtt") || pathOnly.endsWith(".srt") || pathOnly.endsWith(".sub") ||
-        clean.contains("wizdom.xyz/api/files/sub", true) ||
-        clean.contains("wizdom.xyz/files/sub", true) ||
-        clean.contains("opensubtitles", true)
+    val low = clean.lowercase()
+    val pathOnly = low.substringBefore('?').substringBefore('#')
+    if (pathOnly.endsWith(".js") || pathOnly.endsWith(".css") || pathOnly.endsWith(".png") ||
+        pathOnly.endsWith(".jpg") || pathOnly.endsWith(".jpeg") || pathOnly.endsWith(".webp") ||
+        pathOnly.endsWith(".svg") || pathOnly.endsWith(".woff2") || pathOnly.endsWith(".mp4") ||
+        pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s") || pathOnly.endsWith(".m3u8")
+    ) return false
+    if (pathOnly.endsWith(".vtt") || pathOnly.endsWith(".srt") || pathOnly.endsWith(".sub") ||
+        pathOnly.endsWith(".ass") || pathOnly.endsWith(".ssa")
+    ) return true
+    if (low.contains(".vtt") || low.contains(".srt") || low.contains("%2evtt") || low.contains("%2esrt") ||
+        low.contains("format=vtt") || low.contains("format=srt")
+    ) return true
+    return low.contains("wizdom.xyz/api/files/sub") ||
+        low.contains("wizdom.xyz/files/sub") ||
+        low.contains("opensubtitles") ||
+        low.contains("wyzie.ru") ||
+        low.contains("sub.wyzie") ||
+        low.contains("subdl.com") ||
+        low.contains("subsource.net") ||
+        low.contains("/subtitles/") ||
+        low.contains("/captions/") ||
+        low.contains("subtitle=")
 }
 
 private fun isSniffableVideoUrl(url: String): Boolean {
@@ -3017,29 +3035,53 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    fun ingestSniffedSubtitleUrl(url: String) {
+    fun ingestSniffedSubtitleUrl(
+        url: String,
+        reqHeaders: Map<String, String> = emptyMap(),
+        isLiveServerFetch: Boolean = false
+    ) {
         val clean = url.trim()
         if (!isLikelyRealSubtitleUrl(clean) || clean in failedSubUrls) return
         OmniBeatDetectedStreamCache.recordSubtitle(activeMovie.pageUrl, clean)
         scope.launch {
-            if (subtitleTracks.any { it.url.equals(clean, true) }) return@launch
-            val isHe = clean.contains("/he", true) || clean.contains(".he.", true) || clean.contains("heb", true) || clean.contains("iw", true)
+            val existing = subtitleTracks.firstOrNull { it.url.equals(clean, true) && it.cues.isNotEmpty() }
+            if (existing != null) {
+                if (isLiveServerFetch) {
+                    OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(activeMovie.pageUrl, existing, isOnScreenShowing = true)
+                    activeServerOnScreenSubTrack = existing
+                }
+                return@launch
+            }
+            val refFromHdrs = reqHeaders.keys.firstOrNull { it.equals("Referer", true) }?.let { reqHeaders[it] }.orEmpty()
+            val effRef = refFromHdrs.ifBlank { activeEmbedUrl.ifBlank { activeMovie.pageUrl } }
+            val urlHeHint = clean.contains("/he", true) || clean.contains(".he.", true) ||
+                clean.contains("heb", true) || clean.contains("iw", true) || clean.contains("lang=he", true)
             val loaded = OmniBeatSubtitleSourcesEngine.downloadAndParseSubtitle(
                 url = clean,
-                label = if (isHe) "עברית (מהמקור)" else "כתוביות מהמקור #${subtitleTracks.size + 1}",
-                language = if (isHe) "he" else "auto",
-                referer = activeEmbedUrl.ifBlank { activeMovie.pageUrl }
+                label = if (urlHeHint) "עברית • כתוביות מהשרת" else "כתוביות מהשרת #${subtitleTracks.size + 1}",
+                language = if (urlHeHint) "he" else "auto",
+                referer = effRef,
+                extraHeaders = reqHeaders
             )
             if (loaded != null && loaded.cues.isNotEmpty()) {
-                OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(activeMovie.pageUrl, loaded, isOnScreenShowing = false)
-                if (activeServerOnScreenSubTrack == null) {
-                    activeServerOnScreenSubTrack = loaded
+                val hasHebrewText = loaded.cues.take(10).any { c -> c.text.any { ch -> ch in '\u0590'..'\u05FF' } }
+                val finalTrack = if (hasHebrewText && loaded.language != "he") {
+                    loaded.copy(language = "he", label = "עברית • כתוביות מהשרת")
+                } else loaded
+                OmniBeatDetectedStreamCache.recordCapturedSubtitleTrack(
+                    pageUrl = activeMovie.pageUrl,
+                    track = finalTrack,
+                    isOnScreenShowing = isLiveServerFetch || activeServerOnScreenSubTrack == null
+                )
+                if (isLiveServerFetch || activeServerOnScreenSubTrack == null) {
+                    activeServerOnScreenSubTrack = finalTrack
                 }
-                val merged = (subtitleTracks + loaded).distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
+                val merged = (listOf(finalTrack) + subtitleTracks.filterNot { it.url.equals(clean, true) })
+                    .distinctBy { it.url.trim().lowercase().ifBlank { it.id } }
                 subtitleTracks = merged
                 val cur = merged.getOrNull(activeSubIndex)
                 val curIsHe = cur != null && (cur.language.equals("he", true) || cur.label.contains("עברית")) && cur.cues.isNotEmpty()
-                if (!userManuallySelectedSub && (activeSubIndex < 0 || (!curIsHe && isHe))) {
+                if (!userManuallySelectedSub && (activeSubIndex < 0 || isLiveServerFetch || (!curIsHe && (urlHeHint || hasHebrewText)))) {
                     activeSubIndex = merged.indexOfFirst { it.url.equals(clean, true) }
                 }
             }
@@ -3637,8 +3679,9 @@ fun OmniBeatMovieCinemaPlayer(
                                         }
                                     }
                                 }
-                                if (isLikelyRealSubtitleUrl(u)) {
-                                    view?.post { ingestSniffedSubtitleUrl(u) }
+                                if (isLikelyRealSubtitleUrl(u) || fetchDest == "track" || acceptHdr.contains("text/vtt")) {
+                                    val liveFetch = pageFinishedAtMs > 0L && (System.currentTimeMillis() - pageFinishedAtMs) > 1_200L
+                                    view?.post { ingestSniffedSubtitleUrl(u, reqHeaders = reqHdrs, isLiveServerFetch = liveFetch) }
                                 } else if (isSniffableVideoUrl(u) || hasRangeHdr || fetchDest == "video" || fetchDest == "audio") {
                                     OmniBeatDetectedStreamCache.recordStream(latestMoviePageUrl, u, ref, reqHdrs)
                                     view?.post {
@@ -4772,10 +4815,18 @@ fun OmniBeatMovieCinemaPlayer(
 
     if (showDownloadChoiceDialog) {
         val activeSubTrack = subtitleTracks.getOrNull(activeSubIndex)
+        val omniOverlayIsRendering = subStyle.enabled && hasLoadedParsedTrack && (
+            (stage == CinemaPlayerStage.NATIVE_VIDEO && nativeHasPrepared) ||
+                (stage == CinemaPlayerStage.CLEAN_EMBED && hasActiveEmbedVideo)
+            )
+        val cachedServerSub = OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(activeMovie.pageUrl)
         val onScreenSubTrack = when {
-            subStyle.enabled && activeSubTrack != null && activeSubTrack.cues.isNotEmpty() -> activeSubTrack
+            !omniOverlayIsRendering && activeServerOnScreenSubTrack != null && activeServerOnScreenSubTrack!!.cues.isNotEmpty() -> activeServerOnScreenSubTrack
+            !omniOverlayIsRendering && cachedServerSub != null && cachedServerSub.cues.isNotEmpty() -> cachedServerSub
+            omniOverlayIsRendering -> activeSubTrack
             activeServerOnScreenSubTrack != null && activeServerOnScreenSubTrack!!.cues.isNotEmpty() -> activeServerOnScreenSubTrack
-            else -> OmniBeatDetectedStreamCache.getOnScreenSubtitleTrack(activeMovie.pageUrl) ?: activeSubTrack
+            cachedServerSub != null && cachedServerSub.cues.isNotEmpty() -> cachedServerSub
+            else -> activeSubTrack
         }
         MovieDownloadOptionsDialog(
             movieTitle = activeMovie.title,
@@ -4792,7 +4843,7 @@ fun OmniBeatMovieCinemaPlayer(
                 showDownloadChoiceDialog = false
                 explicitDownloadUrl = ""
                 explicitDownloadReferer = ""
-                cinemaBannerText = if (isEn) "Starting single-file download with embedded subtitles..." else "מתחיל הורדה בקובץ אחד כולל כתוביות מוטמעות..."
+                cinemaBannerText = if (isEn) "Downloading & burning subtitles into one MP4 file..." else "מוריד וצורב כתוביות כחלק מהסרט בקובץ MP4 אחד..."
                 OmniBeatMovieDownloadManager.startMovieDownload(
                     context = context,
                     detail = resolvedDetail,
@@ -4801,6 +4852,7 @@ fun OmniBeatMovieCinemaPlayer(
                     includeSubtitles = true,
                     embedSubtitlesInSingleFile = true,
                     preferredSubtitleTrack = onScreenSubTrack,
+                    subtitleStyle = subStyle,
                     explicitStreamUrl = dlUrl,
                     explicitReferer = dlRef,
                     playerAlreadyActive = (stage == CinemaPlayerStage.CLEAN_EMBED || stage == CinemaPlayerStage.NATIVE_VIDEO),
