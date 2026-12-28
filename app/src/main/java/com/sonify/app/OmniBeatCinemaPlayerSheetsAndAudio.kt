@@ -1113,18 +1113,24 @@ internal fun MovieHeadphoneControlSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
                     Icon(
                         Icons.Rounded.Headphones,
                         null,
                         tint = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else accent,
                         modifier = Modifier.size(24.dp)
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             if (isEn) "Headphone Controls" else "שליטה באוזניות",
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (connectedHeadphoneName != null) {
@@ -1134,7 +1140,10 @@ internal fun MovieHeadphoneControlSheet(
                             },
                             color = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else SpotifySubtle,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1299,7 +1308,15 @@ internal fun MovieProToolsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isEn) "Night Lighting & Cinema Tools" else "התאמת תאורה ללילה וכלים מתקדמים", fontSize = 17.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    text = if (isEn) "Night Lighting & Cinema Tools" else "התאמת תאורה ללילה וכלים מתקדמים",
+                    fontSize = 17.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 if (displayPrefs.hasActiveDisplayAdjustments()) {
                     TextButton(
                         onClick = { onApplyPreset(CinemaLightingPreset.STANDARD); onUpdateDisplayPrefs { it.copy(autoNightSchedule = false, audioBoostPercent = 100, videoMirrorFlip = false) } },
@@ -1493,14 +1510,20 @@ internal fun MovieProToolsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
                         Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(20.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 if (isEn) "Headphone Gestures & Smart Audio" else "מחוות אוזניות ושמע חכם",
                                 color = SpotifyWhite,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.5.sp
+                                fontSize = 13.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (connectedHeadphoneName != null) {
@@ -1510,7 +1533,10 @@ internal fun MovieProToolsSheet(
                                 },
                                 color = if (connectedHeadphoneName != null) Color(0xFF4ADE80) else SpotifySubtle,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                lineHeight = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1671,7 +1697,10 @@ internal fun MovieProToolsSheet(
                             if (isEn) "Scene Bookmarks (${sceneBookmarks.size})" else "סימניות סצנות (${sceneBookmarks.size})",
                             color = SpotifyWhite,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.5.sp
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         if (onAddBookmarkHere != null) {
                             TextButton(
@@ -2033,8 +2062,12 @@ fun MovieDataSaverSettingsCategory(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                Column {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -2042,7 +2075,11 @@ fun MovieDataSaverSettingsCategory(
                             text = if (isEn) "Movie Data Saver" else "חיסכון בנתונים בסרטים",
                             color = SpotifyWhite,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.5.sp
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Box(
                             modifier = Modifier
@@ -2051,17 +2088,19 @@ fun MovieDataSaverSettingsCategory(
                                     if (!isNormalMode) saverGreen.copy(alpha = 0.18f)
                                     else Color.White.copy(alpha = 0.10f)
                                 )
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = when {
-                                    isNormalMode -> if (isEn) "Normal Mode" else "מצב רגיל"
-                                    activeSubCount == 6 -> if (isEn) "Active (6/6)" else "פעיל (6/6)"
-                                    else -> if (isEn) "Custom ($activeSubCount/6)" else "מותאם ($activeSubCount/6)"
+                                    isNormalMode -> if (isEn) "Normal" else "מצב רגיל"
+                                    activeSubCount == 6 -> if (isEn) "Active 6/6" else "פעיל 6/6"
+                                    else -> if (isEn) "Custom $activeSubCount/6" else "מותאם $activeSubCount/6"
                                 },
                                 color = if (!isNormalMode) Color(0xFF8BE9B2) else SpotifySubtle,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -2075,7 +2114,7 @@ fun MovieDataSaverSettingsCategory(
                         },
                         color = SpotifySubtle,
                         fontSize = 11.sp,
-                        lineHeight = 14.5.sp
+                        lineHeight = 15.sp
                     )
                 }
             }
@@ -2116,7 +2155,9 @@ fun MovieDataSaverSettingsCategory(
                         color = SpotifyWhite,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2137,7 +2178,9 @@ fun MovieDataSaverSettingsCategory(
                         text = if (isEn) "Enable All (6/6)" else "הפעל הכל (מומלץ)",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2162,7 +2205,11 @@ fun MovieDataSaverSettingsCategory(
                     },
                     color = accent,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp)
                 )
                 Icon(
                     if (showDetails) Icons.Rounded.Close else Icons.Rounded.Tune,
@@ -2190,7 +2237,7 @@ fun MovieDataSaverSettingsCategory(
                     }
                 )
                 DataSaverToggleRow(
-                    title = if (isEn) "Smart Buffer & Prefetch" else "טעינה מקדימה חכמה (Smart Buffer)",
+                    title = if (isEn) "Smart Buffer & Prefetch" else "טעינה מקדימה חכמה",
                     subtitleOn = if (isEn) "Preloads 1 segment ahead instead of 3 — smooth playback, less waste on seeks"
                     else "חיסכון פעיל: טוען מקטע 1 קדימה במקום 3 — ניגון חלק בלי בזבוז בדילוגים",
                     subtitleOff = if (isEn) "Normal Mode: aggressive 3-segment HLS prefetch + 1.3MB head preload"
@@ -2214,7 +2261,7 @@ fun MovieDataSaverSettingsCategory(
                     }
                 )
                 DataSaverToggleRow(
-                    title = if (isEn) "Smart Poster Sizing & Disk Cache" else "אופטימיזציה ומטמון פוסטרים מקומי",
+                    title = if (isEn) "Smart Poster Sizing & Cache" else "מטמון ואופטימיזציית פוסטרים",
                     subtitleOn = if (isEn) "Crisp phone-sized posters cached locally so they aren't re-downloaded"
                     else "חיסכון פעיל: פוסטרים חדים בגודל מותאם + מטמון מקומי למניעת הורדה חוזרת",
                     subtitleOff = if (isEn) "Normal Mode: downloads full original-resolution posters"
@@ -2226,7 +2273,7 @@ fun MovieDataSaverSettingsCategory(
                     }
                 )
                 DataSaverToggleRow(
-                    title = if (isEn) "Reuse Web Player Cache" else "מטמון נגן חכם (WebView Cache)",
+                    title = if (isEn) "Reuse Web Player Cache" else "מטמון נגן חכם \u2066(WebView)\u2069",
                     subtitleOn = if (isEn) "Reuses static player scripts instead of re-downloading them every movie"
                     else "חיסכון פעיל: שומר קובצי נגן סטטיים במקום להוריד מחדש בכל סרט או פרק",
                     subtitleOff = if (isEn) "Normal Mode: reloads player scripts fresh on every launch (LOAD_NO_CACHE)"
@@ -2238,7 +2285,7 @@ fun MovieDataSaverSettingsCategory(
                     }
                 )
                 DataSaverToggleRow(
-                    title = if (isEn) "Balanced HD Quality (720p / Efficient)" else "איכות HD מאוזנת וחסכונית (720p)",
+                    title = if (isEn) "Balanced HD Quality (720p)" else "איכות HD מאוזנת \u2066(720p)\u2069",
                     subtitleOn = if (isEn) "Prefers crisp 720p/efficient HD on Drive & HLS downloads instead of huge 4K files"
                     else "חיסכון פעיל: מעדיף HD חד וחסכוני (720p) ב-Drive ובהורדות HLS",
                     subtitleOff = if (isEn) "Normal Mode: always prefers maximum available quality (1080p / 4K)"
@@ -2264,7 +2311,10 @@ fun MovieDataSaverSettingsCategory(
                             "מטמון פוסטרים מקומי: %.1f MB".format(cacheSizeMb)
                         },
                         color = SpotifySubtle,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     TextButton(
                         onClick = {
@@ -2280,7 +2330,9 @@ fun MovieDataSaverSettingsCategory(
                             text = if (isEn) "Clear" else "נקה מטמון",
                             color = accent,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -2303,30 +2355,42 @@ private fun DataSaverToggleRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(Color.White.copy(alpha = if (checked) 0.03f else 0.015f))
-            .padding(horizontal = 9.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
                     text = title,
                     color = SpotifyWhite,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(if (checked) Color(0xFF2ED573).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = if (checked) (if (isEn) "Saver" else "חיסכון") else (if (isEn) "Normal" else "רגיל"),
                         color = if (checked) Color(0xFF8BE9B2) else SpotifySubtle,
                         fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -2334,7 +2398,7 @@ private fun DataSaverToggleRow(
                 text = if (checked) subtitleOn else subtitleOff,
                 color = SpotifySubtle,
                 fontSize = 10.5.sp,
-                lineHeight = 13.5.sp
+                lineHeight = 14.5.sp
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
@@ -2369,12 +2433,18 @@ internal fun MoviesHubSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
                     Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(21.dp))
                     Text(
                         text = if (isEn) "Movies & Series Settings" else "הגדרות סרטים וסדרות",
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onDismiss) {
