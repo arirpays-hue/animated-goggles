@@ -88,8 +88,7 @@ import kotlin.random.Random
 // - True 3D tabletop perspective board (3D 30° / 2.5D 16° / 2D 0°)
 //   with sculpted wood/marble slab, upright standing 3D pieces sorted
 //   back-to-front, dual-layer grounded shadows & parabolic Knight hop!
-// - Complete FIDE legal rules + Alpha-Beta Quiescence AI + 2-Player mode
-//   + ArcadeProgressStore stage progression (5,000 stages).
+// - Complete FIDE legal rules + Alpha-Beta Quiescence AI + 2-Player mode.
 // =====================================================================
 
 @Composable
@@ -101,7 +100,6 @@ fun Chess3DGameDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
@@ -736,14 +734,18 @@ internal class Chess3DSpriteAtlas(
 
         fun load(context: Context): Chess3DSpriteAtlas {
             cached?.let { if (it.hasCustomSprites) return it }
-            val white = loadSheet(context, "chess_sprites_white")
-            val black = loadSheet(context, "chess_sprites_black")
+            val white = loadSheet(context, "chess_sprites_white", expectWhitePieces = true)
+            val black = loadSheet(context, "chess_sprites_black", expectWhitePieces = false)
             val atlas = Chess3DSpriteAtlas(white, black)
             if (atlas.hasCustomSprites) cached = atlas
             return atlas
         }
 
-        private fun loadSheet(context: Context, resName: String): Map<ChessPieceType, ChessSpriteSlice> {
+        private fun loadSheet(
+            context: Context,
+            resName: String,
+            expectWhitePieces: Boolean
+        ): Map<ChessPieceType, ChessSpriteSlice> {
             val resId = context.resources.getIdentifier(resName, "drawable", context.packageName)
             if (resId == 0) return emptyMap()
             val opts = BitmapFactory.Options().apply {
@@ -853,7 +855,7 @@ internal class Chess3DSpriteAtlas(
                 val cw = (xBounds[col + 1] - x0).coerceAtLeast(1)
                 val ch = (yBounds[row + 1] - y0).coerceAtLeast(1)
                 val cell = Bitmap.createBitmap(src, x0, y0, cw, ch)
-                val cleaned = cleanTransparencyAndTrim(cell, hasNativeAlpha)
+                val cleaned = cleanTransparencyAndTrim(cell, hasNativeAlpha, expectWhitePieces)
                 if (cleaned !== cell) cell.recycle()
                 if (cleaned != null) {
                     result[type] = ChessSpriteSlice(
@@ -866,7 +868,11 @@ internal class Chess3DSpriteAtlas(
             return result
         }
 
-        private fun cleanTransparencyAndTrim(cell: Bitmap, hasNativeAlpha: Boolean): Bitmap? {
+        private fun cleanTransparencyAndTrim(
+            cell: Bitmap,
+            hasNativeAlpha: Boolean,
+            expectWhitePieces: Boolean
+        ): Bitmap? {
             val w = cell.width
             val h = cell.height
             val pixels = IntArray(w * h)
@@ -939,6 +945,62 @@ internal class Chess3DSpriteAtlas(
             val outPixels = IntArray(tw * th)
             for (y in 0 until th) {
                 System.arraycopy(pixels, (ty + y) * w + tx, outPixels, y * tw, tw)
+            }
+            // Safety guard: if a dark/black sprite sheet was accidentally saved as white (or vice versa),
+            // preserve the brushed gold rings and re-tone the marble so both sides are always clearly distinct!
+            var lumSum = 0.0
+            var lumCount = 0
+            for (px in outPixels) {
+                val a = (px ushr 24) and 0xFF
+                if (a < 180) continue
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val isGoldRing = (r - b > 34) && r > 85 && g > 65
+                if (!isGoldRing) {
+                    lumSum += 0.299 * r + 0.587 * g + 0.114 * b
+                    lumCount++
+                }
+            }
+            if (lumCount > 24) {
+                val avgLum = lumSum / lumCount
+                if (expectWhitePieces && avgLum < 118.0) {
+                    for (idx in outPixels.indices) {
+                        val px = outPixels[idx]
+                        val a = (px ushr 24) and 0xFF
+                        if (a < 12) continue
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val isGoldRing = (r - b > 34) && r > 85 && g > 65
+                        if (!isGoldRing) {
+                            val lum = (0.299 * r + 0.587 * g + 0.114 * b).toFloat()
+                            val t = (lum / 255f).coerceIn(0f, 1f)
+                            val nr = (158f + t * 94f).roundToInt().coerceIn(0, 255)
+                            val ng = (148f + t * 97f).roundToInt().coerceIn(0, 255)
+                            val nb = (130f + t * 96f).roundToInt().coerceIn(0, 255)
+                            outPixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        }
+                    }
+                } else if (!expectWhitePieces && avgLum > 135.0) {
+                    for (idx in outPixels.indices) {
+                        val px = outPixels[idx]
+                        val a = (px ushr 24) and 0xFF
+                        if (a < 12) continue
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val isGoldRing = (r - b > 34) && r > 85 && g > 65
+                        if (!isGoldRing) {
+                            val lum = (0.299 * r + 0.587 * g + 0.114 * b).toFloat()
+                            val t = (lum / 255f).coerceIn(0f, 1f)
+                            val nr = (18f + t * 72f).roundToInt().coerceIn(0, 255)
+                            val ng = (20f + t * 74f).roundToInt().coerceIn(0, 255)
+                            val nb = (26f + t * 80f).roundToInt().coerceIn(0, 255)
+                            outPixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        }
+                    }
+                }
             }
             out.setPixels(outPixels, 0, tw, 0, 0, tw, th)
             return out
@@ -1121,9 +1183,6 @@ private fun ArcadeChess3DScreen(
         atlas = withContext(Dispatchers.IO) { Chess3DSpriteAtlas.load(context) }
     }
 
-    var currentStage by remember { mutableIntStateOf(ArcadeProgressStore.getStage(context, "chess")) }
-    var winRecordedForMatch by remember { mutableStateOf(false) }
-
     var gameState by remember { mutableStateOf(ChessGameState.initial()) }
     var history by remember { mutableStateOf<List<ChessGameState>>(emptyList()) }
     var selectedSq by remember { mutableStateOf<Int?>(null) }
@@ -1132,15 +1191,7 @@ private fun ArcadeChess3DScreen(
 
     var vsAi by remember { mutableStateOf(true) }
     var humanPlaysWhite by remember { mutableStateOf(true) }
-    var difficulty by remember {
-        mutableStateOf(
-            when {
-                currentStage >= 6 -> ChessDifficulty.HARD
-                currentStage >= 3 -> ChessDifficulty.MEDIUM
-                else -> ChessDifficulty.EASY
-            }
-        )
-    }
+    var difficulty by remember { mutableStateOf(ChessDifficulty.MEDIUM) }
     var flipped by remember { mutableStateOf(false) }
     var cameraMode by remember { mutableStateOf(ChessCameraMode.TABLETOP_3D) }
     var boardTheme by remember { mutableStateOf(ChessBoardTheme.ROYAL_WALNUT) }
@@ -1164,22 +1215,6 @@ private fun ArcadeChess3DScreen(
         ChessStatus.DRAW_FIFTY_MOVE,
         ChessStatus.DRAW_REPETITION
     )
-
-    // Record stage win in ArcadeProgressStore when player beats AI (or completes match in 2P)
-    LaunchedEffect(gameState.status) {
-        if (winRecordedForMatch) return@LaunchedEffect
-        val humanWon = when (gameState.status) {
-            ChessStatus.WHITE_WINS -> !vsAi || humanPlaysWhite
-            ChessStatus.BLACK_WINS -> !vsAi || !humanPlaysWhite
-            else -> false
-        }
-        if (humanWon) {
-            winRecordedForMatch = true
-            val pts = 500 + currentStage * 100 + difficulty.depth * 250
-            ArcadeProgressStore.recordWin(context, "chess", currentStage, pts)
-            currentStage = ArcadeProgressStore.getStage(context, "chess")
-        }
-    }
 
     fun commitMove(move: ChessMove, fromAi: Boolean = false) {
         val prevState = gameState
@@ -1231,7 +1266,6 @@ private fun ArcadeChess3DScreen(
         pendingPromotionMoves = null
         aiThinking = false
         activeAnim = null
-        winRecordedForMatch = false
     }
 
     fun undoLastTurn() {
@@ -1285,12 +1319,12 @@ private fun ArcadeChess3DScreen(
                     listOf(Color(0xFF0E0D13), Color(0xFF17141F), Color(0xFF0B0A0F))
                 )
             )
-            .systemBarsPadding()
+            .safeDrawingPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // --- TOP HEADER BAR ---
@@ -1310,8 +1344,12 @@ private fun ArcadeChess3DScreen(
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LockedStagePill(stage = currentStage, accent = Color(0xFFE5BE72), isEn = isEn)
-                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (isEn) "3D Royal Chess" else "שחמט תלת-ממד",
+                        color = Color(0xFFF3D592),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                     Text(
                         text = buildChessStatusLabel(gameState, vsAi, humanPlaysWhite, aiThinking, isEn),
                         color = if (gameState.status == ChessStatus.CHECK) Color(0xFFFF6B6B) else Color(0xFFD5DCE8),
@@ -1507,7 +1545,9 @@ private fun ArcadeChess3DScreen(
 
             // --- BOTTOM ACTION CONTROLS ---
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ChessActionButton(
@@ -2160,7 +2200,7 @@ private fun ChessActionButton(
         border = BorderStroke(1.dp, if (enabled) Color(0x44E5BE72) else Color(0x18FFFFFF))
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 8.dp),
+            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -2168,13 +2208,14 @@ private fun ChessActionButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (enabled) Color(0xFFF3D592) else Color(0xFF5D6270),
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
             Text(
                 text = label,
                 color = if (enabled) Color.White else Color(0xFF666C7A),
                 fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }
