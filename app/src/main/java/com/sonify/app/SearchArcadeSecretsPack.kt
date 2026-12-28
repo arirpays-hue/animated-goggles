@@ -80,6 +80,7 @@ enum class SearchSecretTarget {
     BRICK_BREAKER,
     CHESS,
     CHECKERS,
+    CONNECT4,
     SECRET_MATRIX,
     SECRET_GRAVITY
 }
@@ -95,6 +96,7 @@ fun resolveSearchSecretTarget(rawQuery: String): SearchSecretTarget? {
         "שובר לבנים", "ארקנויד", "לבנים", "arkanoid", "brick breaker", "breakout" -> SearchSecretTarget.BRICK_BREAKER
         "שחמט", "שח", "שחמט 3d", "שחמט תלת מימד", "שחמט תלת-מימד", "chess", "3d chess", "chess 3d" -> SearchSecretTarget.CHESS
         "דמקה", "דמקה 3d", "דמקה תלת מימד", "דמקה תלת-מימד", "checkers", "3d checkers", "checkers 3d", "draughts" -> SearchSecretTarget.CHECKERS
+        "4 בשורה", "ארבע בשורה", "ארבעה בשורה", "4 בשורה 3d", "ארבע בשורה 3d", "connect 4", "connect4", "connect four", "four in a row", "4 in a row" -> SearchSecretTarget.CONNECT4
         "מטריקס", "matrix", "קוד סודי" -> SearchSecretTarget.SECRET_MATRIX
         "כוח משיכה", "אפס כבידה", "גלגול", "עשה גלגול", "do a barrel roll", "barrel roll", "gravity" -> SearchSecretTarget.SECRET_GRAVITY
         else -> null
@@ -807,6 +809,17 @@ fun SearchArcadeSecretHostCard(
             modifier = modifier,
             onPlay = { activeLaunch = SearchSecretTarget.CHECKERS }
         )
+        SearchSecretTarget.CONNECT4 -> ArcadeHeroLaunchCard(
+            title = state.strings.t("4 בשורה תלת-ממד 3D", "3D Connect Four"),
+            subtitle = state.strings.t("לוח כחול תלת-ממדי עם דיסקיות אדומות וצהובות שנופלות פנימה בפיזיקה אמיתית, בינה מלאכותית או 2 שחקנים!", "3D royal-blue board with glossy red & yellow discs, gravity bounce physics, smart AI & 2-Player!"),
+            badgeText = state.strings.t("4 בשורה 3D", "3D CONNECT 4"),
+            accent = Color(0xFF3B82F6),
+            secondary = Color(0xFFFFD54F),
+            previewKind = SearchSecretTarget.CONNECT4,
+            isEn = state.strings.isEn,
+            modifier = modifier,
+            onPlay = { activeLaunch = SearchSecretTarget.CONNECT4 }
+        )
         SearchSecretTarget.SECRET_MATRIX -> ArcadeHeroLaunchCard(
             title = state.strings.t("סוד המטריקס • גשם קוד אינטראקטיבי", "Matrix Secret • Interactive Code Rain"),
             subtitle = state.strings.t("גילית קוד סודי! גע במסך כדי לעקם ולפוצץ גלי קוד ירוקים בזמן אמת.", "Secret unlocked! Touch & drag to bend and shatter live digital code rain."),
@@ -834,6 +847,7 @@ fun SearchArcadeSecretHostCard(
         SearchSecretTarget.BRICK_BREAKER -> NeonBrickBreakerGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.CHESS -> Chess3DGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.CHECKERS -> Checkers3DGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
+        SearchSecretTarget.CONNECT4 -> Connect43DGameDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.SECRET_MATRIX -> MatrixDigitalRainSecretDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         SearchSecretTarget.SECRET_GRAVITY -> ZeroGravitySecretPlaygroundDialog(isEn = state.strings.isEn, onDismiss = { activeLaunch = null })
         else -> Unit
@@ -910,6 +924,7 @@ private fun ArcadeHeroLaunchCard(
                     val ctxCard = LocalContext.current
                     var chessPreviewSprite by remember(previewKind) { mutableStateOf<ChessSpriteSlice?>(null) }
                     var checkersPreviewSprite by remember(previewKind) { mutableStateOf<CheckersSpriteSlice?>(null) }
+                    var connect4PreviewAtlas by remember(previewKind) { mutableStateOf<Connect43DSpriteAtlas?>(null) }
                     LaunchedEffect(previewKind) {
                         if (previewKind == SearchSecretTarget.CHESS) {
                             val atlas = withContext(Dispatchers.IO) { Chess3DSpriteAtlas.load(ctxCard) }
@@ -919,18 +934,27 @@ private fun ArcadeHeroLaunchCard(
                             val atlas = withContext(Dispatchers.IO) { Checkers3DSpriteAtlas.load(ctxCard) }
                             checkersPreviewSprite = atlas.get(CheckersPieceType.KING, isWhite = true)
                                 ?: atlas.get(CheckersPieceType.MAN, isWhite = true)
+                        } else if (previewKind == SearchSecretTarget.CONNECT4) {
+                            connect4PreviewAtlas = withContext(Dispatchers.IO) { Connect43DSpriteAtlas.load(ctxCard) }
                         }
                     }
                     Box(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (previewKind == SearchSecretTarget.CHESS || previewKind == SearchSecretTarget.CHECKERS) Color(0xFF1A1410) else Color(0xFF070B18))
+                            .background(
+                                when (previewKind) {
+                                    SearchSecretTarget.CHESS, SearchSecretTarget.CHECKERS -> Color(0xFF1A1410)
+                                    SearchSecretTarget.CONNECT4 -> Color(0xFF0E2A6E)
+                                    else -> Color(0xFF070B18)
+                                }
+                            )
                             .border(1.5.dp, Brush.linearGradient(listOf(accent, secondary)), RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         val cSprite = chessPreviewSprite
                         val ckSprite = checkersPreviewSprite
+                        val c4Atlas = connect4PreviewAtlas
                         if (previewKind == SearchSecretTarget.CHESS && cSprite != null) {
                             Image(
                                 bitmap = cSprite.bitmap,
@@ -945,6 +969,25 @@ private fun ArcadeHeroLaunchCard(
                                 modifier = Modifier.fillMaxSize().padding(5.dp),
                                 contentScale = ContentScale.Fit
                             )
+                        } else if (previewKind == SearchSecretTarget.CONNECT4 && c4Atlas != null && c4Atlas.hasDiscSprites) {
+                            Box(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                                c4Atlas.yellowDisc?.let {
+                                    Image(
+                                        bitmap = it.bitmap,
+                                        contentDescription = "Yellow Disc",
+                                        modifier = Modifier.size(34.dp).align(Alignment.TopEnd),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
+                                c4Atlas.redDisc?.let {
+                                    Image(
+                                        bitmap = it.bitmap,
+                                        contentDescription = "Red Disc",
+                                        modifier = Modifier.size(36.dp).align(Alignment.BottomStart),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
+                            }
                         } else Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
                             val w = size.width; val h = size.height
                             when (previewKind) {
@@ -1011,6 +1054,19 @@ private fun ArcadeHeroLaunchCard(
                                         Offset(w * 0.18f, h * 0.26f),
                                         Size(w * 0.64f, h * 0.38f)
                                     )
+                                }
+                                SearchSecretTarget.CONNECT4 -> {
+                                    drawRoundRect(
+                                        Brush.verticalGradient(listOf(Color(0xFF2B6EF2), Color(0xFF103794))),
+                                        Offset.Zero,
+                                        Size(w, h),
+                                        CornerRadius(8f, 8f)
+                                    )
+                                    val r = w * 0.18f
+                                    drawCircle(Color(0xFFFF4242), r, Offset(w * 0.30f, h * 0.70f))
+                                    drawCircle(Color(0xFFFFD54F), r, Offset(w * 0.70f, h * 0.70f))
+                                    drawCircle(Color(0xFFFFD54F), r, Offset(w * 0.30f, h * 0.30f))
+                                    drawCircle(Color(0xFFFF4242), r, Offset(w * 0.70f, h * 0.30f))
                                 }
                                 else -> {
                                     for (col in 0..4) {
