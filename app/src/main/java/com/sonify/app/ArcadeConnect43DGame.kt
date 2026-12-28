@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.SoundPool
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -74,9 +75,18 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -767,110 +777,294 @@ internal class Connect43DSpriteAtlas(
 }
 
 // =====================================================================
-// TACTILE PLASTIC DISC DROP + BOUNCE ACOUSTIC SOUND ENGINE (100% OFFLINE)
+// REAL DOWNLOADABLE CONNECT FOUR SOUND PACK (SOUNDPOOL + PERMANENT CACHE)
+// Downloads authentic Connect Four disc drop, bounce, column slide,
+// bottom-latch board clear, hint, victory & defeat audio files once
+// into filesDir for zero-latency real-time physics-synced playback!
 // =====================================================================
 
-private object Connect43DSoundManager {
-    fun playDiscDrop(dropRows: Int, enabled: Boolean) {
-        if (!enabled) return
-        Thread {
-            runCatching {
-                val sr = 22050
-                val dur = 0.36
-                val n = (sr * dur).toInt()
-                val pcm = ShortArray(n)
-                val baseImpact = 0.03 + dropRows * 0.014
-                val b1 = baseImpact + 0.095
-                val b2 = b1 + 0.062
-
-                fun plasticClack(tLocal: Double, pitch: Double, amp: Double): Double {
-                    if (tLocal < 0.0) return 0.0
-                    val env = exp(-tLocal * 56.0)
-                    val shell = sin(2.0 * PI * pitch * tLocal) * 0.62 +
-                        sin(2.0 * PI * (pitch * 2.18) * tLocal) * 0.28 * exp(-tLocal * 42.0) +
-                        sin(2.0 * PI * (pitch * 3.85) * tLocal) * 0.14 * exp(-tLocal * 95.0)
-                    return shell * env * amp
-                }
-
-                val rootPitch = 340.0 + (5 - dropRows).coerceIn(0, 5) * 18.0
-                for (i in 0 until n) {
-                    val t = i.toDouble() / sr
-                    val s = plasticClack(t - baseImpact, rootPitch, 0.88) +
-                        plasticClack(t - b1, rootPitch * 1.12, 0.44) +
-                        plasticClack(t - b2, rootPitch * 1.22, 0.20)
-                    pcm[i] = (s.coerceIn(-1.0, 1.0) * 19500.0).toInt().toShort()
-                }
-                playPcm(pcm, sr)
-            }
-        }.start()
+private object Connect43DRealSoundManager {
+    enum class SoundKind(val fileName: String, val urls: List<String>) {
+        DISC_DROP(
+            "c4_disc_drop.mp3",
+            listOf(
+                "https://raw.githubusercontent.com/jesshmusic/connect-four/main/public/sounds/drop.mp3",
+                "https://assets.mixkit.co/active_storage/sfx/2073/2073-preview.mp3",
+                "https://actions.google.com/sounds/v1/foley/change_drop_on_wood.ogg",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/move-self.mp3"
+            )
+        ),
+        DISC_BOUNCE(
+            "c4_disc_bounce.mp3",
+            listOf(
+                "https://assets.mixkit.co/active_storage/sfx/2364/2364-preview.mp3",
+                "https://actions.google.com/sounds/v1/cartoon/pop.ogg",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/move-opponent.mp3"
+            )
+        ),
+        SLIDE_TICK(
+            "c4_slide_tick.mp3",
+            listOf(
+                "https://assets.mixkit.co/active_storage/sfx/1109/1109-preview.mp3",
+                "https://assets.mixkit.co/sfx/preview/mixkit-select-click-1109.mp3",
+                "https://actions.google.com/sounds/v1/cartoon/pop.ogg"
+            )
+        ),
+        HINT_CHIME(
+            "c4_hint_chime.mp3",
+            listOf(
+                "https://assets.mixkit.co/active_storage/sfx/221/221-preview.mp3",
+                "https://assets.mixkit.co/sfx/preview/mixkit-positive-interface-beep-221.mp3",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/promote.mp3"
+            )
+        ),
+        BOARD_CLEAR(
+            "c4_board_clear.ogg",
+            listOf(
+                "https://actions.google.com/sounds/v1/foley/coins_shuffling.ogg",
+                "https://actions.google.com/sounds/v1/foley/latch_opening_closing.ogg",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/game-start.mp3"
+            )
+        ),
+        UNDO_CLICK(
+            "c4_undo_click.ogg",
+            listOf(
+                "https://actions.google.com/sounds/v1/foley/latch_opening_closing.ogg",
+                "https://assets.mixkit.co/active_storage/sfx/1109/1109-preview.mp3",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/castle.mp3"
+            )
+        ),
+        WIN_FANFARE(
+            "c4_win_fanfare.mp3",
+            listOf(
+                "https://raw.githubusercontent.com/jesshmusic/connect-four/main/public/sounds/win.mp3",
+                "https://assets.mixkit.co/active_storage/sfx/2015/2015-preview.mp3",
+                "https://assets.mixkit.co/active_storage/sfx/269/269-preview.mp3",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/game-end.mp3"
+            )
+        ),
+        LOSE_SOUND(
+            "c4_lose_sound.mp3",
+            listOf(
+                "https://assets.mixkit.co/active_storage/sfx/2042/2042-preview.mp3",
+                "https://images.chesscomfiles.com/chess-themes/sounds/_MP3_/default/game-end.mp3"
+            )
+        )
     }
 
-    fun playSlideTick(enabled: Boolean) {
-        if (!enabled) return
-        Thread {
-            runCatching {
-                val sr = 22050
-                val n = (sr * 0.035).toInt()
-                val pcm = ShortArray(n)
-                for (i in 0 until n) {
-                    val t = i.toDouble() / sr
-                    val s = sin(2.0 * PI * 680.0 * t) * exp(-t * 140.0) * 0.35
-                    pcm[i] = (s * 16000.0).toInt().toShort()
-                }
-                playPcm(pcm, sr)
-            }
-        }.start()
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
     }
 
-    fun playWinFanfare(enabled: Boolean) {
-        if (!enabled) return
-        Thread {
-            runCatching {
-                val sr = 22050
-                val dur = 0.56
-                val n = (sr * dur).toInt()
-                val pcm = ShortArray(n)
-                val notes = doubleArrayOf(523.25, 659.25, 783.99, 1046.50)
-                for (i in 0 until n) {
-                    val t = i.toDouble() / sr
-                    var sum = 0.0
-                    for (k in notes.indices) {
-                        val st = k * 0.095
-                        if (t >= st) {
-                            val lt = t - st
-                            sum += (sin(2.0 * PI * notes[k] * t) * 0.72 +
-                                sin(2.0 * PI * notes[k] * 2.0 * t) * 0.20) * exp(-lt * 8.5) * 0.34
-                        }
-                    }
-                    pcm[i] = (sum.coerceIn(-1.0, 1.0) * 19000.0).toInt().toShort()
-                }
-                playPcm(pcm, sr)
-            }
-        }.start()
-    }
+    @Volatile private var soundPool: SoundPool? = null
+    @Volatile private var warmingUp = false
+    private val sampleIds = ConcurrentHashMap<SoundKind, Int>()
+    private val readySamples = ConcurrentHashMap<Int, Boolean>()
 
-    private fun playPcm(pcm: ShortArray, sampleRate: Int) {
-        val track = AudioTrack.Builder()
+    private val _isDownloading = MutableStateFlow(false)
+    val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow()
+
+    private val _realSoundsReady = MutableStateFlow(false)
+    val realSoundsReady: StateFlow<Boolean> = _realSoundsReady.asStateFlow()
+
+    private fun ensurePool(): SoundPool {
+        soundPool?.let { return it }
+        val pool = SoundPool.Builder()
+            .setMaxStreams(8)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(pcm.size * 2)
-            .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
-        track.write(pcm, 0, pcm.size)
-        track.play()
-        Thread.sleep((pcm.size * 1000L / sampleRate) + 45L)
-        track.release()
+        pool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                readySamples[sampleId] = true
+                if (readySamples.size >= 4) _realSoundsReady.value = true
+            }
+        }
+        soundPool = pool
+        return pool
+    }
+
+    fun warmUpAndDownload(context: Context) {
+        if (_realSoundsReady.value && sampleIds.size >= SoundKind.entries.size) return
+        if (warmingUp) return
+        warmingUp = true
+        val appCtx = context.applicationContext
+        val pool = ensurePool()
+
+        Thread {
+            try {
+                val dir = File(appCtx.filesDir, "sonify_connect4_real_sfx_v1").apply { mkdirs() }
+                val missingAny = SoundKind.entries.any { k ->
+                    val f = File(dir, k.fileName)
+                    !f.exists() || f.length() < 512L
+                }
+                if (missingAny) _isDownloading.value = true
+
+                for (kind in SoundKind.entries) {
+                    val file = File(dir, kind.fileName)
+                    if (!file.exists() || file.length() < 512L) {
+                        downloadFile(kind.urls, file)
+                    }
+                    if (file.exists() && file.length() >= 512L && !sampleIds.containsKey(kind)) {
+                        val spId = runCatching { pool.load(file.absolutePath, 1) }.getOrDefault(0)
+                        if (spId > 0) sampleIds[kind] = spId
+                    }
+                }
+                if (sampleIds.size >= 4) _realSoundsReady.value = true
+            } finally {
+                _isDownloading.value = false
+                warmingUp = false
+            }
+        }.start()
+    }
+
+    private fun downloadFile(urls: List<String>, target: File): Boolean {
+        for (url in urls) {
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Android) OmniBeatConnect4/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val bytes = resp.body?.bytes() ?: return@use false
+                    if (bytes.size < 512) return@use false
+                    val tmp = File(target.parentFile, "${target.name}.tmp")
+                    FileOutputStream(tmp).use { it.write(bytes) }
+                    if (target.exists()) target.delete()
+                    tmp.renameTo(target)
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    fun play(
+        context: Context,
+        kind: SoundKind,
+        enabled: Boolean,
+        volume: Float = 0.92f,
+        rate: Float = 1.0f
+    ) {
+        if (!enabled) return
+        val pool = soundPool
+        val spId = sampleIds[kind]
+        if (pool != null && spId != null && readySamples[spId] == true) {
+            val v = volume.coerceIn(0.05f, 1.0f)
+            val r = rate.coerceIn(0.65f, 1.45f)
+            pool.play(spId, v, v, 1, 0, r)
+            return
+        }
+        if (!warmingUp && !sampleIds.containsKey(kind)) {
+            warmUpAndDownload(context)
+        }
+        playFallbackPlasticSound(kind, volume, rate)
+    }
+
+    private fun playFallbackPlasticSound(kind: SoundKind, volume: Float, rate: Float) {
+        Thread {
+            runCatching {
+                val sr = 22050
+                val dur = when (kind) {
+                    SoundKind.SLIDE_TICK, SoundKind.UNDO_CLICK -> 0.045
+                    SoundKind.DISC_BOUNCE -> 0.09
+                    SoundKind.DISC_DROP -> 0.14
+                    SoundKind.HINT_CHIME -> 0.18
+                    SoundKind.BOARD_CLEAR -> 0.42
+                    SoundKind.WIN_FANFARE -> 0.54
+                    SoundKind.LOSE_SOUND -> 0.46
+                }
+                val n = (sr * dur).toInt()
+                val pcm = ShortArray(n)
+                val vScale = volume.coerceIn(0.1f, 1.0f)
+                val rScale = rate.coerceIn(0.7f, 1.4f).toDouble()
+
+                for (i in 0 until n) {
+                    val t = i.toDouble() / sr
+                    val s = when (kind) {
+                        SoundKind.DISC_DROP -> {
+                            val p = 350.0 * rScale
+                            (sin(2.0 * PI * p * t) * 0.62 +
+                                sin(2.0 * PI * (p * 2.18) * t) * 0.28 * exp(-t * 42.0) +
+                                sin(2.0 * PI * (p * 3.85) * t) * 0.14 * exp(-t * 95.0)) * exp(-t * 52.0)
+                        }
+                        SoundKind.DISC_BOUNCE -> {
+                            val p = 410.0 * rScale
+                            (sin(2.0 * PI * p * t) * 0.65 + sin(2.0 * PI * (p * 2.15) * t) * 0.25) * exp(-t * 68.0)
+                        }
+                        SoundKind.SLIDE_TICK, SoundKind.UNDO_CLICK -> {
+                            val p = if (kind == SoundKind.SLIDE_TICK) 680.0 * rScale else 480.0 * rScale
+                            sin(2.0 * PI * p * t) * exp(-t * 130.0) * 0.45
+                        }
+                        SoundKind.HINT_CHIME -> {
+                            val f = if (t < 0.08) 783.99 else 1046.50
+                            sin(2.0 * PI * f * t) * exp(-t * 16.0) * 0.55
+                        }
+                        SoundKind.BOARD_CLEAR -> {
+                            var rattle = 0.0
+                            for (k in 0..5) {
+                                val st = k * 0.055
+                                if (t >= st) {
+                                    val lt = t - st
+                                    val p = 320.0 + k * 42.0
+                                    rattle += sin(2.0 * PI * p * lt) * exp(-lt * 58.0) * 0.32
+                                }
+                            }
+                            rattle
+                        }
+                        SoundKind.WIN_FANFARE -> {
+                            val notes = doubleArrayOf(523.25, 659.25, 783.99, 1046.50)
+                            var sum = 0.0
+                            for (k in notes.indices) {
+                                val st = k * 0.095
+                                if (t >= st) {
+                                    val lt = t - st
+                                    sum += (sin(2.0 * PI * notes[k] * t) * 0.72 +
+                                        sin(2.0 * PI * notes[k] * 2.0 * t) * 0.20) * exp(-lt * 8.5) * 0.34
+                                }
+                            }
+                            sum
+                        }
+                        SoundKind.LOSE_SOUND -> {
+                            val f = if (t < 0.20) 392.0 else 293.66
+                            val lt = if (t < 0.20) t else t - 0.20
+                            sin(2.0 * PI * f * t) * exp(-lt * 9.0) * 0.50
+                        }
+                    }
+                    pcm[i] = ((s * vScale).coerceIn(-1.0, 1.0) * 19500.0).toInt().toShort()
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(sr)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep((dur * 1000.0).toLong() + 45L)
+                track.release()
+            }
+        }.start()
     }
 }
 
@@ -909,7 +1103,9 @@ private fun ArcadeConnect43DScreen(
     val safeBottomPad = maxOf(bottomInsetDp, sysNavBarDp.coerceIn(24.dp, 48.dp)) + 10.dp
 
     var atlas by remember { mutableStateOf<Connect43DSpriteAtlas?>(null) }
+    val soundsDownloading by Connect43DRealSoundManager.isDownloading.collectAsState()
     LaunchedEffect(Unit) {
+        Connect43DRealSoundManager.warmUpAndDownload(context)
         atlas = withContext(Dispatchers.IO) { Connect43DSpriteAtlas.load(context) }
     }
 
@@ -947,25 +1143,85 @@ private fun ArcadeConnect43DScreen(
         if (nextState.status == Connect4Status.RED_WINS) redWinsCount++
         else if (nextState.status == Connect4Status.YELLOW_WINS) yellowWinsCount++
 
-        Connect43DSoundManager.playDiscDrop(move.row, soundEnabled)
-        if (!fromAi) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val animMs = (280 + move.row * 44).coerceIn(280, 520)
+        // Subtle entry click as the disc slides into the top blue chute
+        Connect43DRealSoundManager.play(
+            context = context,
+            kind = Connect43DRealSoundManager.SoundKind.SLIDE_TICK,
+            enabled = soundEnabled,
+            volume = 0.34f,
+            rate = 1.15f
+        )
+
+        // Real-time audio synced to the exact physics collision frames of computePhysicsDropRow!
+        scope.launch {
+            val impactMs = (animMs * 0.72f).toLong()
+            val bounce1DeltaMs = (animMs * 0.17f).toLong()
+            val settleDeltaMs = (animMs * 0.11f).toLong()
+            val stackPitch = (0.93f + (5 - move.row) * 0.026f).coerceIn(0.90f, 1.12f)
+
+            delay(impactMs)
+            Connect43DRealSoundManager.play(
+                context = context,
+                kind = Connect43DRealSoundManager.SoundKind.DISC_DROP,
+                enabled = soundEnabled,
+                volume = 0.96f,
+                rate = stackPitch
+            )
+            if (!fromAi) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+
+            delay(bounce1DeltaMs)
+            Connect43DRealSoundManager.play(
+                context = context,
+                kind = Connect43DRealSoundManager.SoundKind.DISC_BOUNCE,
+                enabled = soundEnabled,
+                volume = 0.46f,
+                rate = (stackPitch * 1.10f).coerceAtMost(1.30f)
+            )
+
+            delay(settleDeltaMs)
+            Connect43DRealSoundManager.play(
+                context = context,
+                kind = Connect43DRealSoundManager.SoundKind.DISC_BOUNCE,
+                enabled = soundEnabled,
+                volume = 0.20f,
+                rate = (stackPitch * 1.20f).coerceAtMost(1.38f)
+            )
         }
 
         scope.launch {
             activeDrop = ActiveConnect4Drop(move)
             dropProgress.snapTo(0f)
-            val animMs = (280 + move.row * 44).coerceIn(280, 520)
             dropProgress.animateTo(1f, animationSpec = tween(animMs, easing = LinearEasing))
             activeDrop = null
-            if (nextState.status == Connect4Status.RED_WINS || nextState.status == Connect4Status.YELLOW_WINS) {
-                Connect43DSoundManager.playWinFanfare(soundEnabled)
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            when (nextState.status) {
+                Connect4Status.RED_WINS, Connect4Status.YELLOW_WINS -> {
+                    val humanWon = !vsAi || ((nextState.status == Connect4Status.RED_WINS) == humanPlaysRed)
+                    Connect43DRealSoundManager.play(
+                        context = context,
+                        kind = if (humanWon) Connect43DRealSoundManager.SoundKind.WIN_FANFARE else Connect43DRealSoundManager.SoundKind.LOSE_SOUND,
+                        enabled = soundEnabled,
+                        volume = 0.95f
+                    )
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                Connect4Status.DRAW -> {
+                    Connect43DRealSoundManager.play(
+                        context = context,
+                        kind = Connect43DRealSoundManager.SoundKind.UNDO_CLICK,
+                        enabled = soundEnabled,
+                        volume = 0.75f
+                    )
+                }
+                else -> Unit
             }
         }
     }
 
     fun resetGame(newVsAi: Boolean = vsAi, playRed: Boolean = humanPlaysRed) {
+        val hadDiscs = gameState.moveCount > 0
         vsAi = newVsAi
         humanPlaysRed = playRed
         gameState = Connect4GameState.initial()
@@ -974,6 +1230,16 @@ private fun ArcadeConnect43DScreen(
         hintCol = null
         aiThinking = false
         activeDrop = null
+        if (hadDiscs) {
+            // Classic Connect Four bottom-latch release & tumbling discs cascade!
+            Connect43DRealSoundManager.play(
+                context = context,
+                kind = Connect43DRealSoundManager.SoundKind.BOARD_CLEAR,
+                enabled = soundEnabled,
+                volume = 0.85f
+            )
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
     fun undoLastTurn() {
@@ -983,6 +1249,12 @@ private fun ArcadeConnect43DScreen(
         gameState = history[targetIdx]
         history = history.take(targetIdx)
         hintCol = null
+        Connect43DRealSoundManager.play(
+            context = context,
+            kind = Connect43DRealSoundManager.SoundKind.UNDO_CLICK,
+            enabled = soundEnabled,
+            volume = 0.72f
+        )
     }
 
     // Automatic AI turn once any drop animation settles
@@ -1068,7 +1340,11 @@ private fun ArcadeConnect43DScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildConnect4StatusLabel(gameState, vsAi, humanPlaysRed, aiThinking, isEn),
+                        text = if (soundsDownloading) {
+                            if (isEn) "Downloading real Connect 4 sounds..." else "מוריד צלילי 4 בשורה אמיתיים..."
+                        } else {
+                            buildConnect4StatusLabel(gameState, vsAi, humanPlaysRed, aiThinking, isEn)
+                        },
                         color = when {
                             gameState.status == Connect4Status.RED_WINS -> Color(0xFFFF6B6B)
                             gameState.status == Connect4Status.YELLOW_WINS -> Color(0xFFFFE066)
@@ -1259,7 +1535,13 @@ private fun ArcadeConnect43DScreen(
                             onColumnHover = { col ->
                                 if (col in 0 until C4_COLS && col != hoveredCol) {
                                     hoveredCol = col
-                                    Connect43DSoundManager.playSlideTick(soundEnabled)
+                                    Connect43DRealSoundManager.play(
+                                        context = context,
+                                        kind = Connect43DRealSoundManager.SoundKind.SLIDE_TICK,
+                                        enabled = soundEnabled,
+                                        volume = 0.45f,
+                                        rate = 0.94f + col * 0.025f
+                                    )
                                 }
                             },
                             onColumnDrop = { col ->
@@ -1318,7 +1600,12 @@ private fun ArcadeConnect43DScreen(
                                 if (bestCol != null) {
                                     hintCol = bestCol
                                     hoveredCol = bestCol
-                                    Connect43DSoundManager.playSlideTick(soundEnabled)
+                                    Connect43DRealSoundManager.play(
+                                        context = context,
+                                        kind = Connect43DRealSoundManager.SoundKind.HINT_CHIME,
+                                        enabled = soundEnabled,
+                                        volume = 0.80f
+                                    )
                                 }
                             }
                         },
