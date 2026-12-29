@@ -172,6 +172,7 @@ fun OmniBeatMoviesHubScreen(
     onPauseMusicIfPlaying: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val hostActivity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val lg = LocalLiquidGlass.current
     val accent = lgAccent()
@@ -237,6 +238,19 @@ fun OmniBeatMoviesHubScreen(
     var activePlayerResumeSec by remember { mutableLongStateOf(0L) }
     var activeOfflineRecord by remember { mutableStateOf<DownloadedMovieRecord?>(null) }
     var activeOfflineResumeSec by remember { mutableLongStateOf(0L) }
+
+    // Ensure portrait layout & system bars are always restored whenever no movie player is active
+    LaunchedEffect(activePlayerData == null, activeOfflineRecord == null) {
+        if (activePlayerData == null && activeOfflineRecord == null) {
+            OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+        }
+    }
 
     LaunchedEffect(downloadNotice) {
         val msg = downloadNotice ?: return@LaunchedEffect
@@ -382,8 +396,14 @@ fun OmniBeatMoviesHubScreen(
     BackHandler(enabled = showAiRecommender || activeOfflineRecord != null || activePlayerData != null || previewMovie != null || activeSection != MoviesHubSection.DISCOVER) {
         when {
             showAiRecommender -> showAiRecommender = false
-            activeOfflineRecord != null -> activeOfflineRecord = null
-            activePlayerData != null -> activePlayerData = null
+            activeOfflineRecord != null -> {
+                activeOfflineRecord = null
+                OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+            }
+            activePlayerData != null -> {
+                activePlayerData = null
+                OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+            }
             previewMovie != null -> previewMovie = null
             activeSection != MoviesHubSection.DISCOVER -> activeSection = MoviesHubSection.DISCOVER
         }
@@ -396,7 +416,10 @@ fun OmniBeatMoviesHubScreen(
             initialResumeSec = activeOfflineResumeSec,
             isEn = isEn,
             onPauseMusicIfPlaying = onPauseMusicIfPlaying,
-            onClose = { activeOfflineRecord = null }
+            onClose = {
+                activeOfflineRecord = null
+                OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+            }
         )
         return
     }
@@ -410,7 +433,10 @@ fun OmniBeatMoviesHubScreen(
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
             onPauseMusicIfPlaying = onPauseMusicIfPlaying,
-            onClose = { activePlayerData = null }
+            onClose = {
+                activePlayerData = null
+                OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
+            }
         )
         return
     }
