@@ -2092,7 +2092,7 @@ fun MovieDataSaverSettingsCategory(
 ) {
     val accent = lgAccent()
     val onAccent = lgOnAccent()
-    val saverGreen = Color(0xFF2ED573)
+    val saverGreen = accent
     var showDetails by remember(expandedByDefault) { mutableStateOf(expandedByDefault) }
     var cacheSizeMb by remember { mutableDoubleStateOf(DooPlayMoviesRepository.getPosterDiskCacheSizeMb()) }
 
@@ -2194,7 +2194,7 @@ fun MovieDataSaverSettingsCategory(
                                     activeSubCount == 6 -> if (isEn) "Active 6/6" else "פעיל 6/6"
                                     else -> if (isEn) "Custom $activeSubCount/6" else "מותאם $activeSubCount/6"
                                 },
-                                color = if (!isNormalMode) Color(0xFF8BE9B2) else SpotifySubtle,
+                                color = if (!isNormalMode) accent else SpotifySubtle,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
@@ -2448,6 +2448,7 @@ private fun DataSaverToggleRow(
     isEn: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val accent = lgAccent()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2479,12 +2480,12 @@ private fun DataSaverToggleRow(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (checked) Color(0xFF2ED573).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
+                        .background(if (checked) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = if (checked) (if (isEn) "Saver" else "חיסכון") else (if (isEn) "Normal" else "רגיל"),
-                        color = if (checked) Color(0xFF8BE9B2) else SpotifySubtle,
+                        color = if (checked) accent else SpotifySubtle,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
