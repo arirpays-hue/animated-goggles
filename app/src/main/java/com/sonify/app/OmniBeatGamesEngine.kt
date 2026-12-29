@@ -3,7 +3,10 @@ package com.sonify.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import android.webkit.WebResourceResponse
 import kotlinx.coroutines.CancellationException
@@ -33,7 +36,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 // =====================================================================
-// OMNIBEAT GAMES CLOUD ENGINE — BRIDGE, MODELS, CATALOG, STREAM & OFFLINE ZIP
+// OMNIBEAT GAMES CLOUD ENGINE — BRIDGE, NETWORK, MODELS, STREAM & OFFLINE ZIP
 // =====================================================================
 
 object OmniBeatGamesBridge {
@@ -46,6 +49,25 @@ object OmniBeatGamesBridge {
 
     fun close() {
         _showGamesHub.value = false
+    }
+}
+
+object OmniBeatGamesNetwork {
+    fun isOnline(context: Context): Boolean {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                hasInternet && validated
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        }.getOrDefault(false)
     }
 }
 
@@ -93,7 +115,6 @@ data class CloudGameItem(
     fun displayDesc(isEn: Boolean): String = if (isEn && descriptionEn.isNotBlank()) descriptionEn else description
     val sizeLabel: String
         get() = when {
-            isBuiltInNative -> "מובנה"
             sizeMb >= 1.0 -> String.format(Locale.US, "%.1f MB", sizeMb)
             sizeMb > 0.0 -> String.format(Locale.US, "%.0f KB", sizeMb * 1024.0)
             else -> ""
@@ -132,114 +153,13 @@ object OmniBeatGamesStore {
     private const val KEY_ACTIVE_SOURCE = "active_source_id"
     private const val KEY_OFFLINE_GAMES = "offline_games_json"
     private const val KEY_LIKED_IDS = "liked_game_ids"
-    private const val KEY_RECENT_IDS = "recent_game_ids"
     private const val KEY_BEST_SCORES = "best_scores_json"
     private const val KEY_CACHED_CATALOG = "cached_catalog_json"
 
-    // Replace with your GitHub Pages URL once deployed (or add it directly inside the app's Sources dialog!)
     const val DEFAULT_GAMES_CATALOG_URL = "https://arirpays-hue.github.io/verbose-rotary-phone/catalog.json"
 
     @Volatile
     private var loaded = false
-
-    val builtInNativeGames: List<CloudGameItem> = listOf(
-        CloudGameItem(
-            id = "native_chess_3d",
-            title = "שחמט 3D מלכותי",
-            titleEn = "3D Royal Chess",
-            description = "כלי שיש תלת-ממדיים, לוח פרספקטיבה, מנוע AI רב-דרגות ומשחק ל-2 שחקנים.",
-            descriptionEn = "Sculpted 3D marble pieces, tabletop perspective board, Grandmaster AI & 2-Player.",
-            category = "לוח 3D",
-            version = "3.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.CHESS,
-            accentHex = 0xFFE5BE72L
-        ),
-        CloudGameItem(
-            id = "native_checkers_3d",
-            title = "דמקה 3D",
-            titleEn = "3D Royal Checkers",
-            description = "דמקה תלת-ממדית עם הכתרת מלכה, אכילות שרשרת, AI חכם ו-2 שחקנים.",
-            descriptionEn = "3D marble checkers with crowned kings, multi-jumps, smart AI & 2-Player.",
-            category = "לוח 3D",
-            version = "3.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.CHECKERS,
-            accentHex = 0xFFD97706L
-        ),
-        CloudGameItem(
-            id = "native_backgammon_3d",
-            title = "שש-בש 3D",
-            titleEn = "3D Royal Backgammon",
-            description = "לוח עץ אגוז, אנימציית קוביות תלת-ממדית, חוקי מארס, AI חכם ו-2 שחקנים.",
-            descriptionEn = "Walnut & marble 3D backgammon with tumbling dice physics, Mars rules & AI.",
-            category = "לוח 3D",
-            version = "3.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.BACKGAMMON,
-            accentHex = 0xFFB45309L
-        ),
-        CloudGameItem(
-            id = "native_connect4_3d",
-            title = "4 בשורה 3D",
-            titleEn = "3D Connect Four",
-            description = "לוח כחול תלת-ממדי עם דיסקיות בפיזיקת נפילה אמיתית, AI או 2 שחקנים.",
-            descriptionEn = "3D board with glossy red & yellow discs, bounce physics, smart AI & 2-Player.",
-            category = "לוח 3D",
-            version = "3.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.CONNECT4,
-            accentHex = 0xFF3B82F6L
-        ),
-        CloudGameItem(
-            id = "native_pacman_3d",
-            title = "פקמן 3D • 5,000 שלבים",
-            titleEn = "Pac-Man 3D • 5,000 Stages",
-            description = "10 סוגי רוחות רפאים, קרבות בוס כל 5 שלבים, טורבו פאזה וקומבו.",
-            descriptionEn = "10 ghost classes, boss battles every 5 stages, phase dash & combos.",
-            category = "ארקייד",
-            version = "5.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.PACMAN,
-            accentHex = 0xFFFFD54FL
-        ),
-        CloudGameItem(
-            id = "native_battleship_hd",
-            title = "הטבעת ספינות HD",
-            titleEn = "Naval Warfare HD",
-            description = "12 זירות ים, טילים, מוקשים ימיים, מטוסים, לוויין ו-5,000 קרבות.",
-            descriptionEn = "12 ocean theaters, cruise missiles, torpedoes, jets & 5,000 naval battles.",
-            category = "אקשן",
-            version = "5.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.BATTLESHIP,
-            accentHex = 0xFF00B8D4L
-        ),
-        CloudGameItem(
-            id = "native_minesweeper",
-            title = "שולה מוקשים קוונטי",
-            titleEn = "Quantum Minesweeper",
-            description = "לוח זכוכית תלת-ממדי, פתיחה בטוחה תמיד, סורק לייזר ו-5,000 לוחות.",
-            descriptionEn = "3D obsidian-glass grids, safe first tap, quantum scanner & 5,000 levels.",
-            category = "פאזל",
-            version = "5.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.MINESWEEPER,
-            accentHex = 0xFFFF5286L
-        ),
-        CloudGameItem(
-            id = "native_brick_breaker",
-            title = "שובר לבנים ניאון",
-            titleEn = "Neon Brick Breaker",
-            description = "כדורי אש, ריבוי כדורים, לבנים מתפוצצות ו-5,000 מבנים.",
-            descriptionEn = "Fireballs, multi-ball frenzy, plasma bricks & 5,000 formations.",
-            category = "ארקייד",
-            version = "5.0",
-            isBuiltInNative = true,
-            nativeTarget = SearchSecretTarget.BRICK_BREAKER,
-            accentHex = 0xFFC084FCL
-        )
-    )
 
     private val _sources = MutableStateFlow<List<GameSourceSite>>(emptyList())
     val sources: StateFlow<List<GameSourceSite>> = _sources.asStateFlow()
@@ -318,7 +238,7 @@ object OmniBeatGamesStore {
     fun addOrUpdateSource(context: Context, nameInput: String, rawUrl: String): GameSourceSite? {
         ensureLoaded(context)
         val normalized = normalizeCatalogUrl(rawUrl)
-        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(normalized)) return null
+        if (!OmniBeatGameDownloadManager.isSafeGameUrl(normalized)) return null
         val host = runCatching { Uri.parse(normalized).host.orEmpty().removePrefix("www.") }.getOrDefault("Games Cloud")
         val finalName = nameInput.trim().ifBlank { host }
         val existing = _sources.value.firstOrNull { it.catalogUrl.equals(normalized, ignoreCase = true) }
@@ -544,6 +464,7 @@ object OmniBeatGamesRepository {
     suspend fun fetchCatalog(context: Context, source: GameSourceSite): Result<List<CloudGameItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (!OmniBeatGamesNetwork.isOnline(context)) error("No internet connection")
                 val sep = if (source.catalogUrl.contains("?")) "&" else "?"
                 val req = Request.Builder()
                     .url("${source.catalogUrl}${sep}t=${System.currentTimeMillis()}")
@@ -614,7 +535,8 @@ object OmniBeatGamesRepository {
             }
         }
 
-        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(clean)) return@withContext null
+        if (!OmniBeatGamesNetwork.isOnline(context)) return@withContext null
+        if (!OmniBeatGameDownloadManager.isSafeGameUrl(clean)) return@withContext null
         runCatching {
             val req = Request.Builder().url(clean).build()
             httpClient.newCall(req).execute().use { resp ->
@@ -653,6 +575,31 @@ object OmniBeatGamesRepository {
 object OmniBeatGameDownloadManager {
     const val OFFLINE_VIRTUAL_HOST = "omnibeat-offline.local"
 
+    private val BLOCKED_GAME_EXEC_EXTENSIONS = listOf(
+        ".apk", ".apks", ".xapk", ".aab", ".dex", ".odex", ".vdex", ".jar",
+        ".so", ".elf", ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".scr",
+        ".pif", ".vbs", ".vbe", ".ps1", ".sh", ".bash", ".dmg", ".pkg", ".deb",
+        ".rpm", ".crx", ".xpi", ".hta", ".lnk", ".dll", ".sys"
+    )
+
+    /**
+     * Dedicated public URL validator for Games Hub that permits .zip bundles, HTML5 pages,
+     * sprites, and audio assets while blocking loopback/private hosts and executable payloads.
+     */
+    fun isSafeGameUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.length !in 10..6144) return false
+        if (clean.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+        val pathNoQuery = clean.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+        if (BLOCKED_GAME_EXEC_EXTENSIONS.any { pathNoQuery.endsWith(it) }) return false
+        val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        val host = parsed.host.orEmpty().trim().lowercase(Locale.US).trim('[', ']')
+        if (host.isBlank() || !host.contains('.')) return false
+        if (OmniBeatSecurityGuard.isPrivateOrLoopbackHost(host)) return false
+        return true
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val dlClient: OkHttpClient = OkHttpClient.Builder()
@@ -678,14 +625,18 @@ object OmniBeatGameDownloadManager {
 
     fun startOfflineDownload(context: Context, game: CloudGameItem, isEn: Boolean = false) {
         if (game.isBuiltInNative) return
+        val appCtx = context.applicationContext
+        if (!OmniBeatGamesNetwork.isOnline(appCtx)) {
+            _lastNotice.value = if (isEn) "No internet connection to download ${game.displayTitle(true)}" else "אין חיבור לאינטרנט להורדת ${game.title}"
+            return
+        }
         val downloadUrl = game.offlineZipUrl.ifBlank { game.playUrl }.trim()
-        if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(downloadUrl)) {
-            _lastNotice.value = if (isEn) "Invalid download URL for ${game.title}" else "קישור ההורדה של ${game.title} אינו תקין"
+        if (!isSafeGameUrl(downloadUrl)) {
+            _lastNotice.value = if (isEn) "Invalid download URL for ${game.displayTitle(true)}" else "קישור ההורדה של ${game.title} אינו תקין"
             return
         }
         jobs.remove(game.id)?.cancel()
 
-        val appCtx = context.applicationContext
         val isZipBundle = game.offlineZipUrl.isNotBlank() || downloadUrl.substringBefore('?').endsWith(".zip", true)
         val safeFolder = game.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "game_${game.id.hashCode()}" }
 
@@ -697,7 +648,11 @@ object OmniBeatGameDownloadManager {
                 val finalDir = File(baseRoot, safeFolder)
                 val tempArchive = File(appCtx.cacheDir, "${safeFolder}_dl.tmp")
 
-                val req = Request.Builder().url(downloadUrl).build()
+                val sep = if (downloadUrl.contains("?")) "&" else "?"
+                val req = Request.Builder()
+                    .url("${downloadUrl}${sep}v=${Uri.encode(game.version)}")
+                    .header("Cache-Control", "no-cache")
+                    .build()
                 dlClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val body = resp.body ?: error("Empty response")
@@ -725,7 +680,7 @@ object OmniBeatGameDownloadManager {
                     }
                 }
 
-                updateProgress(game.id, game.displayTitle(isEn), 90, if (isEn) "Installing offline..." else "פורס ומתקין לאופליין...")
+                updateProgress(game.id, game.displayTitle(isEn), 88, if (isEn) "Installing offline..." else "פורס ומתקין לאופליין...")
                 val entryRelPath = if (isZipBundle) {
                     extractZipSafely(tempArchive, stagingDir)
                 } else {
@@ -734,7 +689,7 @@ object OmniBeatGameDownloadManager {
                 }
                 runCatching { tempArchive.delete() }
 
-                // Download any streamed external SFX listed in sounds.json so offline play has 100% real audio!
+                // Download external streamed SFX listed in sounds.json so offline play has 100% real audio!
                 downloadExternalSoundsIfManifestExists(stagingDir, game, isEn)
 
                 // Atomic swap into final folder
@@ -787,7 +742,12 @@ object OmniBeatGameDownloadManager {
             while (true) {
                 val entry = zis.nextEntry ?: break
                 val rawName = entry.name.replace('\\', '/').trimStart('/')
-                if (rawName.isBlank() || rawName.startsWith("__MACOSX/") || rawName.contains("..")) {
+                val lowerName = rawName.lowercase(Locale.US)
+                if (rawName.isBlank() ||
+                    rawName.startsWith("__MACOSX/") ||
+                    rawName.contains("..") ||
+                    BLOCKED_GAME_EXEC_EXTENSIONS.any { lowerName.endsWith(it) }
+                ) {
                     zis.closeEntry()
                     continue
                 }
@@ -855,7 +815,7 @@ object OmniBeatGameDownloadManager {
             outFile.parentFile?.mkdirs()
             for (uIdx in 0 until urlsArr.length()) {
                 val url = urlsArr.optString(uIdx).trim()
-                if (!OmniBeatSecurityGuard.isSafePublicHttpUrl(url)) continue
+                if (!isSafeGameUrl(url)) continue
                 val ok = runCatching {
                     val req = Request.Builder().url(url).build()
                     dlClient.newCall(req).execute().use { resp ->
