@@ -450,6 +450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         BrowseCategory("דוקומנטרי", "Documentary", "פודקאסט ישראלי דוקומנטרי פשע אמיתי", 0xFF7D4B32, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("לימודי", "Educational", "פודקאסט ישראלי מדע היסטוריה ידע", 0xFF3E7B8C, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("מוזיקה ישראלית", "Israeli", "מוזיקה ישראלית חדשה", 0xFF0D73EC, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("משחקים", "Games", "games", 0xFF6366F1, "תוכן וגילוי", "Content & Discovery"),
 
         BrowseCategory("פופ", "Pop", "pop hits", 0xFF477D95, "ז'אנרים", "Genres"),
         BrowseCategory("היפ-הופ", "Hip-Hop", "hip hop rap", 0xFF4B7F9E, "ז'אנרים", "Genres"),
