@@ -2492,10 +2492,19 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     group = "תוכן וגילוי",
                     groupEn = "Content & Discovery"
                 )
+                val gamesCategoryCard = BrowseCategory(
+                    title = "משחקים",
+                    titleEn = "Games",
+                    query = "games",
+                    colorHex = 0xFF6366F1L,
+                    group = "תוכן וגילוי",
+                    groupEn = "Content & Discovery"
+                )
                 val baseRemaining = vm.browseCategories.drop(6)
                 val remaining = baseRemaining.toMutableList().apply {
                     val hasMovies = any { it.titleEn.equals("Movies", ignoreCase = true) || it.title == "סרטים" }
                     val hasSeries = any { it.titleEn.equals("Series", ignoreCase = true) || it.title == "סדרות" }
+                    val hasGames = any { it.titleEn.equals("Games", ignoreCase = true) || it.title == "משחקים" }
                     if (!hasMovies) {
                         val insertIdx = indexOfLast {
                             it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
@@ -2515,6 +2524,18 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             else add(0, seriesCategoryCard)
                         }
                     }
+                    if (!hasGames) {
+                        val seriesIdx = indexOfFirst { it.titleEn.equals("Series", ignoreCase = true) || it.title == "סדרות" }
+                        if (seriesIdx >= 0) {
+                            add(seriesIdx + 1, gamesCategoryCard)
+                        } else {
+                            val insertIdx = indexOfLast {
+                                it.group == "תוכן וגילוי" || it.groupEn.equals("Content & Discovery", ignoreCase = true)
+                            }
+                            if (insertIdx >= 0) add(insertIdx + 1, gamesCategoryCard)
+                            else add(0, gamesCategoryCard)
+                        }
+                    }
                 }
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
                 grouped.forEach { (groupTitle, categories) ->
@@ -2526,14 +2547,19 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             rowPair.forEach { cat ->
                                 val isMoviesCat = cat.titleEn.equals("Movies", ignoreCase = true) || cat.title == "סרטים"
                                 val isSeriesCat = cat.titleEn.equals("Series", ignoreCase = true) || cat.title == "סדרות"
-                                if (isSeriesCat) {
-                                    SeriesCategoryCard(
+                                val isGamesCat = cat.titleEn.equals("Games", ignoreCase = true) || cat.title == "משחקים"
+                                when {
+                                    isSeriesCat -> SeriesCategoryCard(
                                         title = if (isEn) "Series" else "סדרות",
                                         onClick = { OmniBeatSeriesBridge.open() },
                                         modifier = Modifier.weight(1f)
                                     )
-                                } else {
-                                    DesignedCategoryCard(
+                                    isGamesCat -> GamesCategoryCard(
+                                        title = if (isEn) "Games" else "משחקים",
+                                        onClick = { OmniBeatGamesBridge.open() },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    else -> DesignedCategoryCard(
                                         category = cat,
                                         isEn = isEn,
                                         onClick = {
@@ -2570,6 +2596,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
     ComedyClubHost(vm = vm, state = state, hostTag = "search")
     MemesHubHost(vm = vm, state = state, hostTag = "search")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "search")
+    OmniBeatGamesHubHost(vm = vm, state = state, hostTag = "search")
 }
 
 @Composable
@@ -7251,6 +7278,88 @@ private fun SeriesCategoryCard(
                     cap = StrokeCap.Round
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GamesCategoryCard(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .height(110.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF7C3AED), // Electric Violet
+                        Color(0xFF3B82F6), // Vivid Cobalt
+                        Color(0xFF0A1430)  // Deep Obsidian Navy
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color(0x9938E8FF),
+                        Color(0x33FFFFFF),
+                        Color(0x227C3AED)
+                    )
+                ),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x4A38E8FF), Color.Transparent),
+                    center = Offset(size.width * 0.16f, size.height * 0.22f),
+                    radius = size.width * 0.56f
+                ),
+                radius = size.width * 0.56f,
+                center = Offset(size.width * 0.16f, size.height * 0.22f)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.08f),
+                radius = size.height * 0.34f,
+                center = Offset(size.width * 0.24f, size.height * 0.86f)
+            )
+        }
+
+        Text(
+            text = title,
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 16.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp)
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x5209112A))
+                .border(1.dp, Color(0x6638E8FF), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SportsEsports,
+                contentDescription = title,
+                tint = Color(0xFF7CEEFF),
+                modifier = Modifier.size(25.dp)
+            )
         }
     }
 }
