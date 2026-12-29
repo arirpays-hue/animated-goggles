@@ -480,41 +480,52 @@ fun TrackRowItem(
     val latestOnSwipeQueue by rememberUpdatedState(onSwipeQueue)
     val latestOnRemoveFromQueue by rememberUpdatedState(onSwipeRemoveFromQueue)
     val latestIsInQueue by rememberUpdatedState(isInQueue)
+    val latestIsLiked by rememberUpdatedState(isLiked)
     val latestOnLikeClick by rememberUpdatedState(onLikeClick)
     val latestOnDownloadClick by rememberUpdatedState(onDownloadClick)
     val latestOnSwipeSnooze by rememberUpdatedState(onSwipeSnooze)
 
-    val activeQueueHoldDir = when {
-        isSwipingHoriz && rawSwipePx >= swipeTriggerPx &&
-            uxPrefs.swipeRightAction == TrackSwipeAction.ADD_TO_QUEUE &&
-            isInQueue && onSwipeRemoveFromQueue != null -> 1
-        isSwipingHoriz && rawSwipePx <= -swipeTriggerPx &&
-            uxPrefs.swipeLeftAction == TrackSwipeAction.ADD_TO_QUEUE &&
-            isInQueue && onSwipeRemoveFromQueue != null -> -1
+    val activeHoldRemoveDir = when {
+        isSwipingHoriz && rawSwipePx >= swipeTriggerPx && (
+            (uxPrefs.swipeRightAction == TrackSwipeAction.ADD_TO_QUEUE && isInQueue && onSwipeRemoveFromQueue != null) ||
+                (uxPrefs.swipeRightAction == TrackSwipeAction.TOGGLE_LIKE && isLiked && onLikeClick != null)
+            ) -> 1
+        isSwipingHoriz && rawSwipePx <= -swipeTriggerPx && (
+            (uxPrefs.swipeLeftAction == TrackSwipeAction.ADD_TO_QUEUE && isInQueue && onSwipeRemoveFromQueue != null) ||
+                (uxPrefs.swipeLeftAction == TrackSwipeAction.TOGGLE_LIKE && isLiked && onLikeClick != null)
+            ) -> -1
         else -> 0
     }
 
-    LaunchedEffect(activeQueueHoldDir, track.id) {
-        if (activeQueueHoldDir == 0) {
+    LaunchedEffect(activeHoldRemoveDir, track.id) {
+        if (activeHoldRemoveDir == 0) {
             holdRemoveArmed = false
             return@LaunchedEffect
         }
-        delay(550L)
+        delay(650L)
         holdRemoveArmed = true
         rowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
-    fun executeSwipeAction(action: TrackSwipeAction, removeFromQueueInstead: Boolean = false) {
+    fun executeSwipeAction(action: TrackSwipeAction, removeInstead: Boolean = false) {
         when (action) {
             TrackSwipeAction.NONE -> Unit
             TrackSwipeAction.ADD_TO_QUEUE -> {
-                if (removeFromQueueInstead && latestIsInQueue && latestOnRemoveFromQueue != null) {
+                if (removeInstead && latestIsInQueue && latestOnRemoveFromQueue != null) {
                     latestOnRemoveFromQueue?.invoke()
                 } else {
                     latestOnSwipeQueue?.invoke()
                 }
             }
-            TrackSwipeAction.TOGGLE_LIKE -> latestOnLikeClick?.invoke()
+            TrackSwipeAction.TOGGLE_LIKE -> {
+                // Quick swipe ONLY adds to Liked Songs (never alternates back and forth!);
+                // Removing an already-liked song requires holding the swipe open until red "Remove" arms.
+                if (!latestIsLiked) {
+                    latestOnLikeClick?.invoke()
+                } else if (removeInstead) {
+                    latestOnLikeClick?.invoke()
+                }
+            }
             TrackSwipeAction.DOWNLOAD_OFFLINE -> if (!isLocal) latestOnDownloadClick()
             TrackSwipeAction.SNOOZE_30D -> latestOnSwipeSnooze?.invoke()
         }
@@ -537,9 +548,9 @@ fun TrackRowItem(
                     holdRemoveArmed = false
                     rawSwipePx = 0f
                     if (committed >= swipeTriggerPx) {
-                        executeSwipeAction(uxPrefs.swipeRightAction, removeFromQueueInstead = shouldRemove)
+                        executeSwipeAction(uxPrefs.swipeRightAction, removeInstead = shouldRemove)
                     } else if (committed <= -swipeTriggerPx) {
-                        executeSwipeAction(uxPrefs.swipeLeftAction, removeFromQueueInstead = shouldRemove)
+                        executeSwipeAction(uxPrefs.swipeLeftAction, removeInstead = shouldRemove)
                     }
                 },
                 onDragCancel = {
@@ -556,7 +567,9 @@ fun TrackRowItem(
             val activeAction = if (displaySwipePx > 0f) uxPrefs.swipeRightAction else uxPrefs.swipeLeftAction
             if (activeAction != TrackSwipeAction.NONE) {
                 val isQueueRemoveVisual = activeAction == TrackSwipeAction.ADD_TO_QUEUE && holdRemoveArmed
-                val isDestructive = activeAction == TrackSwipeAction.SNOOZE_30D || isQueueRemoveVisual
+                val isLikeRemoveVisual = activeAction == TrackSwipeAction.TOGGLE_LIKE && isLiked && holdRemoveArmed
+                val isAlreadyLikedSafe = activeAction == TrackSwipeAction.TOGGLE_LIKE && isLiked && !holdRemoveArmed
+                val isDestructive = activeAction == TrackSwipeAction.SNOOZE_30D || isQueueRemoveVisual || isLikeRemoveVisual
                 val revealOnLeftEdge = displaySwipePx > 0f
                 val revealAlign = if (isRtlLayout) {
                     if (revealOnLeftEdge) Alignment.CenterEnd else Alignment.CenterStart
@@ -578,23 +591,42 @@ fun TrackRowItem(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = if (isQueueRemoveVisual) Icons.Rounded.RemoveCircleOutline else activeAction.icon,
+                            imageVector = when {
+                                isQueueRemoveVisual || isLikeRemoveVisual -> Icons.Rounded.RemoveCircleOutline
+                                isAlreadyLikedSafe -> Icons.Rounded.Check
+                                else -> activeAction.icon
+                            },
                             contentDescription = null,
                             tint = if (isDestructive) Color(0xFFFF8A80) else lgAccent(),
                             modifier = Modifier.size(22.dp)
                         )
-                        if (activeAction == TrackSwipeAction.ADD_TO_QUEUE && isInQueue) {
-                            Text(
-                                text = if (isQueueRemoveVisual) {
-                                    if (isRtlLayout) "הסר" else "Remove"
-                                } else {
-                                    "+1"
-                                },
-                                color = if (isQueueRemoveVisual) Color(0xFFFF8A80) else lgAccent(),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
-                            )
+                        when {
+                            activeAction == TrackSwipeAction.ADD_TO_QUEUE && isInQueue -> {
+                                Text(
+                                    text = if (isQueueRemoveVisual) {
+                                        if (isRtlLayout) "הסר" else "Remove"
+                                    } else {
+                                        "+1"
+                                    },
+                                    color = if (isQueueRemoveVisual) Color(0xFFFF8A80) else lgAccent(),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                            activeAction == TrackSwipeAction.TOGGLE_LIKE && isLiked -> {
+                                Text(
+                                    text = if (isLikeRemoveVisual) {
+                                        if (isRtlLayout) "הסר" else "Remove"
+                                    } else {
+                                        if (isRtlLayout) "באהובים ✓" else "Liked ✓"
+                                    },
+                                    color = if (isLikeRemoveVisual) Color(0xFFFF8A80) else lgAccent(),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
