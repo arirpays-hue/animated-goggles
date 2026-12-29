@@ -1,3 +1,4 @@
+// OmniBeat Games Hub & Fullscreen Web Player (v2.2)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -10,13 +11,13 @@ import android.os.Build
 import android.os.Message
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.view.Gravity
 import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
@@ -68,7 +71,6 @@ private enum class GamesHubTab(val labelHe: String, val labelEn: String) {
     ALL("הכל", "All"),
     CLOUD("מהאתר", "Cloud"),
     OFFLINE("אופליין", "Offline"),
-    BUILT_IN("3D מובנים", "Built-in"),
     LIKED("אהובים", "Favorites");
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
@@ -116,7 +118,7 @@ private fun GameCoverImage(
 }
 
 // =====================================================================
-// 1. OMNIBEAT GAMES HUB SCREEN (Cloud Streaming + Offline Downloads + Built-in 3D)
+// 1. OMNIBEAT GAMES HUB SCREEN (Cloud Streaming + Offline Downloads Only)
 // =====================================================================
 @Composable
 fun OmniBeatGamesHubScreen(
@@ -159,9 +161,8 @@ fun OmniBeatGamesHubScreen(
     var pendingDeleteRecord by remember { mutableStateOf<OfflineGameRecord?>(null) }
     var transientBanner by remember { mutableStateOf<String?>(null) }
 
-    // Active Launch States
+    // Active Web Game Player State
     var activeWebGame by remember { mutableStateOf<Pair<CloudGameItem, OfflineGameRecord?>?>(null) }
-    var activeNativeTarget by remember { mutableStateOf<SearchSecretTarget?>(null) }
 
     LaunchedEffect(activeWebGame == null) {
         if (activeWebGame == null) {
@@ -194,11 +195,11 @@ fun OmniBeatGamesHubScreen(
             cloudError = null
             val res = OmniBeatGamesRepository.fetchCatalog(context, src)
             isLoadingCloud = false
-            res.onFailure { err ->
+            res.onFailure {
                 cloudError = if (isEn) {
-                    "Could not reach ${src.name} (${err.message}). Showing offline & built-in games."
+                    "Offline mode: only downloaded games can be played without internet."
                 } else {
-                    "לא הצלחנו להתחבר אל ${src.name}. משחקים שהורדת לאופליין והמשחקים המובנים זמינים כרגיל."
+                    "אין חיבור לאינטרנט — רק משחקים שהורדת לאופליין ניתנים להפעלה כרגע."
                 }
             }
         }
@@ -209,16 +210,24 @@ fun OmniBeatGamesHubScreen(
     }
 
     fun launchGame(game: CloudGameItem, forceOnline: Boolean = false) {
-        selectedPreviewGame = null
-        if (game.isBuiltInNative && game.nativeTarget != null) {
-            activeNativeTarget = game.nativeTarget
-            return
-        }
         val offlineRec = if (forceOnline) null else OmniBeatGamesStore.getOfflineRecord(game.id)
-        if (offlineRec == null && game.playUrl.isBlank()) {
-            transientBanner = if (isEn) "No stream URL available for this game" else "אין קישור הזרמה זמין למשחק זה"
-            return
+        if (offlineRec == null) {
+            if (!OmniBeatGamesNetwork.isOnline(context)) {
+                selectedPreviewGame = null
+                transientBanner = if (isEn) {
+                    "No internet connection — download this game to play offline."
+                } else {
+                    "אין חיבור לאינטרנט — הורד את המשחק לאופליין כדי לשחק ללא רשת."
+                }
+                return
+            }
+            if (game.playUrl.isBlank()) {
+                selectedPreviewGame = null
+                transientBanner = if (isEn) "No stream URL available for this game" else "אין קישור הזרמה זמין למשחק זה"
+                return
+            }
         }
+        selectedPreviewGame = null
         onPauseMusicIfPlaying()
         activeWebGame = game to offlineRec
     }
@@ -249,11 +258,12 @@ fun OmniBeatGamesHubScreen(
         return
     }
 
-    // Merge all games: Cloud games + any offline games whose source isn't currently loaded + built-in 3D games
+    // Only portal cloud games + downloaded offline games (Search Easter Egg games are excluded!)
     val combinedGames = remember(cloudGames, offlineGames) {
-        val cloudIds = cloudGames.map { it.id }.toSet()
-        val extraOffline = offlineGames.map { it.game }.filterNot { it.id in cloudIds }
-        cloudGames + extraOffline + OmniBeatGamesStore.builtInNativeGames
+        val cloudNonNative = cloudGames.filterNot { it.isBuiltInNative }
+        val cloudIds = cloudNonNative.map { it.id }.toSet()
+        val extraOffline = offlineGames.map { it.game }.filterNot { it.isBuiltInNative || it.id in cloudIds }
+        cloudNonNative + extraOffline
     }
 
     val categories = remember(combinedGames) {
@@ -266,9 +276,8 @@ fun OmniBeatGamesHubScreen(
         combinedGames.filter { g ->
             val tabOk = when (activeTab) {
                 GamesHubTab.ALL -> true
-                GamesHubTab.CLOUD -> !g.isBuiltInNative
+                GamesHubTab.CLOUD -> g.id !in offlineIds || g.playUrl.isNotBlank()
                 GamesHubTab.OFFLINE -> g.id in offlineIds
-                GamesHubTab.BUILT_IN -> g.isBuiltInNative
                 GamesHubTab.LIKED -> g.id in likedIds
             }
             val catOk = selectedCategory == "הכל" || g.category == selectedCategory
@@ -286,6 +295,7 @@ fun OmniBeatGamesHubScreen(
             .fillMaxSize()
             .background(SpotifyBlack)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Bar
@@ -354,14 +364,13 @@ fun OmniBeatGamesHubScreen(
                     val count = when (tab) {
                         GamesHubTab.OFFLINE -> offlineGames.size + activeDownloads.size
                         GamesHubTab.CLOUD -> cloudGames.size
-                        GamesHubTab.LIKED -> likedIds.size
+                        GamesHubTab.LIKED -> likedIds.count { id -> combinedGames.any { it.id == id } }
                         else -> 0
                     }
                     val icon = when (tab) {
                         GamesHubTab.ALL -> Icons.Rounded.SportsEsports
                         GamesHubTab.CLOUD -> Icons.Rounded.Cloud
                         GamesHubTab.OFFLINE -> Icons.Rounded.DownloadDone
-                        GamesHubTab.BUILT_IN -> Icons.Rounded.AutoAwesome
                         GamesHubTab.LIKED -> Icons.Rounded.Favorite
                     }
                     Row(
@@ -381,7 +390,7 @@ fun OmniBeatGamesHubScreen(
                             null,
                             tint = when {
                                 sel && !lg.isActive -> onAccent
-                                tab == GamesHubTab.LIKED && likedIds.isNotEmpty() -> Color(0xFFFF4D9E)
+                                tab == GamesHubTab.LIKED && count > 0 -> Color(0xFFFF4D9E)
                                 sel -> accent
                                 else -> SpotifySubtle
                             },
@@ -420,28 +429,30 @@ fun OmniBeatGamesHubScreen(
             }
 
             // Category Pills
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(categories, key = { "gcat_$it" }) { cat ->
-                    val sel = selectedCategory == cat
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .then(
-                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
-                                else Modifier.background(if (sel) accent else SpotifyCard)
+            if (categories.size > 1) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(categories, key = { "gcat_$it" }) { cat ->
+                        val sel = selectedCategory == cat
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.background(if (sel) accent else SpotifyCard)
+                                )
+                                .clickable { selectedCategory = cat }
+                                .padding(horizontal = 13.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (cat == "הכל" && isEn) "All" else cat,
+                                color = if (sel && !lg.isActive) onAccent else SpotifyWhite,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium
                             )
-                            .clickable { selectedCategory = cat }
-                            .padding(horizontal = 13.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (cat == "הכל" && isEn) "All" else cat,
-                            color = if (sel && !lg.isActive) onAccent else SpotifyWhite,
-                            fontSize = 12.sp,
-                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium
-                        )
+                        }
                     }
                 }
             }
@@ -449,7 +460,7 @@ fun OmniBeatGamesHubScreen(
             // Main Feed
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 115.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Connect Website Banner if no cloud site added yet
@@ -604,7 +615,7 @@ fun OmniBeatGamesHubScreen(
                                     GamesHubTab.OFFLINE -> if (isEn) "No downloaded offline games yet." else "עדיין לא הורדת משחקים לאופליין."
                                     GamesHubTab.CLOUD -> if (isEn) "Connect your games website to see uploaded games." else "חבר את אתר המשחקים שלך או העלה משחק חדש בפאנל הניהול."
                                     GamesHubTab.LIKED -> if (isEn) "No favorite games yet." else "עדיין לא סימנת משחקים אהובים."
-                                    else -> if (isEn) "No matching games found." else "לא נמצאו משחקים תואמים."
+                                    else -> if (isEn) "No games found yet. Upload games in your admin panel." else "אין עדיין משחקים להצגה. העלה משחקים בפאנל הניהול שלך."
                                 },
                                 color = SpotifySubtle,
                                 fontSize = 13.5.sp,
@@ -626,7 +637,7 @@ fun OmniBeatGamesHubScreen(
                                 val isLiked = game.id in likedIds
                                 val bestScore = bestScores[game.id] ?: 0
                                 val isDownloading = activeDownloads.containsKey(game.id)
-                                val hasUpdate = offRec != null && !game.isBuiltInNative && offRec.installedVersion != game.version
+                                val hasUpdate = offRec != null && offRec.installedVersion != game.version
                                 GameCatalogCard(
                                     game = game,
                                     isLiked = isLiked,
@@ -653,8 +664,7 @@ fun OmniBeatGamesHubScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 22.dp)
+                .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -680,7 +690,7 @@ fun OmniBeatGamesHubScreen(
         val dlProg = activeDownloads[game.id]
         val isLiked = game.id in likedIds
         val bestScore = bestScores[game.id] ?: 0
-        val hasUpdate = offRec != null && !game.isBuiltInNative && offRec.installedVersion != game.version
+        val hasUpdate = offRec != null && offRec.installedVersion != game.version
 
         ModalBottomSheet(
             onDismissRequest = { selectedPreviewGame = null },
@@ -759,36 +769,34 @@ fun OmniBeatGamesHubScreen(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(21.dp))
                         Spacer(Modifier.width(4.dp))
-                        val playLbl = when {
-                            game.isBuiltInNative -> if (isEn) "Play 3D" else "שחק עכשיו"
-                            offRec != null -> if (isEn) "Play Offline" else "שחק אופליין"
-                            else -> if (isEn) "Stream & Play" else "שחק בהזרמה"
+                        val playLbl = if (offRec != null) {
+                            if (isEn) "Play Offline" else "שחק אופליין"
+                        } else {
+                            if (isEn) "Stream & Play" else "שחק בהזרמה"
                         }
                         Text(playLbl, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                     }
 
-                    if (!game.isBuiltInNative) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(if (offRec != null) accent.copy(alpha = 0.22f) else SpotifyCard)
-                                .clickable {
-                                    when {
-                                        dlProg != null -> OmniBeatGameDownloadManager.cancelDownload(game.id)
-                                        hasUpdate -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
-                                        offRec != null -> pendingDeleteRecord = offRec
-                                        else -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            when {
-                                dlProg != null -> CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(22.dp))
-                                hasUpdate -> Icon(Icons.Rounded.Refresh, "Update", tint = accent, modifier = Modifier.size(22.dp))
-                                offRec != null -> Icon(Icons.Rounded.DownloadDone, "Delete offline", tint = accent, modifier = Modifier.size(22.dp))
-                                else -> Icon(Icons.Rounded.Download, "Download offline", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
-                            }
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (offRec != null) accent.copy(alpha = 0.22f) else SpotifyCard)
+                            .clickable {
+                                when {
+                                    dlProg != null -> OmniBeatGameDownloadManager.cancelDownload(game.id)
+                                    hasUpdate -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
+                                    offRec != null -> pendingDeleteRecord = offRec
+                                    else -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            dlProg != null -> CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(22.dp))
+                            hasUpdate -> Icon(Icons.Rounded.Refresh, "Update", tint = accent, modifier = Modifier.size(22.dp))
+                            offRec != null -> Icon(Icons.Rounded.DownloadDone, "Delete offline", tint = accent, modifier = Modifier.size(22.dp))
+                            else -> Icon(Icons.Rounded.Download, "Download offline", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                         }
                     }
 
@@ -804,54 +812,52 @@ fun OmniBeatGamesHubScreen(
                     }
                 }
 
-                // Secondary controls for cloud games (Offline status / Update / Stream Online)
-                if (!game.isBuiltInNative) {
-                    if (offRec != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (hasUpdate) {
-                                    if (isEn) "Update available (v${offRec.installedVersion} → v${game.version})"
-                                    else "זמין עדכון חדש (v${offRec.installedVersion} ← v${game.version})"
-                                } else {
-                                    if (isEn) "Saved offline (${offRec.sizeLabel})" else "שמור לאופליין במכשיר (${offRec.sizeLabel})"
-                                },
-                                color = accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (hasUpdate) {
-                                    TextButton(onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) }) {
-                                        Text(if (isEn) "Update" else "עדכן", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                                    }
+                // Secondary controls (Offline status / Update / Stream Online)
+                if (offRec != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (hasUpdate) {
+                                if (isEn) "Update available (v${offRec.installedVersion} → v${game.version})"
+                                else "זמין עדכון חדש (v${offRec.installedVersion} ← v${game.version})"
+                            } else {
+                                if (isEn) "Saved offline (${offRec.sizeLabel})" else "שמור לאופליין במכשיר (${offRec.sizeLabel})"
+                            },
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (hasUpdate) {
+                                TextButton(onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) }) {
+                                    Text(if (isEn) "Update" else "עדכן", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                                 }
-                                if (game.playUrl.isNotBlank()) {
-                                    TextButton(onClick = { launchGame(game, forceOnline = true) }) {
-                                        Text(if (isEn) "Stream" else "הזרם אונליין", color = SpotifySubtle, fontSize = 12.sp)
-                                    }
+                            }
+                            if (game.playUrl.isNotBlank()) {
+                                TextButton(onClick = { launchGame(game, forceOnline = true) }) {
+                                    Text(if (isEn) "Stream" else "הזרם אונליין", color = SpotifySubtle, fontSize = 12.sp)
                                 }
                             }
                         }
-                    } else if (dlProg == null) {
-                        OutlinedButton(
-                            onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) },
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.Download, null, tint = accent, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isEn) "Download for Offline Play" else "הורד למכשיר למשחק אופליין",
-                                color = SpotifyWhite,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
+                    }
+                } else if (dlProg == null) {
+                    OutlinedButton(
+                        onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Download, null, tint = accent, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isEn) "Download for Offline Play" else "הורד למכשיר למשחק אופליין",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
@@ -920,19 +926,6 @@ fun OmniBeatGamesHubScreen(
             onRemove = { id -> OmniBeatGamesStore.removeSource(context, id) }
         )
     }
-
-    // Launch Built-In Native 3D / Arcade Game Dialogs directly from the Games Hub
-    when (activeNativeTarget) {
-        SearchSecretTarget.CHESS -> Chess3DGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.CHECKERS -> Checkers3DGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.BACKGAMMON -> Backgammon3DGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.CONNECT4 -> Connect43DGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.PACMAN -> NeonPacmanGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.BATTLESHIP -> NavalBattleshipGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.MINESWEEPER -> QuantumMinesweeperGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        SearchSecretTarget.BRICK_BREAKER -> NeonBrickBreakerGameDialog(isEn = isEn, onDismiss = { activeNativeTarget = null })
-        else -> Unit
-    }
 }
 
 @Composable
@@ -981,7 +974,6 @@ private fun GameCatalogCard(
                     .clip(RoundedCornerShape(6.dp))
                     .background(
                         when {
-                            game.isBuiltInNative -> accent.copy(alpha = 0.90f)
                             hasUpdate -> Color(0xFFFFB74D)
                             isOfflineInstalled -> accent.copy(alpha = 0.90f)
                             else -> Color.Black.copy(alpha = 0.70f)
@@ -991,12 +983,11 @@ private fun GameCatalogCard(
             ) {
                 Text(
                     text = when {
-                        game.isBuiltInNative -> "3D"
                         hasUpdate -> if (isEn) "UPDATE" else "עדכון"
                         isOfflineInstalled -> if (isEn) "OFFLINE" else "אופליין"
                         else -> if (isEn) "STREAM" else "הזרמה"
                     },
-                    color = if (game.isBuiltInNative || isOfflineInstalled || hasUpdate) onAccent else Color.White,
+                    color = if (isOfflineInstalled || hasUpdate) onAccent else Color.White,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Black
                 )
@@ -1178,17 +1169,30 @@ private fun OmniBeatWebGamePlayer(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
     val accent = lgAccent()
+    val onAccent = lgOnAccent()
 
     var orientationPref by remember(game.id) { mutableStateOf(game.orientation) }
     var isLoading by remember(game.id) { mutableStateOf(true) }
-    var hudExpanded by remember { mutableStateOf(false) }
+    var streamOfflineError by remember(game.id) { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val launchUrl = remember(game.id, offlineRecord?.localDirPath) {
-        if (offlineRecord != null) OmniBeatGameDownloadManager.buildOfflineLaunchUrl(offlineRecord)
-        else game.playUrl
+        if (offlineRecord != null) {
+            OmniBeatGameDownloadManager.buildOfflineLaunchUrl(offlineRecord)
+        } else {
+            val sep = if (game.playUrl.contains("?")) "&" else "?"
+            "${game.playUrl}${sep}v=${android.net.Uri.encode(game.version)}"
+        }
+    }
+
+    val noCacheHeaders = remember {
+        mapOf(
+            "Cache-Control" to "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma" to "no-cache"
+        )
     }
 
     fun exitCleanly() {
@@ -1205,19 +1209,14 @@ private fun OmniBeatWebGamePlayer(
         }
     }
 
-    DisposableEffect(activity) {
+    DisposableEffect(dialogWindow) {
         OmniBeatCinemaOrientationGuard.onPlayerEntered()
-        val win = activity?.window
-        win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            win?.insetsController?.let { ic ->
-                ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        }
+        dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
+            dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             runCatching {
                 webViewRef?.apply {
+                    if (offlineRecord == null) clearCache(true)
                     loadUrl("about:blank")
                     stopLoading()
                     destroy()
@@ -1235,188 +1234,337 @@ private fun OmniBeatWebGamePlayer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color(0xFF080C14))
     ) {
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        setSupportMultipleWindows(true)
-                        javaScriptCanOpenWindowsAutomatically = false
-                        cacheMode = if (offlineRecord != null) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-                    }
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun saveBestScore(score: Int) {
-                            OmniBeatGamesStore.recordBestScore(ctx, game.id, score)
-                        }
-
-                        @JavascriptInterface
-                        fun vibrate(durationMs: Long) {
-                            runCatching {
-                                val ms = durationMs.coerceIn(5L, 250L)
-                                @Suppress("DEPRECATION")
-                                val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return@runCatching
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    vib.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    vib.vibrate(ms)
-                                }
-                            }
-                        }
-
-                        @JavascriptInterface
-                        fun closeGame() {
-                            post { exitCleanly() }
-                        }
-                    }, "OmniBeatGameBridge")
-
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
-                        override fun onPermissionRequest(request: PermissionRequest?) {
-                            runCatching { request?.deny() }
-                        }
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val u = request?.url?.toString().orEmpty()
-                            if (u.startsWith("https://${OmniBeatGameDownloadManager.OFFLINE_VIRTUAL_HOST}/", true)) {
-                                return false
-                            }
-                            if (offlineRecord != null) return true
-                            return !OmniBeatSecurityGuard.isSafePublicHttpUrl(u)
-                        }
-
-                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                            val u = request?.url?.toString().orEmpty()
-                            if (offlineRecord != null) {
-                                OmniBeatGameDownloadManager.interceptOfflineRequest(offlineRecord, u)?.let { return it }
-                                // Keep offline games 100% offline & ad-free
-                                if (!u.startsWith("data:", true) && !u.startsWith("blob:", true)) {
-                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                }
-                            }
-                            return super.shouldInterceptRequest(view, request)
-                        }
-
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            super.onPageStarted(view, url, favicon)
-                            isLoading = true
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            isLoading = false
-                        }
-                    }
-
-                    tag = "$launchUrl#$reloadNonce"
-                    loadUrl(launchUrl)
-                    webViewRef = this
-                }
-            },
-            update = { wv ->
-                val key = "$launchUrl#$reloadNonce"
-                if (wv.tag != key) {
-                    wv.tag = key
-                    isLoading = true
-                    wv.loadUrl(launchUrl)
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        if (isLoading) {
-            Box(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .displayCutoutPadding()
+        ) {
+            // Dedicated slim top control strip ABOVE the WebView so it NEVER overlaps the game's HUD!
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xE6070A12)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .background(Color(0xFF080C14))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = accent, strokeWidth = 3.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    IconButton(onClick = { exitCleanly() }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.ArrowBack, "Exit", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                     Text(
                         text = game.displayTitle(isEn),
                         color = Color.White,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 17.sp
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Text(
-                        text = if (offlineRecord != null) {
-                            if (isEn) "Launching offline..." else "מפעיל באופליין..."
-                        } else {
-                            if (isEn) "Streaming from website..." else "מזרים משחק מהאתר..."
-                        },
-                        color = accent,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (offlineRecord != null) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (offlineRecord != null) (if (isEn) "OFFLINE" else "אופליין") else (if (isEn) "STREAM" else "הזרמה"),
+                            color = if (offlineRecord != null) accent else Color.White.copy(alpha = 0.85f),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
-            }
-        }
 
-        // Minimalist collapsible corner controls pill (never blocks touch gameplay)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .displayCutoutPadding()
-                .padding(10.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.Black.copy(alpha = 0.56f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            IconButton(onClick = { exitCleanly() }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.ArrowBack, "Exit", tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-            if (hudExpanded) {
-                IconButton(onClick = { reloadNonce++ }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Refresh, "Reload", tint = accent, modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(
+                        onClick = {
+                            if (offlineRecord == null && !OmniBeatGamesNetwork.isOnline(context)) {
+                                streamOfflineError = true
+                            } else {
+                                streamOfflineError = false
+                                reloadNonce++
+                            }
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, "Reload", tint = accent, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            orientationPref = when (orientationPref) {
+                                GameOrientationPref.PORTRAIT -> GameOrientationPref.LANDSCAPE
+                                GameOrientationPref.LANDSCAPE -> GameOrientationPref.AUTO
+                                GameOrientationPref.AUTO -> GameOrientationPref.PORTRAIT
+                            }
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
+                    }
                 }
-                IconButton(
-                    onClick = {
-                        orientationPref = when (orientationPref) {
-                            GameOrientationPref.PORTRAIT -> GameOrientationPref.LANDSCAPE
-                            GameOrientationPref.LANDSCAPE -> GameOrientationPref.AUTO
-                            GameOrientationPref.AUTO -> GameOrientationPref.PORTRAIT
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 1.dp)
+
+            // Safe bounded WebView area: 100% visible between top bar and system navigation bar!
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(Color(0xFF080C14))
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(android.graphics.Color.parseColor("#080C14"))
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                setSupportZoom(false)
+                                builtInZoomControls = false
+                                displayZoomControls = false
+                                textZoom = 100
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                setSupportMultipleWindows(true)
+                                javaScriptCanOpenWindowsAutomatically = false
+                                // Strict NO_CACHE so streamed non-downloaded games NEVER run offline from HTTP cache!
+                                cacheMode = WebSettings.LOAD_NO_CACHE
+                            }
+                            if (offlineRecord == null) {
+                                clearCache(true)
+                            }
+                            addJavascriptInterface(object {
+                                @JavascriptInterface
+                                fun saveBestScore(score: Int) {
+                                    OmniBeatGamesStore.recordBestScore(ctx, game.id, score)
+                                }
+
+                                @JavascriptInterface
+                                fun vibrate(durationMs: Long) {
+                                    runCatching {
+                                        val ms = durationMs.coerceIn(5L, 250L)
+                                        @Suppress("DEPRECATION")
+                                        val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return@runCatching
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            vib.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            vib.vibrate(ms)
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun closeGame() {
+                                    post { exitCleanly() }
+                                }
+                            }, "OmniBeatGameBridge")
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    runCatching { request?.deny() }
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val u = request?.url?.toString().orEmpty()
+                                    if (u.startsWith("https://${OmniBeatGameDownloadManager.OFFLINE_VIRTUAL_HOST}/", true)) {
+                                        return false
+                                    }
+                                    if (offlineRecord != null) return true
+                                    return !OmniBeatGameDownloadManager.isSafeGameUrl(u)
+                                }
+
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                    val u = request?.url?.toString().orEmpty()
+                                    if (offlineRecord != null) {
+                                        OmniBeatGameDownloadManager.interceptOfflineRequest(offlineRecord, u)?.let { return it }
+                                        // Keep offline games 100% offline & ad-free
+                                        if (!u.startsWith("data:", true) && !u.startsWith("blob:", true)) {
+                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                    } else if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                                        // Strict online enforcement for streamed (non-downloaded) games
+                                        if (!OmniBeatGamesNetwork.isOnline(ctx)) {
+                                            if (request?.isForMainFrame == true) {
+                                                post {
+                                                    isLoading = false
+                                                    streamOfflineError = true
+                                                }
+                                            }
+                                            return WebResourceResponse("text/plain", "utf-8", 503, "Offline", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (offlineRecord == null && request?.isForMainFrame == true) {
+                                        isLoading = false
+                                        streamOfflineError = true
+                                    }
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    isLoading = true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    isLoading = false
+                                }
+                            }
+
+                            tag = "$launchUrl#$reloadNonce"
+                            if (offlineRecord == null) {
+                                if (OmniBeatGamesNetwork.isOnline(ctx)) {
+                                    loadUrl(launchUrl, noCacheHeaders)
+                                } else {
+                                    isLoading = false
+                                    streamOfflineError = true
+                                }
+                            } else {
+                                loadUrl(launchUrl)
+                            }
+                            webViewRef = this
                         }
                     },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(17.dp))
-                }
-            }
-            IconButton(onClick = { hudExpanded = !hudExpanded }, modifier = Modifier.size(30.dp)) {
-                Icon(
-                    if (hudExpanded) Icons.Rounded.Close else Icons.Rounded.Tune,
-                    "Menu",
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(16.dp)
+                    update = { wv ->
+                        val key = "$launchUrl#$reloadNonce"
+                        if (wv.tag != key) {
+                            wv.tag = key
+                            if (offlineRecord == null) {
+                                if (OmniBeatGamesNetwork.isOnline(context)) {
+                                    streamOfflineError = false
+                                    isLoading = true
+                                    wv.clearCache(true)
+                                    wv.loadUrl(launchUrl, noCacheHeaders)
+                                } else {
+                                    isLoading = false
+                                    streamOfflineError = true
+                                }
+                            } else {
+                                streamOfflineError = false
+                                isLoading = true
+                                wv.loadUrl(launchUrl)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
+
+                if (isLoading && !streamOfflineError) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xEE080C14)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(color = accent, strokeWidth = 3.dp)
+                            Text(
+                                text = game.displayTitle(isEn),
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 17.sp
+                            )
+                            Text(
+                                text = if (offlineRecord != null) {
+                                    if (isEn) "Launching offline..." else "מפעיל באופליין..."
+                                } else {
+                                    if (isEn) "Streaming from website..." else "מזרים משחק מהאתר..."
+                                },
+                                color = accent,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (streamOfflineError) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF080C14))
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.WifiOff, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(48.dp))
+                            Text(
+                                text = if (isEn) "No Internet Connection" else "אין חיבור לאינטרנט",
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 19.sp
+                            )
+                            Text(
+                                text = if (isEn) "This streamed game has not been downloaded for offline play. Connect to the internet or download it from the Games menu."
+                                else "משחק זה מופעל בהזרמה ולא הורד למכשיר. התחבר לאינטרנט או הורד אותו לאופליין מתפריט המשחקים.",
+                                color = SpotifySubtle,
+                                fontSize = 13.5.sp,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 19.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        if (OmniBeatGamesNetwork.isOnline(context)) {
+                                            streamOfflineError = false
+                                            reloadNonce++
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(if (isEn) "Retry" else "נסה שוב", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { exitCleanly() },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                                ) {
+                                    Text(if (isEn) "Back" else "חזור", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 // =====================================================================
-// 3. SELF-CONTAINED FULLSCREEN HOST (Opens directly from Search -> Games!)
+// 3. SELF-CONTAINED FULLSCREEN HOST (True Opaque Full-Window Dialog!)
 // =====================================================================
 @Composable
 fun OmniBeatGamesHubHost(
@@ -1436,6 +1584,30 @@ fun OmniBeatGamesHubHost(
             dismissOnClickOutside = false
         )
     ) {
+        val view = LocalView.current
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { win ->
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                win.setGravity(Gravity.FILL)
+                win.setDimAmount(0f)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                win.setBackgroundDrawableResource(android.R.color.black)
+                @Suppress("DEPRECATION")
+                run {
+                    win.statusBarColor = android.graphics.Color.parseColor("#080C14")
+                    win.navigationBarColor = android.graphics.Color.parseColor("#080C14")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    win.setDecorFitsSystemWindows(false)
+                }
+            }
+        }
         OmniBeatGamesHubScreen(
             isEn = state.strings.isEn,
             onBack = { OmniBeatGamesBridge.close() },
