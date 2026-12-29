@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.3)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.4 — Dual-Mode Haptics)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -8,10 +8,15 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Message
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -1344,32 +1349,16 @@ private fun OmniBeatWebGamePlayer(
                     if (offlineRecord == null) {
                         clearCache(true)
                     }
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun saveBestScore(score: Int) {
-                            OmniBeatGamesStore.recordBestScore(ctx, game.id, score)
-                        }
-
-                        @JavascriptInterface
-                        fun vibrate(durationMs: Long) {
-                            runCatching {
-                                val ms = durationMs.coerceIn(5L, 250L)
-                                @Suppress("DEPRECATION")
-                                val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return@runCatching
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    vib.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    vib.vibrate(ms)
-                                }
-                            }
-                        }
-
-                        @JavascriptInterface
-                        fun closeGame() {
-                            post { exitCleanly() }
-                        }
-                    }, "OmniBeatGameBridge")
+                    isHapticFeedbackEnabled = true
+                    addJavascriptInterface(
+                        OmniBeatGameJsBridge(
+                            appContext = ctx.applicationContext,
+                            hostWebView = this,
+                            gameId = game.id,
+                            onCloseRequested = { exitCleanly() }
+                        ),
+                        "OmniBeatGameBridge"
+                    )
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
@@ -1670,5 +1659,87 @@ fun OmniBeatGamesHubHost(
                 }
             }
         )
+    }
+}
+
+private class OmniBeatGameJsBridge(
+    private val appContext: Context,
+    private val hostWebView: WebView,
+    private val gameId: String,
+    private val onCloseRequested: () -> Unit
+) {
+    @JavascriptInterface
+    fun saveBestScore(score: Int) {
+        OmniBeatGamesStore.recordBestScore(appContext, gameId, score)
+    }
+
+    @JavascriptInterface
+    fun vibrate(durationMs: Double) {
+        val rawMs = durationMs.toLong().coerceIn(8L, 260L)
+        val vibratedDirect = triggerDirectVibratorIfPermitted(rawMs)
+        if (!vibratedDirect) {
+            triggerViewHapticFallback(rawMs)
+        }
+    }
+
+    @JavascriptInterface
+    fun closeGame() {
+        hostWebView.post { onCloseRequested() }
+    }
+
+    private fun triggerDirectVibratorIfPermitted(rawMs: Long): Boolean {
+        val hasPerm = appContext.checkSelfPermission(Manifest.permission.VIBRATE) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) return false
+        return runCatching {
+            val vib: Vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return@runCatching false
+
+            if (!vib.hasVibrator()) return@runCatching false
+
+            // Boost very short game ticks slightly so linear/ERM phone motors produce a crisp feel
+            val ms = rawMs.coerceAtLeast(18L)
+            val amp = when {
+                rawMs >= 32L -> 255
+                rawMs >= 20L -> 220
+                else -> 180
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_TOUCH)
+                    .build()
+                vib.vibrate(VibrationEffect.createOneShot(ms, amp), attrs)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createOneShot(ms, amp))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(ms)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    // Zero-permission fallback: works even if AndroidManifest.xml does not declare VIBRATE!
+    private fun triggerViewHapticFallback(rawMs: Long) {
+        hostWebView.post {
+            runCatching {
+                hostWebView.isHapticFeedbackEnabled = true
+                val constant = when {
+                    rawMs >= 28L -> HapticFeedbackConstants.LONG_PRESS
+                    rawMs >= 16L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> HapticFeedbackConstants.CONTEXT_CLICK
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP -> HapticFeedbackConstants.CLOCK_TICK
+                    else -> HapticFeedbackConstants.VIRTUAL_KEY
+                }
+                @Suppress("DEPRECATION")
+                val flags = HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING or
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                hostWebView.performHapticFeedback(constant, flags)
+            }
+        }
     }
 }
