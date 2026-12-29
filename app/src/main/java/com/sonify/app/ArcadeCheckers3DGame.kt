@@ -475,7 +475,7 @@ private object ArcadeCheckersEngine {
         return rawNext.copy(positionCounts = nextCounts, status = status)
     }
 
-    private fun applyMoveFast(state: CheckersGameState, m: CheckersMove): CheckersGameState {
+    fun applyMoveFast(state: CheckersGameState, m: CheckersMove): CheckersGameState {
         val nextBoard = state.board.copyOf()
         val white = state.whiteToMove
         val sign = if (white) 1 else -1
@@ -500,7 +500,7 @@ private object ArcadeCheckersEngine {
         return score
     }
 
-    private fun evaluate(state: CheckersGameState): Int {
+    fun evaluateBasic(state: CheckersGameState): Int {
         var whiteScore = 0
         var blackScore = 0
         val b = state.board
@@ -535,7 +535,7 @@ private object ArcadeCheckersEngine {
         return if (state.whiteToMove) diff else -diff
     }
 
-    private fun orderMoves(moves: List<CheckersMove>): List<CheckersMove> {
+    fun orderMoves(moves: List<CheckersMove>): List<CheckersMove> {
         return moves.sortedByDescending { m ->
             var s = 0
             if (m.capturedSq >= 0) s += 500 + abs(m.capturedPiece) * 180
@@ -546,6 +546,73 @@ private object ArcadeCheckersEngine {
         }
     }
 
+    fun findBestMove(state: CheckersGameState, difficulty: CheckersDifficulty): CheckersMove? {
+        return CheckersAiEngines.forDifficulty(difficulty).chooseMove(state)
+    }
+}
+
+// =====================================================================
+// DEDICATED PER-DIFFICULTY CHECKERS AI ENGINES (EASY / MEDIUM / MASTER)
+// =====================================================================
+
+private interface CheckersAiEngine {
+    fun chooseMove(state: CheckersGameState): CheckersMove?
+}
+
+private object CheckersAiEngines {
+    fun forDifficulty(difficulty: CheckersDifficulty): CheckersAiEngine = when (difficulty) {
+        CheckersDifficulty.EASY -> EasyCheckersAiEngine
+        CheckersDifficulty.MEDIUM -> MediumCheckersAiEngine
+        CheckersDifficulty.HARD -> MasterCheckersAiEngine
+    }
+}
+
+/**
+ * EASY CHECKERS AI:
+ * - Zero lookahead search tree! Pure 1-ply reactive beginner.
+ * - Respects mandatory captures (official rules), prefers crowning if obvious,
+ *   but mostly advances casually with heavy randomness and only avoids walking into
+ *   a 1-move opponent jump ~35% of the time.
+ */
+private object EasyCheckersAiEngine : CheckersAiEngine {
+    override fun chooseMove(state: CheckersGameState): CheckersMove? {
+        val legal = ArcadeCheckersEngine.generateLegalMoves(state)
+        if (legal.isEmpty()) return null
+        if (legal.size == 1) return legal.first()
+
+        // 30% pure casual random legal move
+        if (Random.nextFloat() < 0.30f) {
+            return legal.random(Random)
+        }
+
+        val scored = legal.map { m ->
+            var s = Random.nextInt(-85, 86)
+            if (m.capturedSq >= 0) s += 110 + abs(m.capturedPiece) * 40
+            if (m.promotes) s += 160
+            // Slight forward encouragement
+            val r = m.to / 8
+            s += if (state.whiteToMove) (7 - r) * 6 else r * 6
+            // Only checks immediate recapture blunder 35% of the time
+            if (Random.nextFloat() < 0.35f) {
+                val next = ArcadeCheckersEngine.applyMoveFast(state, m)
+                if (next.whiteToMove != state.whiteToMove) {
+                    val oppMoves = ArcadeCheckersEngine.generateLegalMoves(next)
+                    if (oppMoves.any { it.capturedSq >= 0 }) s -= 70
+                }
+            }
+            m to s
+        }.sortedByDescending { it.second }
+
+        return scored.take(min(4, scored.size)).random(Random).first
+    }
+}
+
+/**
+ * MEDIUM CHECKERS AI:
+ * - Dedicated 3-ply Alpha-Beta Negamax with basic positional heuristics.
+ * - Spots 1-2 move tactical traps and protects back row decently, with slight variety.
+ */
+private object MediumCheckersAiEngine : CheckersAiEngine {
     private fun negamax(
         state: CheckersGameState,
         depth: Int,
@@ -554,15 +621,15 @@ private object ArcadeCheckersEngine {
         deadlineMs: Long,
         chainGuard: Int = 0
     ): Int {
-        if (System.currentTimeMillis() > deadlineMs) return evaluate(state)
-        val moves = orderMoves(generateLegalMoves(state))
+        if (System.currentTimeMillis() > deadlineMs) return ArcadeCheckersEngine.evaluateBasic(state)
+        val moves = ArcadeCheckersEngine.orderMoves(ArcadeCheckersEngine.generateLegalMoves(state))
         if (moves.isEmpty()) return -100_000 - depth * 12
-        if (depth <= 0 && state.forcedJumpFrom < 0) return evaluate(state)
-        if (chainGuard > 8) return evaluate(state)
+        if (depth <= 0 && state.forcedJumpFrom < 0) return ArcadeCheckersEngine.evaluateBasic(state)
+        if (chainGuard > 6) return ArcadeCheckersEngine.evaluateBasic(state)
 
         var alpha = alphaIn
         for (m in moves) {
-            val next = applyMoveFast(state, m)
+            val next = ArcadeCheckersEngine.applyMoveFast(state, m)
             val sameSide = next.whiteToMove == state.whiteToMove
             val score = if (sameSide) {
                 negamax(next, depth, alpha, beta, deadlineMs, chainGuard + 1)
@@ -575,33 +642,291 @@ private object ArcadeCheckersEngine {
         return alpha
     }
 
-    fun findBestMove(state: CheckersGameState, difficulty: CheckersDifficulty): CheckersMove? {
-        val legal = orderMoves(generateLegalMoves(state))
+    override fun chooseMove(state: CheckersGameState): CheckersMove? {
+        val legal = ArcadeCheckersEngine.orderMoves(ArcadeCheckersEngine.generateLegalMoves(state))
         if (legal.isEmpty()) return null
         if (legal.size == 1) return legal.first()
 
-        val deadline = System.currentTimeMillis() + 1200L
-        val scored = mutableListOf<Pair<CheckersMove, Int>>()
-        var alpha = -1_000_000
-        val beta = 1_000_000
-
+        val deadline = System.currentTimeMillis() + 650L
+        val scored = ArrayList<Pair<CheckersMove, Int>>(legal.size)
         for (m in legal) {
-            val next = applyMoveFast(state, m)
+            val next = ArcadeCheckersEngine.applyMoveFast(state, m)
             val sameSide = next.whiteToMove == state.whiteToMove
             val score = if (sameSide) {
-                negamax(next, difficulty.depth, alpha, beta, deadline, 1)
+                negamax(next, 3, -1_000_000, 1_000_000, deadline, 1)
             } else {
-                -negamax(next, difficulty.depth - 1, -beta, -alpha, deadline, 0)
+                -negamax(next, 2, -1_000_000, 1_000_000, deadline, 0)
             }
             scored.add(m to score)
-            if (score > alpha && difficulty == CheckersDifficulty.HARD) alpha = score
+        }
+        val sorted = scored.sortedByDescending { it.second }
+        val best = sorted.first().second
+        val nearBest = sorted.take(2).filter { it.second >= best - 24 }
+        return (nearBest.ifEmpty { listOf(sorted.first()) }).random(Random).first
+    }
+}
+
+/**
+ * MASTER CHECKERS AI:
+ * - Iterative Deepening Alpha-Beta (Depth 1 -> 9 within 1.35s budget)
+ * - Transposition Table with exact/lower/upper bounds & best-move ordering
+ * - Full Capture-Chain Quiescence (never stops evaluating mid-exchange!)
+ * - Grandmaster Checkers Positional Eval:
+ *   Back-row golden bridge preservation, protected diagonal clusters, runaway promotion races,
+ *   central king dominance, double-corner control, and Endgame King-Chasing Distance trap!
+ */
+private object MasterCheckersAiEngine : CheckersAiEngine {
+    private const val TT_EXACT = 0
+    private const val TT_LOWER = 1
+    private const val TT_UPPER = 2
+    private const val WIN_SCORE = 100_000
+
+    private data class TTEntry(val depth: Int, val score: Int, val flag: Int, val bestMoveKey: Int)
+
+    private val tt = HashMap<Long, TTEntry>(32768)
+
+    private fun moveKey(m: CheckersMove): Int = (m.from shl 7) or m.to
+
+    private fun evaluateMaster(state: CheckersGameState): Int {
+        val b = state.board
+        var wMen = 0; var bMen = 0
+        var wKings = 0; var bKings = 0
+        var wScore = 0; var bScore = 0
+
+        val wKingSqs = IntArray(12); var wKingN = 0
+        val bKingSqs = IntArray(12); var bKingN = 0
+        val wPieceSqs = IntArray(12); var wPieceN = 0
+        val bPieceSqs = IntArray(12); var bPieceN = 0
+
+        for (sq in 0..63) {
+            val p = b[sq]
+            if (p == 0) continue
+            val r = sq / 8
+            val c = sq % 8
+            val center = when {
+                r in 2..5 && c in 2..5 -> 24
+                r in 1..6 && c in 1..6 -> 11
+                else -> 3
+            }
+            val edgeSafety = if (c == 0 || c == 7) 10 else 0
+
+            when (p) {
+                1 -> {
+                    wMen++
+                    if (wPieceN < 12) wPieceSqs[wPieceN++] = sq
+                    val adv = (7 - r) * 11
+                    val nearCrown = if (r == 1) 42 else if (r == 2) 18 else 0
+                    val backRow = if (r == 7) (if (c == 2 || c == 6) 28 else 18) else 0
+                    // Diagonal protection from behind
+                    var prot = 0
+                    if (r < 7 && c > 0 && b[(r + 1) * 8 + (c - 1)] > 0) prot += 9
+                    if (r < 7 && c < 7 && b[(r + 1) * 8 + (c + 1)] > 0) prot += 9
+                    wScore += 100 + adv + nearCrown + center + edgeSafety + backRow + prot
+                }
+                2 -> {
+                    wKings++
+                    if (wKingN < 12) wKingSqs[wKingN++] = sq
+                    if (wPieceN < 12) wPieceSqs[wPieceN++] = sq
+                    val mainDiag = if (r == c || r + c == 7) 26 else 0
+                    wScore += 365 + center * 2 + mainDiag
+                }
+                -1 -> {
+                    bMen++
+                    if (bPieceN < 12) bPieceSqs[bPieceN++] = sq
+                    val adv = r * 11
+                    val nearCrown = if (r == 6) 42 else if (r == 5) 18 else 0
+                    val backRow = if (r == 0) (if (c == 1 || c == 5) 28 else 18) else 0
+                    var prot = 0
+                    if (r > 0 && c > 0 && b[(r - 1) * 8 + (c - 1)] < 0) prot += 9
+                    if (r > 0 && c < 7 && b[(r - 1) * 8 + (c + 1)] < 0) prot += 9
+                    bScore += 100 + adv + nearCrown + center + edgeSafety + backRow + prot
+                }
+                -2 -> {
+                    bKings++
+                    if (bKingN < 12) bKingSqs[bKingN++] = sq
+                    if (bPieceN < 12) bPieceSqs[bPieceN++] = sq
+                    val mainDiag = if (r == c || r + c == 7) 26 else 0
+                    bScore += 365 + center * 2 + mainDiag
+                }
+            }
         }
 
-        val sorted = scored.sortedByDescending { it.second }
-        if (difficulty.randomTop <= 1) return sorted.first().first
-        val bestScore = sorted.first().second
-        val candidates = sorted.take(difficulty.randomTop).filter { it.second >= bestScore - 45 }
-        return (candidates.ifEmpty { listOf(sorted.first()) }).random(Random).first
+        if (wPieceN == 0) return if (state.whiteToMove) -WIN_SCORE else WIN_SCORE
+        if (bPieceN == 0) return if (state.whiteToMove) WIN_SCORE else -WIN_SCORE
+
+        // Material ratio bonus: simplify & trade pieces when ahead!
+        val totalPieces = wPieceN + bPieceN
+        val matDiff = (wMen * 100 + wKings * 365) - (bMen * 100 + bKings * 365)
+        if (matDiff > 60) wScore += (24 - totalPieces) * 8
+        else if (matDiff < -60) bScore += (24 - totalPieces) * 8
+
+        // Endgame King-Chasing & Corner-Trapping heuristic!
+        if (totalPieces <= 8) {
+            if (matDiff > 80 && wKingN > 0 && bPieceN > 0) {
+                var distSum = 0
+                for (i in 0 until wKingN) {
+                    val wr = wKingSqs[i] / 8; val wc = wKingSqs[i] % 8
+                    var minD = 14
+                    for (j in 0 until bPieceN) {
+                        val d = abs(wr - bPieceSqs[j] / 8) + abs(wc - bPieceSqs[j] % 8)
+                        if (d < minD) minD = d
+                    }
+                    distSum += minD
+                }
+                wScore += (14 * wKingN - distSum) * 9
+            } else if (matDiff < -80 && bKingN > 0 && wPieceN > 0) {
+                var distSum = 0
+                for (i in 0 until bKingN) {
+                    val br = bKingSqs[i] / 8; val bc = bKingSqs[i] % 8
+                    var minD = 14
+                    for (j in 0 until wPieceN) {
+                        val d = abs(br - wPieceSqs[j] / 8) + abs(bc - wPieceSqs[j] % 8)
+                        if (d < minD) minD = d
+                    }
+                    distSum += minD
+                }
+                bScore += (14 * bKingN - distSum) * 9
+            }
+        }
+
+        val diff = wScore - bScore
+        return (if (state.whiteToMove) diff else -diff) + 8
+    }
+
+    private fun orderMasterMoves(moves: List<CheckersMove>, ttBestKey: Int): List<CheckersMove> {
+        return moves.sortedByDescending { m ->
+            when {
+                moveKey(m) == ttBestKey -> 1_000_000
+                m.capturedSq >= 0 -> 500_000 + abs(m.capturedPiece) * 200 + (if (m.promotes) 120 else 0)
+                m.promotes -> 350_000
+                else -> {
+                    val c = m.to % 8
+                    if (c in 2..5) 40 else 10
+                }
+            }
+        }
+    }
+
+    private fun negamax(
+        state: CheckersGameState,
+        depth: Int,
+        alphaIn: Int,
+        betaIn: Int,
+        ply: Int,
+        deadlineMs: Long,
+        chainGuard: Int = 0
+    ): Int {
+        if (System.currentTimeMillis() > deadlineMs) return evaluateMaster(state)
+
+        val rawMoves = ArcadeCheckersEngine.generateLegalMoves(state)
+        if (rawMoves.isEmpty()) return -WIN_SCORE + ply * 14
+
+        val hasCapture = rawMoves.first().capturedSq >= 0
+        // Quiescence: never stop evaluating while captures are forced!
+        if (depth <= 0 && !hasCapture && state.forcedJumpFrom < 0) {
+            return evaluateMaster(state)
+        }
+        if (chainGuard > 10 || ply > 24) return evaluateMaster(state)
+
+        val hash = ArcadeCheckersEngine.computePositionHash(state) xor (state.forcedJumpFrom.toLong() shl 48)
+        var alpha = alphaIn
+        var beta = betaIn
+        var ttBestKey = -1
+
+        val cached = tt[hash]
+        if (cached != null) {
+            ttBestKey = cached.bestMoveKey
+            if (cached.depth >= depth) {
+                when (cached.flag) {
+                    TT_EXACT -> return cached.score
+                    TT_LOWER -> if (cached.score > alpha) alpha = cached.score
+                    TT_UPPER -> if (cached.score < beta) beta = cached.score
+                }
+                if (alpha >= beta) return cached.score
+            }
+        }
+
+        val moves = orderMasterMoves(rawMoves, ttBestKey)
+        var bestScore = -1_000_000
+        var bestKey = moveKey(moves.first())
+        val origAlpha = alpha
+
+        for (m in moves) {
+            val next = ArcadeCheckersEngine.applyMoveFast(state, m)
+            val sameSide = next.whiteToMove == state.whiteToMove
+            val nextDepth = when {
+                sameSide -> depth
+                depth <= 0 -> 0 // capture quiescence
+                else -> depth - 1
+            }
+            val score = if (sameSide) {
+                negamax(next, nextDepth, alpha, beta, ply + 1, deadlineMs, chainGuard + 1)
+            } else {
+                -negamax(next, nextDepth, -beta, -alpha, ply + 1, deadlineMs, 0)
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestKey = moveKey(m)
+            }
+            if (score > alpha) alpha = score
+            if (alpha >= beta) break
+            if (System.currentTimeMillis() > deadlineMs) break
+        }
+
+        if (tt.size > 48000) tt.clear()
+        val flag = when {
+            bestScore <= origAlpha -> TT_UPPER
+            bestScore >= beta -> TT_LOWER
+            else -> TT_EXACT
+        }
+        tt[hash] = TTEntry(depth, bestScore, flag, bestKey)
+        return bestScore
+    }
+
+    override fun chooseMove(state: CheckersGameState): CheckersMove? {
+        val legal = ArcadeCheckersEngine.generateLegalMoves(state)
+        if (legal.isEmpty()) return null
+        if (legal.size == 1) return legal.first()
+
+        val deadline = System.currentTimeMillis() + 1350L
+        var bestOverall = ArcadeCheckersEngine.orderMoves(legal).first()
+        var bestKey = moveKey(bestOverall)
+
+        // Iterative Deepening (Depth 1 -> 9)
+        for (iterDepth in 1..9) {
+            if (iterDepth > 2 && System.currentTimeMillis() > deadline - 100L) break
+            val ordered = orderMasterMoves(legal, bestKey)
+            var alpha = -1_000_000
+            val beta = 1_000_000
+            var iterBest = ordered.first()
+            var iterBestScore = -1_000_000
+            var completed = true
+
+            for (m in ordered) {
+                if (iterDepth > 2 && System.currentTimeMillis() > deadline) {
+                    completed = false
+                    break
+                }
+                val next = ArcadeCheckersEngine.applyMoveFast(state, m)
+                val sameSide = next.whiteToMove == state.whiteToMove
+                val score = if (sameSide) {
+                    negamax(next, iterDepth, alpha, beta, 1, deadline, 1)
+                } else {
+                    -negamax(next, iterDepth - 1, -beta, -alpha, 1, deadline, 0)
+                }
+                if (score > iterBestScore) {
+                    iterBestScore = score
+                    iterBest = m
+                }
+                if (score > alpha) alpha = score
+            }
+            if (completed || iterDepth <= 2) {
+                bestOverall = iterBest
+                bestKey = moveKey(iterBest)
+                if (iterBestScore > WIN_SCORE - 500) break
+            }
+        }
+        return bestOverall
     }
 }
 
@@ -1633,7 +1958,7 @@ private fun ArcadeCheckers3DScreen(
                         onClick = {
                             scope.launch {
                                 val best = withContext(Dispatchers.Default) {
-                                    ArcadeCheckersEngine.findBestMove(gameState, CheckersDifficulty.MEDIUM)
+                                    ArcadeCheckersEngine.findBestMove(gameState, CheckersDifficulty.HARD)
                                 }
                                 hintMove = best
                                 selectedSq = best?.from
