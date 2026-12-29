@@ -119,6 +119,102 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/**
+ * Guarantees that exiting any Cinema / Offline / Series player ALWAYS restores
+ * app portrait orientation, visible system bars, brightness, and insets cleanly,
+ * overriding late WebView fullscreen / player DisposableEffect races.
+ */
+internal object OmniBeatCinemaOrientationGuard {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val activePlayers = AtomicInteger(0)
+    private val pendingRestores = mutableListOf<Runnable>()
+
+    fun onPlayerEntered() {
+        activePlayers.incrementAndGet()
+        cancelPendingRestores()
+    }
+
+    fun onPlayerExited(activity: Activity?) {
+        val remaining = activePlayers.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0) {
+            activePlayers.set(0)
+            schedulePortraitRestore(activity, checkActivePlayers = true)
+        }
+    }
+
+    fun forceRestoreAppPortrait(activity: Activity?) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return
+        activePlayers.set(0)
+        schedulePortraitRestore(activity, checkActivePlayers = false)
+    }
+
+    private fun cancelPendingRestores() {
+        synchronized(pendingRestores) {
+            pendingRestores.forEach { mainHandler.removeCallbacks(it) }
+            pendingRestores.clear()
+        }
+    }
+
+    private fun schedulePortraitRestore(activity: Activity?, checkActivePlayers: Boolean) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return
+        val actRef = java.lang.ref.WeakReference(activity)
+        applyPortraitAndSystemUi(activity)
+        cancelPendingRestores()
+
+        val delays = longArrayOf(0L, 140L, 350L)
+        synchronized(pendingRestores) {
+            for (d in delays) {
+                val r = Runnable {
+                    val act = actRef.get() ?: return@Runnable
+                    if (!checkActivePlayers || activePlayers.get() == 0) {
+                        applyPortraitAndSystemUi(act)
+                    }
+                }
+                pendingRestores.add(r)
+                if (d == 0L) mainHandler.post(r) else mainHandler.postDelayed(r, d)
+            }
+        }
+    }
+
+    private fun applyPortraitAndSystemUi(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        runCatching {
+            val win = activity.window ?: return@runCatching
+            win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            @Suppress("DEPRECATION")
+            win.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+
+            val lp = win.attributes
+            if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                win.insetsController?.let { ic ->
+                    ic.show(WindowInsets.Type.systemBars())
+                    ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val decor = win.decorView
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = decor.systemUiVisibility and (
+                    android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        android.view.View.SYSTEM_UI_FLAG_IMMERSIVE or
+                        android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    ).inv()
+            }
+
+            if (activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            win.decorView.requestApplyInsets()
+        }
+    }
+}
+
 internal fun formatCinemaTime(sec: Long): String {
     val s = sec.coerceAtLeast(0L)
     val h = s / 3600L
@@ -310,6 +406,7 @@ internal fun CinemaHeadphoneMediaSessionEffect(
 
     // 1. MediaSession + Live-State-Reconciled Multi-Click Headset Handler + AudioFocus
     DisposableEffect(appCtx) {
+        OmniBeatCinemaOrientationGuard.onPlayerEntered()
         val mainHandler = Handler(Looper.getMainLooper())
         val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var pendingClickCount = 0
@@ -626,6 +723,7 @@ internal fun CinemaHeadphoneMediaSessionEffect(
             }
             mediaSessionRef.value = null
             latestOnDeviceChanged(null)
+            OmniBeatCinemaOrientationGuard.onPlayerExited(hostActivity)
         }
     }
 
