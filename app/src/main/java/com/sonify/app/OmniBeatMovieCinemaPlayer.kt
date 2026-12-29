@@ -2041,27 +2041,49 @@ fun OmniBeatMovieCinemaPlayer(
         }
     }
 
-    DisposableEffect(activity, orientationMode) {
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        activity?.requestedOrientation = when (orientationMode) {
+    fun exitPlayerCleanly() {
+        if (currentPosSec > 5L) {
+            OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
+        }
+        runCatching { nativeVideoViewRef?.stopPlayback() }
+        OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(activity)
+        onClose()
+    }
+
+    LaunchedEffect(activity, orientationMode) {
+        val act = activity ?: return@LaunchedEffect
+        act.requestedOrientation = when (orientationMode) {
             CinemaOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             CinemaOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             CinemaOrientationMode.AUTO_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            activity?.window?.attributes = activity?.window?.attributes?.apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            act.window?.insetsController?.let { ic ->
+                ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+    }
+
+    DisposableEffect(activity) {
+        val win = activity?.window
+        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            win?.attributes?.layoutInDisplayCutoutMode ?: WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        } else 0
+        win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && win != null) {
+            win.attributes = win.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity?.window?.insetsController?.let { ic ->
+            win?.insetsController?.let { ic ->
                 ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                 ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
             @Suppress("DEPRECATION")
-            activity?.window?.decorView?.systemUiVisibility = (
+            win?.decorView?.systemUiVisibility = (
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                     android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
                     android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -2071,15 +2093,18 @@ fun OmniBeatMovieCinemaPlayer(
                 )
         }
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            activity?.requestedOrientation = prevOrientation
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                activity?.window?.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && win != null) {
+                runCatching {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode = prevCutoutMode
+                    }
+                }
             }
             if (currentPosSec > 5L) {
                 OmniBeatMoviesStore.saveWatchProgress(context, activeMovie, currentPosSec, durationSec, serverIdx, trackedSeasonNum, trackedEpisodeNum)
             }
             runCatching { nativeVideoViewRef?.stopPlayback() }
+            OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(activity)
         }
     }
 
@@ -3170,7 +3195,7 @@ fun OmniBeatMovieCinemaPlayer(
         when {
             isCleanScreen -> isCleanScreen = false
             isLocked -> controlsVisible = true
-            else -> onClose()
+            else -> exitPlayerCleanly()
         }
     }
 
@@ -4131,7 +4156,7 @@ fun OmniBeatMovieCinemaPlayer(
                 currentServerLabel = resolvedDetail.servers.getOrNull(serverIdx)?.label.orEmpty(),
                 hasMultipleServers = resolvedDetail.servers.size > 1,
                 isEn = isEn,
-                onClose = onClose,
+                onClose = { exitPlayerCleanly() },
                 onOpenServers = { showServersSheet = true },
                 onRotate = {
                     val nextO = orientationMode.next()
@@ -4150,7 +4175,7 @@ fun OmniBeatMovieCinemaPlayer(
                 externalOpenUrl = externalOpenUrl,
                 hasMultipleServers = resolvedDetail.servers.size > 1,
                 isEn = isEn,
-                onClose = onClose,
+                onClose = { exitPlayerCleanly() },
                 onOpenServers = { showServersSheet = true },
                 onRetry = {
                     userPickedServerManually = false
@@ -4250,7 +4275,7 @@ fun OmniBeatMovieCinemaPlayer(
                 subStyleEnabled = subStyle.enabled,
                 subtitleCount = subtitleTracks.size,
                 hasActiveEmbedVideo = hasActiveEmbedVideo && !isDriveWebEmbed,
-                onClose = onClose,
+                onClose = { exitPlayerCleanly() },
                 onOpenHeadphones = { showHeadphoneSheet = true },
                 onOpenServers = { showServersSheet = true },
                 onNextServer = {
@@ -4390,7 +4415,7 @@ fun OmniBeatMovieCinemaPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            IconButton(onClick = onClose) {
+                            IconButton(onClick = { exitPlayerCleanly() }) {
                                 Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White)
                             }
                             Column {
