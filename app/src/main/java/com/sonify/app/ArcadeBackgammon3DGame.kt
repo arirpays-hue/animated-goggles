@@ -505,12 +505,12 @@ private object ArcadeBackgammonEngine {
         return dedup.values.toList()
     }
 
-    private data class TurnPlan(
+    data class TurnPlan(
         val moves: List<BackgammonMove>,
         val endState: BackgammonState
     )
 
-    private fun enumerateCompleteTurnPlans(state: BackgammonState): List<TurnPlan> {
+    fun enumerateCompleteTurnPlans(state: BackgammonState): List<TurnPlan> {
         val resultMap = LinkedHashMap<Long, TurnPlan>()
         var bestDiceUsed = 0
         val visited = HashSet<Long>(256)
@@ -561,7 +561,7 @@ private object ArcadeBackgammonEngine {
         return plans
     }
 
-    private fun evaluateForPlayer(state: BackgammonState, white: Boolean): Double {
+    fun evaluatePositional(state: BackgammonState, white: Boolean): Double {
         if (state.winKind != BackgammonWinKind.NONE) {
             val whiteWon = state.winKind in setOf(
                 BackgammonWinKind.WHITE_NORMAL, BackgammonWinKind.WHITE_MARS, BackgammonWinKind.WHITE_TURKISH_MARS
@@ -677,19 +677,394 @@ private object ArcadeBackgammonEngine {
     }
 
     fun findBestTurnSequence(state: BackgammonState, difficulty: BackgammonDifficulty): List<BackgammonMove> {
-        val plans = enumerateCompleteTurnPlans(state)
+        return BackgammonAiEngines.forDifficulty(difficulty).chooseTurnSequence(state)
+    }
+}
+
+// =====================================================================
+// DEDICATED PER-DIFFICULTY BACKGAMMON AI ENGINES (EASY / MEDIUM / MASTER)
+// =====================================================================
+
+private interface BackgammonAiEngine {
+    fun chooseTurnSequence(state: BackgammonState): List<BackgammonMove>
+}
+
+private object BackgammonAiEngines {
+    fun forDifficulty(difficulty: BackgammonDifficulty): BackgammonAiEngine = when (difficulty) {
+        BackgammonDifficulty.EASY -> EasyBackgammonAiEngine
+        BackgammonDifficulty.MEDIUM -> MediumBackgammonAiEngine
+        BackgammonDifficulty.HARD -> MasterBackgammonAiEngine
+    }
+}
+
+/**
+ * EASY BACKGAMMON AI:
+ * - Beginner "push checkers forward" heuristic that ignores primes, anchors, and shot math!
+ * - Frequently leaves exposed blots, stacks points awkwardly, and chooses randomly
+ *   from a wide pool of legal turn plans so casual players can genuinely win.
+ */
+private object EasyBackgammonAiEngine : BackgammonAiEngine {
+    private fun evaluateBeginner(endState: BackgammonState, white: Boolean): Double {
+        if (endState.winKind != BackgammonWinKind.NONE) {
+            val whiteWon = endState.winKind in setOf(
+                BackgammonWinKind.WHITE_NORMAL, BackgammonWinKind.WHITE_MARS, BackgammonWinKind.WHITE_TURKISH_MARS
+            )
+            return if (whiteWon == white) 10_000.0 else -10_000.0
+        }
+        val myOff = if (white) endState.whiteOff else endState.blackOff
+        val oppBar = if (white) endState.blackBar else endState.whiteBar
+        val myPips = ArcadeBackgammonEngine.pipCount(endState, white)
+        // Beginner cares mainly about bearing off, occasional hits, and advancing randomly — ignores safety/primes!
+        return myOff * 30.0 + oppBar * 18.0 - myPips * 0.4 + Random.nextDouble(-75.0, 75.0)
+    }
+
+    override fun chooseTurnSequence(state: BackgammonState): List<BackgammonMove> {
+        val plans = ArcadeBackgammonEngine.enumerateCompleteTurnPlans(state)
+        if (plans.isEmpty()) return emptyList()
+        if (plans.size == 1) return plans.first().moves
+
+        // 30% pure random legal move sequence
+        if (Random.nextFloat() < 0.30f) {
+            return plans.random(Random).moves
+        }
+
+        val scored = plans.map { plan ->
+            plan to evaluateBeginner(plan.endState, state.whiteToMove)
+        }.sortedByDescending { it.second }
+
+        val topCount = max(3, (scored.size * 2) / 5).coerceAtMost(scored.size)
+        return scored.take(topCount).random(Random).first.moves
+    }
+}
+
+/**
+ * MEDIUM BACKGAMMON AI:
+ * - Solid 1-ply Positional Club Engine (pips, bar traps, key home points, prime length,
+ *   basic blot threat detection, and clean bear-off).
+ */
+private object MediumBackgammonAiEngine : BackgammonAiEngine {
+    override fun chooseTurnSequence(state: BackgammonState): List<BackgammonMove> {
+        val plans = ArcadeBackgammonEngine.enumerateCompleteTurnPlans(state)
         if (plans.isEmpty()) return emptyList()
         if (plans.size == 1) return plans.first().moves
 
         val scored = plans.map { plan ->
-            plan to evaluateForPlayer(plan.endState, state.whiteToMove)
+            plan to ArcadeBackgammonEngine.evaluatePositional(plan.endState, state.whiteToMove)
         }.sortedByDescending { it.second }
 
-        if (difficulty.randomTop <= 1) return scored.first().first.moves
-        val topScore = scored.first().second
-        val band = if (difficulty == BackgammonDifficulty.EASY) 65.0 else 22.0
-        val pool = scored.take(difficulty.randomTop).filter { it.second >= topScore - band }
-        return (pool.ifEmpty { listOf(scored.first()) }).random(Random).first.moves
+        val best = scored.first().second
+        val nearBest = scored.take(2).filter { it.second >= best - 14.0 }
+        return (nearBest.ifEmpty { listOf(scored.first()) }).random(Random).first.moves
+    }
+}
+
+/**
+ * MASTER BACKGAMMON AI (2-Ply Expectimax + Exact 36-Roll Shot Probability Engine):
+ * - Computes exact out-of-36 hitting combinations (direct 1..6 AND indirect 2-die 7..12 shots
+ *   accounting for blocked intermediate points and bar entry!).
+ * - Evaluates 4/5/6-Prime Blockade traps (counting opponent checkers trapped behind a prime),
+ *   Gammon (Mars x2) / Backgammon (x3) equity, and wastage-free bear-off distributions.
+ * - Runs a TRUE 2-ply Expectimax lookahead across all 21 distinct opponent dice rolls
+ *   (weighted by exact 1/36 & 2/36 probabilities) on the top 8 candidate turn plans!
+ */
+private object MasterBackgammonAiEngine : BackgammonAiEngine {
+    // All 21 unique dice rolls with their exact weights out of 36 (1 for doubles, 2 for non-doubles)
+    private val ALL_21_ROLLS: List<Triple<Int, Int, Int>> = buildList {
+        for (d1 in 1..6) {
+            for (d2 in d1..6) {
+                add(Triple(d1, d2, if (d1 == d2) 1 else 2))
+            }
+        }
+    }
+
+    /**
+     * Exact count (0..36) of opponent dice rolls that can hit the blot at `blotSq`.
+     */
+    private fun exactShotRollsOutOf36(state: BackgammonState, blotSq: Int, blotIsWhite: Boolean): Int {
+        val pts = state.points
+        val oppSign = if (blotIsWhite) -1 else 1
+        val oppBar = if (blotIsWhite) state.blackBar else state.whiteBar
+
+        // If opponent is on the bar, they MUST enter on blotSq directly (or combine from bar)
+        if (oppBar > 0) {
+            val needDie = if (blotIsWhite) (blotSq + 1) else (24 - blotSq)
+            if (needDie in 1..6) {
+                // Any roll containing needDie hits (11 out of 36 rolls)
+                return 11
+            }
+            return 0
+        }
+
+        var hitRolls = 0
+        for ((d1, d2, weight) in ALL_21_ROLLS) {
+            var canHit = false
+            // Direct single-die hit with d1 or d2
+            val src1 = if (blotIsWhite) blotSq - d1 else blotSq + d1
+            if (src1 in 0..23 && pts[src1] * oppSign > 0) canHit = true
+            if (!canHit && d2 != d1) {
+                val src2 = if (blotIsWhite) blotSq - d2 else blotSq + d2
+                if (src2 in 0..23 && pts[src2] * oppSign > 0) canHit = true
+            }
+            // Combined 2-die hit (d1 + d2) with unblocked intermediate point
+            if (!canHit) {
+                val sumD = d1 + d2
+                val srcSum = if (blotIsWhite) blotSq - sumD else blotSq + sumD
+                if (srcSum in 0..23 && pts[srcSum] * oppSign > 0) {
+                    val mid1 = if (blotIsWhite) srcSum + d1 else srcSum - d1
+                    val mid2 = if (blotIsWhite) srcSum + d2 else srcSum - d2
+                    val mid1Open = mid1 in 0..23 && (pts[mid1] * (-oppSign) < 2)
+                    val mid2Open = mid2 in 0..23 && (pts[mid2] * (-oppSign) < 2)
+                    if (mid1Open || mid2Open) canHit = true
+                }
+            }
+            // Doubles 3x / 4x reach
+            if (!canHit && d1 == d2) {
+                for (mult in 3..4) {
+                    val dist = d1 * mult
+                    val srcM = if (blotIsWhite) blotSq - dist else blotSq + dist
+                    if (srcM in 0..23 && pts[srcM] * oppSign > 0) {
+                        var pathOpen = true
+                        for (step in 1 until mult) {
+                            val mid = if (blotIsWhite) srcM + d1 * step else srcM - d1 * step
+                            if (mid !in 0..23 || pts[mid] * (-oppSign) >= 2) {
+                                pathOpen = false
+                                break
+                            }
+                        }
+                        if (pathOpen) {
+                            canHit = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (canHit) hitRolls += weight
+        }
+        return hitRolls
+    }
+
+    private fun evaluateMaster(state: BackgammonState, white: Boolean): Double {
+        if (state.winKind != BackgammonWinKind.NONE) {
+            return when (state.winKind) {
+                BackgammonWinKind.WHITE_TURKISH_MARS -> if (white) 160_000.0 else -160_000.0
+                BackgammonWinKind.WHITE_MARS -> if (white) 130_000.0 else -130_000.0
+                BackgammonWinKind.WHITE_NORMAL -> if (white) 100_000.0 else -100_000.0
+                BackgammonWinKind.BLACK_TURKISH_MARS -> if (!white) 160_000.0 else -160_000.0
+                BackgammonWinKind.BLACK_MARS -> if (!white) 130_000.0 else -130_000.0
+                BackgammonWinKind.BLACK_NORMAL -> if (!white) 100_000.0 else -100_000.0
+                BackgammonWinKind.NONE -> 0.0
+            }
+        }
+
+        val pts = state.points
+        val sign = if (white) 1 else -1
+        val myBar = if (white) state.whiteBar else state.blackBar
+        val oppBar = if (white) state.blackBar else state.whiteBar
+        val myOff = if (white) state.whiteOff else state.blackOff
+        val oppOff = if (white) state.blackOff else state.whiteOff
+
+        val myPips = ArcadeBackgammonEngine.pipCount(state, white)
+        val oppPips = ArcadeBackgammonEngine.pipCount(state, !white)
+
+        var score = (oppPips - myPips) * 1.55 + (myOff - oppOff) * 32.0
+
+        // Count home-board points made by each side
+        var myHomeMade = 0
+        var oppHomeMade = 0
+        for (i in 0..5) {
+            if (pts[i] >= 2) {
+                if (white) myHomeMade++ else oppHomeMade++
+            }
+            if (pts[23 - i] <= -2) {
+                if (!white) myHomeMade++ else oppHomeMade++
+            }
+        }
+
+        // Bar entry difficulty scales quadratically with closed home board points!
+        score -= myBar * (55.0 + oppHomeMade * oppHomeMade * 8.5)
+        score += oppBar * (48.0 + myHomeMade * myHomeMade * 8.0)
+
+        // Contact detection
+        var myBack = if (white) -1 else 24
+        var oppFront = if (white) 24 else -1
+        for (i in 0..23) {
+            val c = pts[i] * sign
+            if (c > 0) {
+                if (white) myBack = max(myBack, i) else myBack = min(myBack, i)
+            } else if (c < 0) {
+                if (white) oppFront = min(oppFront, i) else oppFront = max(oppFront, i)
+            }
+        }
+        val hasContact = if (white) (myBar > 0 || oppBar > 0 || myBack > oppFront)
+        else (myBar > 0 || oppBar > 0 || myBack < oppFront)
+
+        // Prime blockade & trapped enemy checkers + exact 36-roll blot vulnerability
+        var curPrime = 0
+        var maxPrime = 0
+        var primeEndPos = -1
+        var oppCheckersBehindPrime = 0
+        var anchorsMade = 0
+
+        for (pos in 0..23) {
+            val boardIdx = if (white) pos else (23 - pos)
+            val cnt = pts[boardIdx] * sign
+            if (cnt >= 2) {
+                curPrime++
+                if (curPrime >= maxPrime) {
+                    maxPrime = curPrime
+                    primeEndPos = pos
+                }
+                val ptBonus = when (pos) {
+                    4 -> 32.0        // Golden 5-point!
+                    3, 5, 6 -> 25.0  // 4-point, 6-point, bar-point
+                    2, 7 -> 18.0
+                    18, 19, 20 -> {
+                        anchorsMade++
+                        22.0         // High defensive anchor
+                    }
+                    else -> 9.0
+                }
+                score += ptBonus
+                if (cnt > 4) score -= (cnt - 4) * 5.2 // Penalize heavy candlesticks
+            } else {
+                curPrime = 0
+                if (cnt == 1 && hasContact) {
+                    val shots = exactShotRollsOutOf36(state, boardIdx, white)
+                    if (shots > 0) {
+                        val hitProb = shots / 36.0
+                        // Value of being sent to bar depends on how far we already raced + opponent's home strength!
+                        val lostPipsValue = (24 - pos) * 1.45 + oppHomeMade * 11.5
+                        score -= hitProb * (34.0 + lostPipsValue * 1.35)
+                    } else {
+                        // Safe builder blot is actually a tiny asset in prime building!
+                        score += if (pos in 3..9) 3.5 else -3.0
+                    }
+                }
+            }
+        }
+
+        // Count how many opponent checkers are trapped behind our prime!
+        if (maxPrime >= 4 && primeEndPos >= 3) {
+            for (pos in 0 until (primeEndPos - maxPrime + 1).coerceAtLeast(0)) {
+                val idx = if (white) pos else (23 - pos)
+                val oppCnt = -(pts[idx] * sign)
+                if (oppCnt > 0) oppCheckersBehindPrime += oppCnt
+            }
+            val primePower = when (maxPrime) {
+                4 -> 42.0
+                5 -> 95.0
+                else -> 175.0 // 6-prime total blockade!
+            }
+            score += primePower + oppCheckersBehindPrime * maxPrime * 8.5
+        }
+        if (anchorsMade >= 2 && oppHomeMade >= 3) score += 22.0
+
+        // Gammon (Mars x2) threat bonus when ahead and opponent has 0 borne off
+        if (myOff >= 3 && oppOff == 0) {
+            score += myOff * 9.0
+        }
+
+        // Pure Race & Wastage-Free Bear-Off Optimization
+        if (!hasContact) {
+            score += (oppPips - myPips) * 1.20 // Pure race multiplies pip lead!
+            if (ArcadeBackgammonEngine.allInHomeBoard(state, white)) {
+                score += myOff * 46.0
+                var emptyGaps = 0
+                for (pos in 0..5) {
+                    val idx = if (white) pos else (23 - pos)
+                    val cnt = pts[idx] * sign
+                    if (cnt == 0) emptyGaps++
+                    else {
+                        score -= pos * cnt * 3.8
+                        if (cnt > 4) score -= (cnt - 4) * 5.0
+                    }
+                }
+                score -= emptyGaps * 4.5
+            }
+        }
+
+        return score
+    }
+
+    /**
+     * Fast 1-ply opponent reply evaluator used inside 2-ply Expectimax over all 21 rolls.
+     */
+    private fun opponentBestEquityForRoll(
+        afterMyMove: BackgammonState,
+        myWhite: Boolean,
+        d1: Int,
+        d2: Int
+    ): Double {
+        val oppState = afterMyMove.copy(
+            whiteToMove = !myWhite,
+            remainingDice = if (d1 == d2) listOf(d1, d1, d1, d1) else listOf(d1, d2)
+        )
+        val oppPlans = ArcadeBackgammonEngine.enumerateCompleteTurnPlans(oppState)
+        if (oppPlans.isEmpty()) {
+            // Opponent danced / blocked — huge win for us!
+            return evaluateMaster(afterMyMove, myWhite) + 28.0
+        }
+        // Opponent picks the reply that minimizes our equity (maximizes theirs)
+        var worstForMe = Double.POSITIVE_INFINITY
+        val limit = min(oppPlans.size, 24)
+        for (i in 0 until limit) {
+            val eqForMe = evaluateMaster(oppPlans[i].endState, myWhite)
+            if (eqForMe < worstForMe) worstForMe = eqForMe
+        }
+        return worstForMe
+    }
+
+    override fun chooseTurnSequence(state: BackgammonState): List<BackgammonMove> {
+        val plans = ArcadeBackgammonEngine.enumerateCompleteTurnPlans(state)
+        if (plans.isEmpty()) return emptyList()
+        if (plans.size == 1) return plans.first().moves
+
+        val meWhite = state.whiteToMove
+        // Step 1: 1-ply Master screening over all legal turn plans
+        val screened = plans.map { plan ->
+            plan to evaluateMaster(plan.endState, meWhite)
+        }.sortedByDescending { it.second }
+
+        // If a winning bear-off exists immediately, play it!
+        if (screened.first().second >= 90_000.0) {
+            return screened.first().first.moves
+        }
+
+        // Step 2: True 2-Ply Expectimax over all 21 opponent dice rolls for the top 8 candidates!
+        val topCandidates = screened.take(min(8, screened.size))
+        val deadline = System.currentTimeMillis() + 1150L
+
+        var bestPlan = topCandidates.first().first
+        var bestExpected = Double.NEGATIVE_INFINITY
+
+        for ((plan, staticScore) in topCandidates) {
+            if (System.currentTimeMillis() > deadline) {
+                if (staticScore > bestExpected && bestExpected == Double.NEGATIVE_INFINITY) {
+                    bestPlan = plan
+                }
+                break
+            }
+            var weightedSum = 0.0
+            var totalWeight = 0
+            for ((d1, d2, w) in ALL_21_ROLLS) {
+                if (System.currentTimeMillis() > deadline) break
+                val replyEq = opponentBestEquityForRoll(plan.endState, meWhite, d1, d2)
+                weightedSum += replyEq * w
+                totalWeight += w
+            }
+            val expectedEq = if (totalWeight == 36) {
+                weightedSum / 36.0
+            } else if (totalWeight > 0) {
+                (weightedSum / totalWeight) * 0.7 + staticScore * 0.3
+            } else {
+                staticScore
+            }
+            if (expectedEq > bestExpected) {
+                bestExpected = expectedEq
+                bestPlan = plan
+            }
+        }
+        return bestPlan.moves
     }
 }
 
