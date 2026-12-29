@@ -563,7 +563,7 @@ fun OmniBeatMoviesHubScreen(
                             Icon(
                                 Icons.Rounded.Tune,
                                 contentDescription = if (isEn) "Movies Settings" else "הגדרות סרטים",
-                                tint = if (displayPrefs.movieDataSaverEnabled) Color(0xFF2ED573) else SpotifyWhite
+                                tint = if (displayPrefs.movieDataSaverEnabled) accent else SpotifyWhite
                             )
                         }
                         if (displayPrefs.movieDataSaverEnabled) {
@@ -573,7 +573,7 @@ fun OmniBeatMoviesHubScreen(
                                     .padding(top = 10.dp, end = 10.dp)
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF2ED573))
+                                    .background(accent)
                             )
                         }
                     }
