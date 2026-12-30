@@ -214,7 +214,7 @@ private object OmniBeatMultiCatalogFetcher {
                 val desc = it.optString("Description")
                     .ifBlank { it.optString("description") }
                     .replace(Regex("<[^>]+>"), " ")
-                    .replace(Regex("\s+"), " ")
+                    .replace(Regex("\\s+"), " ")
                     .trim()
                     .take(165)
 
