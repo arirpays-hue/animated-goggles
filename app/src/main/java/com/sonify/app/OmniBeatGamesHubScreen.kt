@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.9 — 1-Tap Popular Cloud Catalogs + Multi-Feed Merger + Hidden URLs)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.10 — Built-In Ad & Popup Blocker + Preroll Bypass + Popular Catalogs)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -1605,6 +1605,270 @@ private fun GamesSourcesManagerDialog(
 }
 
 // =====================================================================
+// BUILT-IN WEBVIEW AD, POPUP & PREROLL BLOCKER (WITH NON-BREAKING SDK STUBS)
+// =====================================================================
+private object OmniBeatGameAdBlocker {
+    private val BLOCKED_HOST_TOKENS = listOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "imasdk.googleapis.com",
+        "adservice.google.",
+        "pagead2.googlesyndication",
+        "tpc.googlesyndication",
+        "securepubads.g.doubleclick",
+        "ads.gamemonetize.",
+        "ad.gamedistribution.",
+        "ads.gamedistribution.",
+        "ads.gamepix.",
+        "popads.net",
+        "popcash.net",
+        "exoclick.com",
+        "propellerads.com",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "taboola.com",
+        "outbrain.com",
+        "mgid.com",
+        "criteo.com",
+        "criteo.net",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "adnxs.com",
+        "openx.net",
+        "casalemedia.com",
+        "amazon-adsystem.com",
+        "moatads.com",
+        "adsafeprotected.com",
+        "cpmstar.com",
+        "adinplay.com",
+        "playwire.com",
+        "unityads.unity3d.com",
+        "applovin.com",
+        "vungle.com",
+        "ironsrc.com",
+        "smartadserver.com",
+        "yieldmo.com",
+        "33across.com",
+        "bidswitch.net",
+        "indexww.com",
+        "spotxchange.com",
+        "springserve.com",
+        "teads.tv",
+        "sharethrough.com",
+        "adroll.com",
+        "adform.net",
+        "adcolony.com",
+        "chartboost.com",
+        "inmobi.com",
+        "revcontent.com",
+        "zedo.com",
+        "quantserve.com",
+        "scorecardresearch.com",
+        "2mdn.net",
+        "google-analytics.com",
+        "googletagmanager.com"
+    )
+
+    private val BLOCKED_PATH_TOKENS = listOf(
+        "/pagead/",
+        "/vast",
+        "/vpaid",
+        "/preroll",
+        "/midroll",
+        "/gamemonetize/ads",
+        "/adserver",
+        "/popunder",
+        "show_ads.js",
+        "adsbygoogle.js",
+        "gpt.js",
+        "ima3.js",
+        "prebid.js"
+    )
+
+    private val GAMEMONETIZE_SDK_STUB = """
+        (function(){
+          function fire(n){
+            try {
+              if (window.SDK_OPTIONS && typeof window.SDK_OPTIONS.onEvent === 'function') {
+                window.SDK_OPTIONS.onEvent({ name: n, message: '', status: 'success' });
+              }
+            } catch(e){}
+          }
+          var stub = {
+            showBanner: function(){ fire('SDK_GAME_START'); return Promise.resolve(); },
+            showAd: function(){ fire('SDK_GAME_START'); return Promise.resolve(); },
+            triggerEvent: function(){ fire('SDK_GAME_START'); },
+            init: function(){ setTimeout(function(){ fire('SDK_READY'); fire('SDK_GAME_START'); }, 30); }
+          };
+          window.sdk = stub;
+          window.GameMonetize = stub;
+          setTimeout(function(){ fire('SDK_READY'); fire('SDK_GAME_START'); }, 40);
+        })();
+    """.trimIndent()
+
+    private val GAMEDISTRIBUTION_SDK_STUB = """
+        (function(){
+          function fire(n){
+            try {
+              if (window.GD_OPTIONS && typeof window.GD_OPTIONS.onEvent === 'function') {
+                window.GD_OPTIONS.onEvent({ name: n, message: '', status: 'success' });
+              }
+            } catch(e){}
+          }
+          var gd = {
+            showAd: function(){
+              setTimeout(function(){ fire('SDK_GAME_START'); }, 20);
+              return Promise.resolve();
+            },
+            preloadAd: function(){ return Promise.resolve(); },
+            cancelAd: function(){},
+            openConsole: function(){}
+          };
+          window.gdsdk = gd;
+          setTimeout(function(){ fire('SDK_READY'); fire('SDK_GAME_START'); }, 40);
+        })();
+    """.trimIndent()
+
+    private val GAMEPIX_SDK_STUB = """
+        (function(){
+          window.GamePix = window.GamePix || {
+            interstitialAd: function(){ return Promise.resolve({ success: true }); },
+            rewardAd: function(){ return Promise.resolve({ success: true }); },
+            updateScore: function(){},
+            updateLevel: function(){},
+            happyMoment: function(){},
+            lang: function(){ return 'en'; },
+            localStorage: window.localStorage
+          };
+        })();
+    """.trimIndent()
+
+    private val IMA_SDK_STUB = """
+        (function(){
+          window.google = window.google || {};
+          window.google.ima = window.google.ima || {
+            AdEvent: { Type: { ALL_ADS_COMPLETED: 'allAdsCompleted', COMPLETE: 'complete', CONTENT_RESUME_REQUESTED: 'contentResumeRequested', LOADED: 'loaded', STARTED: 'started' } },
+            AdErrorEvent: { Type: { AD_ERROR: 'adError' } },
+            AdsManagerLoadedEvent: { Type: { ADS_MANAGER_LOADED: 'adsManagerLoaded' } },
+            ViewMode: { NORMAL: 'normal', FULLSCREEN: 'fullscreen' },
+            AdDisplayContainer: function(){ this.initialize = function(){}; this.destroy = function(){}; },
+            AdsRequest: function(){},
+            AdsRenderingSettings: function(){},
+            AdsLoader: function(){
+              var listeners = {};
+              this.addEventListener = function(t, fn){ listeners[t] = listeners[t] || []; listeners[t].push(fn); };
+              this.removeEventListener = function(){};
+              this.contentComplete = function(){};
+              this.destroy = function(){};
+              this.requestAds = function(){
+                setTimeout(function(){
+                  var arr = listeners['adError'] || [];
+                  for (var i = 0; i < arr.length; i++) { try { arr[i]({ getError: function(){ return { getMessage: function(){ return 'blocked'; } }; } }); } catch(e){} }
+                }, 15);
+              };
+            },
+            settings: { setVpaidMode: function(){}, setLocale: function(){}, setDisableCustomPlaybackForIOS10Plus: function(){} }
+          };
+        })();
+    """.trimIndent()
+
+    private fun jsResponse(js: String): WebResourceResponse {
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-store"
+        )
+        return WebResourceResponse("application/javascript", "utf-8", 200, "OK", headers, ByteArrayInputStream(js.toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun emptyBlockedResponse(): WebResourceResponse {
+        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+        return WebResourceResponse("text/plain", "utf-8", 204, "No Content", headers, ByteArrayInputStream(ByteArray(0)))
+    }
+
+    fun isAdUrl(url: String): Boolean {
+        val low = url.lowercase()
+        val host = runCatching { android.net.Uri.parse(low).host.orEmpty() }.getOrDefault("")
+        if (host.isNotEmpty() && BLOCKED_HOST_TOKENS.any { host.contains(it) }) return true
+        if (BLOCKED_PATH_TOKENS.any { low.contains(it) }) return true
+        return false
+    }
+
+    fun interceptAdOrSdk(url: String): WebResourceResponse? {
+        val low = url.lowercase()
+        // 1. Non-breaking SDK stubs so games NEVER freeze waiting for a preroll ad!
+        if ((low.contains("api.gamemonetize.") || low.contains("gamemonetize.com")) && low.contains("sdk") && low.contains(".js")) {
+            return jsResponse(GAMEMONETIZE_SDK_STUB)
+        }
+        if (low.contains("api.gamedistribution.com") && low.contains(".js")) {
+            return jsResponse(GAMEDISTRIBUTION_SDK_STUB)
+        }
+        if (low.contains("gamepix.com") && (low.contains("sdk") || low.contains("integration")) && low.contains(".js")) {
+            return jsResponse(GAMEPIX_SDK_STUB)
+        }
+        if (low.contains("imasdk.googleapis.com") && low.contains(".js")) {
+            return jsResponse(IMA_SDK_STUB)
+        }
+        // 2. Hard-block all ad network / preroll video / popup requests
+        if (isAdUrl(low)) {
+            return emptyBlockedResponse()
+        }
+        return null
+    }
+
+    fun isExternalRedirectBlocked(targetUrl: String, initialGameHost: String): Boolean {
+        val low = targetUrl.lowercase()
+        if (!low.startsWith("http://") && !low.startsWith("https://")) return true
+        if (isAdUrl(low)) return true
+        val targetHost = runCatching { android.net.Uri.parse(low).host.orEmpty() }.getOrDefault("")
+        if (targetHost.isBlank()) return true
+        if (targetHost.contains("play.google.com") || targetHost.contains("apps.apple.com")) return true
+        if (initialGameHost.isBlank()) return false
+        val baseInit = initialGameHost.split(".").takeLast(2).joinToString(".")
+        val baseTarget = targetHost.split(".").takeLast(2).joinToString(".")
+        // Allow staying on same root game domain or known CDN sub-host; block unrelated ad click-through redirects!
+        return baseInit != baseTarget &&
+            !targetHost.contains("gamemonetize") &&
+            !targetHost.contains("gamedistribution") &&
+            !targetHost.contains("gamepix") &&
+            !targetHost.contains("htmlgames")
+    }
+
+    val IN_PAGE_GUARD_JS: String = """
+        (function(){
+          if (window.__omniAdGuard) return;
+          window.__omniAdGuard = true;
+          try { window.open = function(){ return null; }; } catch(e){}
+          try {
+            var st = document.createElement('style');
+            st.textContent = [
+              '#ima-ad-container, .ima-ad-container, .gm-ad-container, #gm-ad-container,',
+              '[id*="google_ads"], [id*="preroll"], [class*="preroll"],',
+              '[id*="ad-overlay"], [class*="ad-overlay"], [class*="adBanner"],',
+              'iframe[src*="doubleclick"], iframe[src*="googlesyndication"], iframe[src*="gamemonetize.com/ads"] {',
+              '  display: none !important; visibility: hidden !important; pointer-events: none !important; opacity: 0 !important;',
+              '}'
+            ].join('\n');
+            (document.head || document.documentElement).appendChild(st);
+          } catch(e){}
+          function sweep(){
+            try {
+              var btns = document.querySelectorAll('button, div, span, a');
+              for (var i = 0; i < btns.length; i++) {
+                var el = btns[i];
+                var t = (el.textContent || '').trim().toLowerCase();
+                if (t === 'skip' || t === 'skip ad' || t === 'skip ads' || t === 'close ad' || t === 'continue to game') {
+                  el.click();
+                }
+              }
+            } catch(e){}
+          }
+          setInterval(sweep, 900);
+        })();
+    """.trimIndent()
+}
+
+// =====================================================================
 // 2. FULLSCREEN HARDWARE-ACCELERATED WEB GAME PLAYER (TRUE EDGE-TO-EDGE)
 // =====================================================================
 @SuppressLint("SetJavaScriptEnabled")
@@ -1846,6 +2110,10 @@ private fun OmniBeatWebGamePlayer(
                         }
                     }
 
+                    val initialGameHost = runCatching {
+                        android.net.Uri.parse(launchUrl).host.orEmpty().lowercase()
+                    }.getOrDefault("")
+
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val u = request?.url?.toString().orEmpty()
@@ -1853,7 +2121,9 @@ private fun OmniBeatWebGamePlayer(
                                 return false
                             }
                             if (offlineRecord != null) return true
-                            return !OmniBeatGameDownloadManager.isSafeGameUrl(u)
+                            if (!OmniBeatGameDownloadManager.isSafeGameUrl(u)) return true
+                            if (OmniBeatGameAdBlocker.isExternalRedirectBlocked(u, initialGameHost)) return true
+                            return false
                         }
 
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -1865,6 +2135,8 @@ private fun OmniBeatWebGamePlayer(
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
                             } else if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                                // Block ads, popups & preroll video SDKs BEFORE they load!
+                                OmniBeatGameAdBlocker.interceptAdOrSdk(u)?.let { return it }
                                 // Strict online enforcement for streamed (non-downloaded) games
                                 if (!OmniBeatGamesNetwork.isOnline(ctx)) {
                                     if (request?.isForMainFrame == true) {
@@ -1900,6 +2172,9 @@ private fun OmniBeatWebGamePlayer(
                             super.onPageFinished(view, url)
                             isLoading = false
                             injectSafeAreaCssVars(view)
+                            if (offlineRecord == null) {
+                                runCatching { view?.evaluateJavascript(OmniBeatGameAdBlocker.IN_PAGE_GUARD_JS, null) }
+                            }
                         }
                     }
 
