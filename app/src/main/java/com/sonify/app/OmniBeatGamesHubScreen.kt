@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.8 — Multi-Catalog Merger + External Feed Adapter + Hidden URLs)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.9 — 1-Tap Popular Cloud Catalogs + Multi-Feed Merger + Hidden URLs)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -182,28 +182,62 @@ private object OmniBeatMultiCatalogFetcher {
             }
         }
 
-        // Case C: GameDistribution JSON Feed -> [ { Title, Description, Url, Asset, Category, Width, Height, Md5 } ]
+        // Case C: Array JSON Feeds (GameMonetize / HTMLGames / GameDistribution)
         if (trimmed.startsWith("[")) {
             val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return rawBody to streamOnly
             val outGames = JSONArray()
             val limit = minOf(arr.length(), 60)
             for (i in 0 until limit) {
                 val it = arr.optJSONObject(i) ?: continue
-                val playUrl = it.optString("Url").ifBlank { it.optString("url") }.trim()
+                val playUrl = it.optString("Url")
+                    .ifBlank { it.optString("url") }
+                    .ifBlank { it.optString("embed") }
+                    .trim()
                 if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
-                val title = it.optString("Title").ifBlank { it.optString("title") }.trim().ifBlank { "Game #${i + 1}" }
-                val rawId = it.optString("Md5").ifBlank { it.optString("id") }.ifBlank { title }
-                val id = slugId("gd", rawId, i)
-                val desc = it.optString("Description").ifBlank { it.optString("description") }.trim().take(180)
+
+                val title = it.optString("Title")
+                    .ifBlank { it.optString("title") }
+                    .ifBlank { it.optString("name") }
+                    .trim()
+                    .ifBlank { "Game #${i + 1}" }
+
+                val prefix = when {
+                    it.has("Md5") || it.has("Asset") -> "gd"
+                    it.has("thumb2") || it.has("name") -> "hg"
+                    else -> "gm"
+                }
+                val rawId = it.optString("Md5")
+                    .ifBlank { it.optString("id") }
+                    .ifBlank { title }
+                val id = slugId(prefix, rawId, i)
+
+                val desc = it.optString("Description")
+                    .ifBlank { it.optString("description") }
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace(Regex("\s+"), " ")
+                    .trim()
+                    .take(165)
+
                 val assets = it.optJSONArray("Asset")
-                var cover = it.optString("coverUrl").ifBlank { it.optString("Thumb") }.trim()
+                var cover = it.optString("coverUrl")
+                    .ifBlank { it.optString("thumb2") }
+                    .ifBlank { it.optString("thumb3") }
+                    .ifBlank { it.optString("thumb") }
+                    .ifBlank { it.optString("Thumb") }
+                    .ifBlank { it.optString("image") }
+                    .trim()
                 if (cover.isBlank() && assets != null && assets.length() > 0) {
                     cover = assets.optString(0).trim()
                 }
+
                 val cats = it.optJSONArray("Category")
-                val catRaw = if (cats != null && cats.length() > 0) cats.optString(0) else it.optString("category")
-                val w = it.optInt("Width", 0)
-                val h = it.optInt("Height", 0)
+                val catRaw = if (cats != null && cats.length() > 0) {
+                    cats.optString(0)
+                } else {
+                    it.optString("category").ifBlank { it.optString("Category") }
+                }
+                val w = it.optInt("Width", it.optInt("width", 0))
+                val h = it.optInt("Height", it.optInt("height", 0))
                 val orient = when {
                     w > h && w > 0 -> "landscape"
                     h > w && h > 0 -> "portrait"
@@ -1302,6 +1336,50 @@ private fun GameCatalogCard(
     }
 }
 
+private data class PopularCatalogPreset(
+    val id: String,
+    val titleHe: String,
+    val titleEn: String,
+    val subtitleHe: String,
+    val subtitleEn: String,
+    val feedUrl: String
+)
+
+private val POPULAR_CATALOG_PRESETS = listOf(
+    PopularCatalogPreset(
+        id = "preset_gamemonetize",
+        titleHe = "GameMonetize פופולריים",
+        titleEn = "GameMonetize Popular",
+        subtitleHe = "משחקי HTML5 חמים לנייד",
+        subtitleEn = "Trending mobile HTML5 games",
+        feedUrl = "https://gamemonetize.com/feed.php?format=0&num=30&type=html5&page=1"
+    ),
+    PopularCatalogPreset(
+        id = "preset_htmlgames",
+        titleHe = "HTMLGames ארקייד ופאזל",
+        titleEn = "HTMLGames Arcade & Puzzle",
+        subtitleHe = "מאות משחקי חשיבה, קלפים וארקייד",
+        subtitleEn = "Classic puzzle, card & arcade hits",
+        feedUrl = "https://www.htmlgames.com/rss/games.php?json"
+    ),
+    PopularCatalogPreset(
+        id = "preset_gamepix",
+        titleHe = "GamePix להיטים",
+        titleEn = "GamePix Hits",
+        subtitleHe = "אקשן, מירוצים וספורט בענן",
+        subtitleEn = "Action, racing & sports cloud hits",
+        feedUrl = "https://feeds.gamepix.com/v2/json?sid=1&pagination=30&page=1"
+    ),
+    PopularCatalogPreset(
+        id = "preset_gamedist",
+        titleHe = "GameDistribution ענק",
+        titleEn = "GameDistribution Catalog",
+        subtitleHe = "קטלוג גלובלי מותאם לנייד",
+        subtitleEn = "Global mobile-ready HTML5 catalog",
+        feedUrl = "https://catalog.api.gamedistribution.com/api/v2.0/rss/All/?collection=all&categories=All&tags=All&subType=all&type=all&mobile=1&rewarded=all&amount=30&page=1&format=json"
+    )
+)
+
 @Composable
 private fun GamesSourcesManagerDialog(
     sources: List<GameSourceSite>,
@@ -1331,7 +1409,7 @@ private fun GamesSourcesManagerDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (sources.isNotEmpty()) {
                     sources.forEach { src ->
                         val sel = src.id == activeSourceId
@@ -1404,8 +1482,77 @@ private fun GamesSourcesManagerDialog(
                     HorizontalDivider(color = SpotifyCard)
                 }
                 Text(
-                    if (isEn) "Add a games catalog or external partner feed (GamePix / GameDistribution):"
-                    else "הוספת קטלוג נוסף או פיד שותפים (GamePix / GameDistribution):",
+                    if (isEn) "Popular Cloud Catalogs (1-Tap Connect):"
+                    else "קטלוגים פופולריים (חיבור בלחיצה אחת):",
+                    color = SpotifyWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    POPULAR_CATALOG_PRESETS.forEach { preset ->
+                        val alreadyAdded = sources.any {
+                            it.catalogUrl.equals(preset.feedUrl, ignoreCase = true) ||
+                                it.name.equals(preset.titleHe, ignoreCase = true) ||
+                                it.name.equals(preset.titleEn, ignoreCase = true)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (alreadyAdded) accent.copy(alpha = 0.14f) else SpotifyCard)
+                                .border(
+                                    1.dp,
+                                    if (alreadyAdded) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = !alreadyAdded) {
+                                    onAdd(if (isEn) preset.titleEn else preset.titleHe, preset.feedUrl)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isEn) preset.titleEn else preset.titleHe,
+                                    color = SpotifyWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isEn) preset.subtitleEn else preset.subtitleHe,
+                                    color = SpotifySubtle,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (alreadyAdded) {
+                                Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent.copy(alpha = 0.22f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Add" else "הוסף",
+                                        color = accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = SpotifyCard)
+                Text(
+                    if (isEn) "Or add a custom server manually:"
+                    else "או הוסף שרת מותאם אישית:",
                     color = SpotifyWhite,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
