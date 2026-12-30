@@ -1708,7 +1708,7 @@ private fun applyTrueFullscreenDialogWindow(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             lp.fitInsetsTypes = 0
             lp.fitInsetsSides = 0
-            lp.fitInsetsIgnoringVisibility = true
+            lp.setFitInsetsIgnoringVisibility(true)
         }
         win.attributes = lp
         win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
