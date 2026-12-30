@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.6 — Hidden Source URLs + True Fullscreen OEM Fix)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.8 — Multi-Catalog Merger + External Feed Adapter + Hidden URLs)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -76,13 +76,193 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+// =====================================================================
+// MULTI-CATALOG & EXTERNAL FEED ADAPTER (GamePix / GameDistribution / OmniBeat JSON)
+// =====================================================================
+private data class ExternalFeedResult(
+    val games: List<CloudGameItem>,
+    val streamOnlyIds: Set<String>
+)
+
+private object OmniBeatMultiCatalogFetcher {
+    private fun mapCategoryHe(raw: String): String {
+        val c = raw.trim().lowercase()
+        return when {
+            c.isBlank() -> "ארקייד"
+            c.contains("sport") || c.contains("soccer") || c.contains("football") || c.contains("basketball") || c.contains("tennis") || c.contains("billiard") -> "ספורט"
+            c.contains("rac") || c.contains("car") || c.contains("driv") || c.contains("bike") || c.contains("moto") -> "מירוץ"
+            c.contains("puzzl") || c.contains("brain") || c.contains("logic") || c.contains("sudoku") || c.contains("maze") || c.contains("match") -> "חשיבה"
+            c.contains("board") || c.contains("chess") || c.contains("card") || c.contains("table") -> "לוח 3D"
+            c.contains("action") || c.contains("shoot") || c.contains("fight") || c.contains("combat") -> "אקשן"
+            c.contains("adventure") || c.contains("platform") || c.contains("run") -> "הרפתקאות"
+            else -> raw.trim().take(18)
+        }
+    }
+
+    private fun slugId(prefix: String, raw: String, fallbackIdx: Int): String {
+        val clean = raw.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(36)
+        return if (clean.isNotBlank()) "${prefix}_$clean" else "${prefix}_game_$fallbackIdx"
+    }
+
+    private fun normalizeExternalFeedToCatalogJson(rawBody: String): Pair<String, Set<String>> {
+        val trimmed = rawBody.trim()
+        val streamOnly = mutableSetOf<String>()
+        if (trimmed.isEmpty()) return rawBody to streamOnly
+
+        // Case A: Standard OmniBeat catalog.json -> { "games": [ ... ] }
+        if (trimmed.startsWith("{")) {
+            val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return rawBody to streamOnly
+            val existingGames = root.optJSONArray("games")
+            if (existingGames != null) {
+                for (i in 0 until existingGames.length()) {
+                    val g = existingGames.optJSONObject(i) ?: continue
+                    val id = g.optString("id").trim()
+                    val zip = g.optString("offlineZipUrl").trim()
+                    if (id.isNotBlank() && zip.isBlank()) streamOnly.add(id)
+                }
+                return trimmed to streamOnly
+            }
+
+            // Case B: GamePix JSON Feed -> { "items": [ { id, title, description, category, url, banner_image, image, orientation } ] }
+            val items = root.optJSONArray("items") ?: root.optJSONArray("data")
+            if (items != null) {
+                val outGames = JSONArray()
+                val limit = minOf(items.length(), 60)
+                for (i in 0 until limit) {
+                    val it = items.optJSONObject(i) ?: continue
+                    val playUrl = it.optString("url").ifBlank { it.optString("playUrl") }.trim()
+                    if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
+                    val rawId = it.optString("namespace").ifBlank { it.optString("id") }.ifBlank { it.optString("title") }
+                    val id = slugId("gpx", rawId, i)
+                    val title = it.optString("title").trim().ifBlank { "Game #${i + 1}" }
+                    val desc = it.optString("description").trim().take(180)
+                    val cover = it.optString("banner_image").ifBlank { it.optString("image") }.trim()
+                    val cat = mapCategoryHe(it.optString("category"))
+                    val orient = it.optString("orientation").lowercase().let { o ->
+                        when {
+                            o.contains("land") -> "landscape"
+                            o.contains("port") -> "portrait"
+                            else -> "auto"
+                        }
+                    }
+                    outGames.put(JSONObject().apply {
+                        put("id", id)
+                        put("title", title)
+                        put("titleEn", title)
+                        put("description", desc)
+                        put("descriptionEn", desc)
+                        put("category", cat)
+                        put("version", "1.0.0")
+                        put("sizeMb", 0.0)
+                        put("orientation", orient)
+                        put("coverUrl", cover)
+                        put("playUrl", playUrl)
+                        put("offlineZipUrl", "")
+                        put("featured", false)
+                    })
+                    streamOnly.add(id)
+                }
+                val wrapped = JSONObject().apply {
+                    put("portalName", "Cloud Partner Feed")
+                    put("games", outGames)
+                }
+                return wrapped.toString() to streamOnly
+            }
+        }
+
+        // Case C: GameDistribution JSON Feed -> [ { Title, Description, Url, Asset, Category, Width, Height, Md5 } ]
+        if (trimmed.startsWith("[")) {
+            val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return rawBody to streamOnly
+            val outGames = JSONArray()
+            val limit = minOf(arr.length(), 60)
+            for (i in 0 until limit) {
+                val it = arr.optJSONObject(i) ?: continue
+                val playUrl = it.optString("Url").ifBlank { it.optString("url") }.trim()
+                if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
+                val title = it.optString("Title").ifBlank { it.optString("title") }.trim().ifBlank { "Game #${i + 1}" }
+                val rawId = it.optString("Md5").ifBlank { it.optString("id") }.ifBlank { title }
+                val id = slugId("gd", rawId, i)
+                val desc = it.optString("Description").ifBlank { it.optString("description") }.trim().take(180)
+                val assets = it.optJSONArray("Asset")
+                var cover = it.optString("coverUrl").ifBlank { it.optString("Thumb") }.trim()
+                if (cover.isBlank() && assets != null && assets.length() > 0) {
+                    cover = assets.optString(0).trim()
+                }
+                val cats = it.optJSONArray("Category")
+                val catRaw = if (cats != null && cats.length() > 0) cats.optString(0) else it.optString("category")
+                val w = it.optInt("Width", 0)
+                val h = it.optInt("Height", 0)
+                val orient = when {
+                    w > h && w > 0 -> "landscape"
+                    h > w && h > 0 -> "portrait"
+                    else -> "auto"
+                }
+                outGames.put(JSONObject().apply {
+                    put("id", id)
+                    put("title", title)
+                    put("titleEn", title)
+                    put("description", desc)
+                    put("descriptionEn", desc)
+                    put("category", mapCategoryHe(catRaw))
+                    put("version", "1.0.0")
+                    put("sizeMb", 0.0)
+                    put("orientation", orient)
+                    put("coverUrl", cover)
+                    put("playUrl", playUrl)
+                    put("offlineZipUrl", "")
+                    put("featured", false)
+                })
+                streamOnly.add(id)
+            }
+            val wrapped = JSONObject().apply {
+                put("portalName", "Cloud Partner Feed")
+                put("games", outGames)
+            }
+            return wrapped.toString() to streamOnly
+        }
+
+        return rawBody to streamOnly
+    }
+
+    suspend fun fetchSourceNormalized(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
+        val result = runCatching {
+            val sep = if (src.catalogUrl.contains("?")) "&" else "?"
+            val conn = (URL("${src.catalogUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 9_000
+                readTimeout = 11_000
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching ExternalFeedResult(emptyList(), emptySet())
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body)
+                val parsed = OmniBeatGamesRepository.parseCatalogJson(normJson, src)
+                ExternalFeedResult(parsed, streamOnly)
+            } finally {
+                conn.disconnect()
+            }
+        }
+        result.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
+    }
+}
 
 private enum class GamesHubTab(val labelHe: String, val labelEn: String) {
     ALL("הכל", "All"),
-    CLOUD("מהאתר", "Cloud"),
+    CLOUD("בענן", "Cloud"),
     OFFLINE("אופליין", "Offline"),
     LIKED("אהובים", "Favorites");
 
@@ -170,6 +350,9 @@ fun OmniBeatGamesHubScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isLoadingCloud by remember { mutableStateOf(false) }
     var cloudError by remember { mutableStateOf<String?>(null) }
+    var mergeAllSources by remember { mutableStateOf(true) }
+    var mergedExtraGames by remember { mutableStateOf<List<CloudGameItem>>(emptyList()) }
+    var streamOnlyGameIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showSourcesDialog by remember { mutableStateOf(false) }
     var selectedPreviewGame by remember { mutableStateOf<CloudGameItem?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<OfflineGameRecord?>(null) }
@@ -203,13 +386,49 @@ fun OmniBeatGamesHubScreen(
     }
 
     fun refreshCloudCatalog(src: GameSourceSite?) {
-        if (src == null) return
+        if (src == null && sources.isEmpty()) return
         scope.launch {
             isLoadingCloud = true
             cloudError = null
-            val res = OmniBeatGamesRepository.fetchCatalog(context, src)
+            val primary = src ?: sources.firstOrNull()
+            var anySuccess = false
+            val extraAcc = mutableListOf<CloudGameItem>()
+            val streamOnlyAcc = mutableSetOf<String>()
+
+            if (primary != null) {
+                val res = OmniBeatGamesRepository.fetchCatalog(context, primary)
+                if (res.isSuccess) {
+                    anySuccess = true
+                } else {
+                    // Fallback: maybe active source itself is a GamePix/GameDistribution external JSON feed!
+                    val ext = OmniBeatMultiCatalogFetcher.fetchSourceNormalized(primary)
+                    if (ext.games.isNotEmpty()) {
+                        anySuccess = true
+                        extraAcc.addAll(ext.games)
+                        streamOnlyAcc.addAll(ext.streamOnlyIds)
+                    }
+                }
+            }
+
+            // Merge ALL additional configured servers in parallel when mergeAllSources is active!
+            if (mergeAllSources && sources.size > 1 && OmniBeatGamesNetwork.isOnline(context)) {
+                val others = sources.filter { it.id != primary?.id }
+                val fetched = others.map { otherSrc ->
+                    async { OmniBeatMultiCatalogFetcher.fetchSourceNormalized(otherSrc) }
+                }.awaitAll()
+                fetched.forEach { r ->
+                    if (r.games.isNotEmpty()) {
+                        anySuccess = true
+                        extraAcc.addAll(r.games)
+                        streamOnlyAcc.addAll(r.streamOnlyIds)
+                    }
+                }
+            }
+
+            mergedExtraGames = extraAcc
+            streamOnlyGameIds = streamOnlyAcc
             isLoadingCloud = false
-            res.onFailure {
+            if (!anySuccess && !OmniBeatGamesNetwork.isOnline(context)) {
                 cloudError = if (isEn) {
                     "Offline mode: only downloaded games can be played without internet."
                 } else {
@@ -219,7 +438,7 @@ fun OmniBeatGamesHubScreen(
         }
     }
 
-    LaunchedEffect(activeSource?.id, activeSource?.catalogUrl) {
+    LaunchedEffect(activeSource?.id, activeSource?.catalogUrl, sources.size, mergeAllSources) {
         refreshCloudCatalog(activeSource)
     }
 
@@ -275,12 +494,21 @@ fun OmniBeatGamesHubScreen(
         return
     }
 
-    // Only portal cloud games + downloaded offline games (Search Easter Egg games are excluded!)
-    val combinedGames = remember(cloudGames, offlineGames) {
-        val cloudNonNative = cloudGames.filterNot { it.isBuiltInNative }
-        val cloudIds = cloudNonNative.map { it.id }.toSet()
-        val extraOffline = offlineGames.map { it.game }.filterNot { it.isBuiltInNative || it.id in cloudIds }
-        cloudNonNative + extraOffline
+    // Merge primary server + all extra cloud/partner catalogs + downloaded offline games (deduplicated!)
+    val combinedGames = remember(cloudGames, mergedExtraGames, offlineGames) {
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<CloudGameItem>()
+        for (g in cloudGames) {
+            if (!g.isBuiltInNative && seen.add(g.id)) result.add(g)
+        }
+        for (g in mergedExtraGames) {
+            if (!g.isBuiltInNative && seen.add(g.id)) result.add(g)
+        }
+        for (rec in offlineGames) {
+            val g = rec.game
+            if (!g.isBuiltInNative && seen.add(g.id)) result.add(g)
+        }
+        result
     }
 
     val categories = remember(combinedGames) {
@@ -341,7 +569,11 @@ fun OmniBeatGamesHubScreen(
                             maxLines = 1
                         )
                         Text(
-                            text = activeSource?.name ?: (if (isEn) "Connect your Games Site" else "חבר את אתר המשחקים שלך"),
+                            text = if (mergeAllSources && sources.size > 1) {
+                                if (isEn) "Unified Cloud (${sources.size} servers)" else "קטלוג מאוחד (${sources.size} שרתים)"
+                            } else {
+                                activeSource?.name ?: (if (isEn) "OmniBeat Cloud" else "ענן המשחקים")
+                            },
                             color = accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -368,7 +600,7 @@ fun OmniBeatGamesHubScreen(
                         }
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
-                        Icon(Icons.Rounded.Dns, contentDescription = "Games Website", tint = accent)
+                        Icon(Icons.Rounded.Dns, contentDescription = "Games Servers", tint = accent)
                     }
                 }
             }
@@ -383,7 +615,7 @@ fun OmniBeatGamesHubScreen(
                     val sel = activeTab == tab
                     val count = when (tab) {
                         GamesHubTab.OFFLINE -> offlineGames.size + activeDownloads.size
-                        GamesHubTab.CLOUD -> cloudGames.size
+                        GamesHubTab.CLOUD -> combinedGames.count { it.playUrl.isNotBlank() }
                         GamesHubTab.LIKED -> likedIds.count { id -> combinedGames.any { it.id == id } }
                         else -> 0
                     }
@@ -513,7 +745,7 @@ fun OmniBeatGamesHubScreen(
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = if (isEn) "Connect Your Games Website" else "חבר את אתר המשחקים שלך",
+                                    text = if (isEn) "Connect Games Cloud" else "חיבור לענן המשחקים",
                                     color = SpotifyWhite,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.5.sp
@@ -603,7 +835,7 @@ fun OmniBeatGamesHubScreen(
                         ) {
                             CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             Text(
-                                if (isEn) "Syncing games from website..." else "מסנכרן משחקים מהאתר...",
+                                if (isEn) "Syncing games..." else "מסנכרן משחקים...",
                                 color = SpotifySubtle,
                                 fontSize = 12.sp
                             )
@@ -633,7 +865,7 @@ fun OmniBeatGamesHubScreen(
                             Text(
                                 text = when (activeTab) {
                                     GamesHubTab.OFFLINE -> if (isEn) "No downloaded offline games yet." else "עדיין לא הורדת משחקים לאופליין."
-                                    GamesHubTab.CLOUD -> if (isEn) "Connect your games website to see uploaded games." else "חבר את אתר המשחקים שלך או העלה משחק חדש בפאנל הניהול."
+                                    GamesHubTab.CLOUD -> if (isEn) "No cloud games available right now." else "אין משחקי ענן זמינים כרגע."
                                     GamesHubTab.LIKED -> if (isEn) "No favorite games yet." else "עדיין לא סימנת משחקים אהובים."
                                     else -> if (isEn) "No games found yet. Upload games in your admin panel." else "אין עדיין משחקים להצגה. העלה משחקים בפאנל הניהול שלך."
                                 },
@@ -797,26 +1029,29 @@ fun OmniBeatGamesHubScreen(
                         Text(playLbl, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(if (offRec != null) accent.copy(alpha = 0.22f) else SpotifyCard)
-                            .clickable {
-                                when {
-                                    dlProg != null -> OmniBeatGameDownloadManager.cancelDownload(game.id)
-                                    hasUpdate -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
-                                    offRec != null -> pendingDeleteRecord = offRec
-                                    else -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            dlProg != null -> CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(22.dp))
-                            hasUpdate -> Icon(Icons.Rounded.Refresh, "Update", tint = accent, modifier = Modifier.size(22.dp))
-                            offRec != null -> Icon(Icons.Rounded.DownloadDone, "Delete offline", tint = accent, modifier = Modifier.size(22.dp))
-                            else -> Icon(Icons.Rounded.Download, "Download offline", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
+                    val supportsOffline = game.id !in streamOnlyGameIds
+                    if (supportsOffline || offRec != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (offRec != null) accent.copy(alpha = 0.22f) else SpotifyCard)
+                                .clickable {
+                                    when {
+                                        dlProg != null -> OmniBeatGameDownloadManager.cancelDownload(game.id)
+                                        hasUpdate -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
+                                        offRec != null -> pendingDeleteRecord = offRec
+                                        else -> OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                dlProg != null -> CircularProgressIndicator(color = accent, strokeWidth = 2.2.dp, modifier = Modifier.size(22.dp))
+                                hasUpdate -> Icon(Icons.Rounded.Refresh, "Update", tint = accent, modifier = Modifier.size(22.dp))
+                                offRec != null -> Icon(Icons.Rounded.DownloadDone, "Delete offline", tint = accent, modifier = Modifier.size(22.dp))
+                                else -> Icon(Icons.Rounded.Download, "Download offline", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
 
@@ -863,7 +1098,7 @@ fun OmniBeatGamesHubScreen(
                             }
                         }
                     }
-                } else if (dlProg == null) {
+                } else if (dlProg == null && game.id !in streamOnlyGameIds) {
                     OutlinedButton(
                         onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) },
                         shape = RoundedCornerShape(50),
@@ -899,7 +1134,7 @@ fun OmniBeatGamesHubScreen(
             text = {
                 Text(
                     if (isEn) "Remove offline files for \"${rec.game.displayTitle(true)}\" (${rec.sizeLabel})? You can still stream it online anytime."
-                    else "למחוק את הקבצים המקומיים של \"${rec.game.title}\" (${rec.sizeLabel})? תמיד תוכל להזרים אותו שוב מהאתר.",
+                    else "למחוק את הקבצים המקומיים של \"${rec.game.title}\" (${rec.sizeLabel})? תמיד תוכל לשחק בו שוב בהזרמה.",
                     color = SpotifySubtle,
                     fontSize = 13.5.sp
                 )
@@ -930,7 +1165,9 @@ fun OmniBeatGamesHubScreen(
         GamesSourcesManagerDialog(
             sources = sources,
             activeSourceId = activeSourceId,
+            mergeAllSources = mergeAllSources,
             isEn = isEn,
+            onToggleMergeAll = { mergeAllSources = it },
             onDismiss = { showSourcesDialog = false },
             onSelect = { id ->
                 OmniBeatGamesStore.selectSource(context, id)
@@ -939,7 +1176,7 @@ fun OmniBeatGamesHubScreen(
             onAdd = { name, url ->
                 val added = OmniBeatGamesStore.addOrUpdateSource(context, name, url)
                 if (added != null) {
-                    transientBanner = if (isEn) "Connected to ${added.name}" else "חובר לאתר ${added.name}"
+                    transientBanner = if (isEn) "Connected to ${added.name}" else "חובר לשרת ${added.name}"
                     true
                 } else false
             },
@@ -1069,7 +1306,9 @@ private fun GameCatalogCard(
 private fun GamesSourcesManagerDialog(
     sources: List<GameSourceSite>,
     activeSourceId: String,
+    mergeAllSources: Boolean,
     isEn: Boolean,
+    onToggleMergeAll: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
     onAdd: (String, String) -> Boolean,
@@ -1130,13 +1369,45 @@ private fun GamesSourcesManagerDialog(
                             }
                         }
                     }
+                    if (sources.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SpotifyCard)
+                                .clickable { onToggleMergeAll(!mergeAllSources) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isEn) "Merge all servers together" else "מיזוג כל השרתים יחד",
+                                    color = SpotifyWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = if (isEn) "Show games from all connected catalogs at once"
+                                    else "הצג משחקים מכל הקטלוגים המחוברים ברשימה אחת",
+                                    color = SpotifySubtle,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            Switch(
+                                checked = mergeAllSources,
+                                onCheckedChange = onToggleMergeAll,
+                                colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
+                            )
+                        }
+                    }
                     HorizontalDivider(color = SpotifyCard)
                 }
                 Text(
-                    if (isEn) "Add a custom games server:"
-                    else "הוספת שרת משחקים מותאם אישית:",
+                    if (isEn) "Add a games catalog or external partner feed (GamePix / GameDistribution):"
+                    else "הוספת קטלוג נוסף או פיד שותפים (GamePix / GameDistribution):",
                     color = SpotifyWhite,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
                 OutlinedTextField(
@@ -1149,7 +1420,7 @@ private fun GamesSourcesManagerDialog(
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it; errMsg = null },
-                    placeholder = { Text(if (isEn) "Server link (https://...)" else "קישור לשרת (https://...)") },
+                    placeholder = { Text(if (isEn) "Custom server link" else "קישור לשרת מותאם אישית") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1166,7 +1437,7 @@ private fun GamesSourcesManagerDialog(
                     } else if (onAdd(nameInput, urlInput)) {
                         onDismiss()
                     } else {
-                        errMsg = if (isEn) "Please enter a valid https:// URL" else "נא להזין כתובת https:// תקינה"
+                        errMsg = if (isEn) "Please enter a valid link" else "נא להזין קישור תקין"
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
@@ -1542,7 +1813,7 @@ private fun OmniBeatWebGamePlayer(
                         text = if (offlineRecord != null) {
                             if (isEn) "Launching offline..." else "מפעיל באופליין..."
                         } else {
-                            if (isEn) "Streaming from website..." else "מזרים משחק מהאתר..."
+                            if (isEn) "Loading game..." else "טוען משחק..."
                         },
                         color = accent,
                         fontSize = 12.5.sp,
