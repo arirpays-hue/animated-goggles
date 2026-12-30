@@ -7991,7 +7991,7 @@ object DooPlayMoviesRepository {
         val synopsis = extractSynopsis(html).ifBlank { movie.synopsis }
         val duration = extractDuration(html).ifBlank { movie.durationLabel }
         val rating = extractRating(html).ifBlank { movie.rating }
-        val year = extractYear(html).ifBlank { movie.year }
+        val year = extractYear(html).ifBlank { sanitizeReleaseYear(movie.year) }
         val originalTitle = extractOriginalTitle(html).ifBlank { movie.originalTitle }.ifBlank { extractEnglishSlugFromUrl(movie.pageUrl) }
         val backdrop = extractBackdrop(html, base).ifBlank { movie.backdropUrl.ifBlank { movie.posterUrl } }
         val poster = extractPoster(html, base).ifBlank { movie.posterUrl }
@@ -8332,7 +8332,7 @@ object DooPlayMoviesRepository {
             if (title.length < 2) continue
 
             val img = extractFirstImageSrc(block, base)
-            val year = Regex("""\b(19\d{2}|20[0-3]\d)\b""").find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val year = extractCardYear(block)
             val rating = Regex("""class=["'][^"']*rating[^"']*["'][^>]*>[\s\S]*?(\d\.\d)""").find(block)?.groupValues?.getOrNull(1).orEmpty()
             val quality = Regex("""class=["'][^"']*quality[^"']*["'][^>]*>([^<]{1,14})<""").find(block)?.groupValues?.getOrNull(1)?.trim()
                 ?.ifBlank { "HD" } ?: "HD"
@@ -8390,7 +8390,7 @@ object DooPlayMoviesRepository {
             val title = extractCardTitle(block)
             if (title.length < 2) continue
             val img = extractFirstImageSrc(block, base)
-            val year = Regex("""class=["']year["'][^>]*>(\d{4})<""").find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val year = extractCardYear(block)
             val rating = Regex("""class=["']rating["'][^>]*>[^0-9]*(\d\.\d)""").find(block)?.groupValues?.getOrNull(1).orEmpty()
             val syn = Regex("""<div[^>]*class=["']contenido["'][^>]*>([\s\S]*?)</div>""").find(block)?.groupValues?.getOrNull(1)
                 ?.let { stripTags(it) }.orEmpty()
@@ -8437,7 +8437,7 @@ object DooPlayMoviesRepository {
             if (title.isBlank() || url.isBlank()) continue
             val img = resolveUrl(o.optString("img"), base)
             val extra = o.optJSONObject("extra")
-            val year = extra?.optString("date").orEmpty()
+            val year = sanitizeReleaseYear(extra?.optString("date").orEmpty())
             val rating = extra?.optString("imdb").orEmpty()
             val isSeries = url.contains("/tvshows/", true) || url.contains("/series/", true) || url.contains("/sdarot", true)
             out.add(
@@ -8476,7 +8476,7 @@ object DooPlayMoviesRepository {
                 val title = decodeHtml(stripTags(o.optJSONObject("title")?.optString("rendered").orEmpty())).trim()
                 if (title.isBlank() || link.isBlank()) continue
                 val excerpt = decodeHtml(stripTags(o.optJSONObject("excerpt")?.optString("rendered").orEmpty())).trim()
-                val dateYear = o.optString("date").take(4)
+                val dateYear = extractWpRestReleaseYear(o, title, link)
                 val featured = o.optJSONObject("_embedded")
                     ?.optJSONArray("wp:featuredmedia")
                     ?.optJSONObject(0)
@@ -9207,9 +9207,137 @@ object DooPlayMoviesRepository {
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
+    internal fun sanitizeReleaseYear(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isBlank()) return ""
+        val maxValidYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1
+        val matches = Regex("""(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)""").findAll(clean)
+        for (m in matches) {
+            val y = m.groupValues[1].toIntOrNull() ?: continue
+            if (y in 1900..maxValidYear) return y.toString()
+        }
+        return ""
+    }
+
+    internal fun extractCardYear(block: String): String {
+        // 1. Explicit year/date elements or DooPlay /release/YYYY/ taxonomy link (never raw img width/post-id!)
+        val explicitPatterns = listOf(
+            Regex("""<[^>]+(?:class=["'][^"']*\b(?:year|wdate|date)\b[^"']*["']|itemprop=["'](?:dateCreated|datePublished)["'])[^>]*>([\s\S]{1,64}?)</""", RegexOption.IGNORE_CASE),
+            Regex("""href=["'][^"']*/release/(19\d{2}|20[0-2]\d)/?["']""", RegexOption.IGNORE_CASE)
+        )
+        for (p in explicitPatterns) {
+            for (m in p.findAll(block)) {
+                val yr = sanitizeReleaseYear(decodeHtml(stripTags(m.groupValues[1])))
+                if (yr.isNotBlank()) return yr
+            }
+        }
+
+        // 2. Standard DooPlay card footer: <div class="data ..."><h3><a>Title</a></h3><span>2020</span></div>
+        val dataDivMatch = Regex(
+            """<div[^>]*class=["'][^"']*\bdata\b[^"']*["'][^>]*>([\s\S]*?)</div>""",
+            RegexOption.IGNORE_CASE
+        ).find(block)
+        if (dataDivMatch != null) {
+            val dataBody = dataDivMatch.groupValues[1]
+                .replace(Regex("""<h[1-6][^>]*>[\s\S]*?</h[1-6]>""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""<a\b[^>]*>[\s\S]*?</a>""", RegexOption.IGNORE_CASE), " ")
+            for (sp in Regex("""<span[^>]*>([\s\S]{1,64}?)</span>""", RegexOption.IGNORE_CASE).findAll(dataBody)) {
+                val yr = sanitizeReleaseYear(decodeHtml(stripTags(sp.groupValues[1])))
+                if (yr.isNotBlank()) return yr
+            }
+            val yrFromData = sanitizeReleaseYear(decodeHtml(stripTags(dataBody)))
+            if (yrFromData.isNotBlank()) return yrFromData
+        }
+
+        // 3. DooPlay hover metadata block: <div class="metadata"><span>6.2</span><span>2020</span>...</div>
+        val metaDivMatch = Regex(
+            """<div[^>]*class=["'][^"']*\bmeta(?:data)?\b[^"']*["'][^>]*>([\s\S]*?)</div>""",
+            RegexOption.IGNORE_CASE
+        ).find(block)
+        if (metaDivMatch != null) {
+            val metaBody = metaDivMatch.groupValues[1]
+            for (sp in Regex("""<span[^>]*>([\s\S]{1,48}?)</span>""", RegexOption.IGNORE_CASE).findAll(metaBody)) {
+                val txt = decodeHtml(stripTags(sp.groupValues[1])).trim()
+                if (txt.contains("min", ignoreCase = true) || txt.contains("דק")) continue
+                val yr = sanitizeReleaseYear(txt)
+                if (yr.isNotBlank()) return yr
+            }
+        }
+
+        // 4. Last-resort visible text ONLY (after stripping poster/tags/headings/links so HTML attrs like width="2000" or post-2000 can NEVER match)
+        val visibleOnly = block
+            .replace(Regex("""<div[^>]*class=["'][^"']*\b(?:poster|image|rating|mepo|quality)\b[^"']*["'][^>]*>[\s\S]*?</div>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<h[1-6][^>]*>[\s\S]*?</h[1-6]>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<a\b[^>]*>[\s\S]*?</a>""", RegexOption.IGNORE_CASE), " ")
+            .let { decodeHtml(stripTags(it)) }
+            .replace(Regex("""\b\d{3,4}p\b""", RegexOption.IGNORE_CASE), " ")
+        return sanitizeReleaseYear(visibleOnly)
+    }
+
+    private fun extractWpRestReleaseYear(o: JSONObject, title: String, link: String): String {
+        val meta = o.optJSONObject("meta")
+        val acf = o.optJSONObject("acf")
+        val candidates = listOf(
+            o.optString("release_date"),
+            o.optString("first_air_date"),
+            o.optString("year"),
+            meta?.optString("release_date").orEmpty(),
+            meta?.optString("dt_release_date").orEmpty(),
+            meta?.optString("first_air_date").orEmpty(),
+            meta?.optString("year").orEmpty(),
+            acf?.optString("release_date").orEmpty(),
+            acf?.optString("year").orEmpty()
+        )
+        for (c in candidates) {
+            val yr = sanitizeReleaseYear(c)
+            if (yr.isNotBlank()) return yr
+        }
+        val titleParen = Regex("""\((19\d{2}|20[0-2]\d)\)""").find(title)?.groupValues?.getOrNull(1).orEmpty()
+        if (titleParen.isNotBlank()) return sanitizeReleaseYear(titleParen)
+        val slugYear = Regex("""-(19\d{2}|20[0-2]\d)/?$""").find(link)?.groupValues?.getOrNull(1).orEmpty()
+        if (slugYear.isNotBlank()) return sanitizeReleaseYear(slugYear)
+        return ""
+    }
+
     internal fun extractYear(html: String): String {
-        val m = Regex("""class=["']date["'][^>]*>[^<]*(19\d{2}|20[0-3]\d)""", RegexOption.IGNORE_CASE).find(html)
-        return m?.groupValues?.getOrNull(1).orEmpty()
+        // 1. Official DooPlay movie header (<div class="sheader">...<span class="date" itemprop="dateCreated">...)
+        val headerStart = Regex("""<div[^>]*class=["'][^"']*\bsheader\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)
+        if (headerStart != null) {
+            val headerSlice = html.substring(headerStart.range.first, minOf(html.length, headerStart.range.first + 2800))
+            val headerPatterns = listOf(
+                Regex("""(?:class=["'][^"']*\bdate\b[^"']*["']|itemprop=["']dateCreated["'])[^>]*>([\s\S]{1,64}?)</""", RegexOption.IGNORE_CASE),
+                Regex("""href=["'][^"']*/release/(19\d{2}|20[0-2]\d)/?["']""", RegexOption.IGNORE_CASE)
+            )
+            for (p in headerPatterns) {
+                val m = p.find(headerSlice) ?: continue
+                val yr = sanitizeReleaseYear(decodeHtml(stripTags(m.groupValues[1])))
+                if (yr.isNotBlank()) return yr
+            }
+        }
+
+        // 2. DooPlay /release/YYYY/ taxonomy link anywhere in main info
+        val relM = Regex("""href=["'][^"']*/release/(19\d{2}|20[0-2]\d)/?["']""", RegexOption.IGNORE_CASE).find(html)
+        if (relM != null) {
+            val yr = sanitizeReleaseYear(relM.groupValues[1])
+            if (yr.isNotBlank()) return yr
+        }
+
+        // 3. DooPlay custom info fields (Hebrew & English release date rows)
+        val customFieldRe = Regex(
+            """(?:תאריך יציאה|שנת יציאה|Release date|First air date)[\s\S]{0,180}?class=["'][^"']*valor[^"']*["'][^>]*>([\s\S]{1,64}?)</""",
+            RegexOption.IGNORE_CASE
+        )
+        customFieldRe.find(html)?.let { m ->
+            val yr = sanitizeReleaseYear(decodeHtml(stripTags(m.groupValues[1])))
+            if (yr.isNotBlank()) return yr
+        }
+
+        // 4. Fallback to first <span class="date"> with a valid release year
+        for (m in Regex("""<span[^>]*class=["'][^"']*\bdate\b[^"']*["'][^>]*>([\s\S]{1,64}?)</span>""", RegexOption.IGNORE_CASE).findAll(html)) {
+            val yr = sanitizeReleaseYear(decodeHtml(stripTags(m.groupValues[1])))
+            if (yr.isNotBlank()) return yr
+        }
+        return ""
     }
 
     internal fun extractBackdrop(html: String, base: String): String {
