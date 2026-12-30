@@ -1,12 +1,14 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.4 — Dual-Mode Haptics)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.5 — True Edge-to-Edge Fullscreen OEM Fix)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
@@ -17,6 +19,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -59,11 +62,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -131,7 +137,8 @@ private fun GameCoverImage(
 fun OmniBeatGamesHubScreen(
     isEn: Boolean = false,
     onBack: () -> Unit,
-    onPauseMusicIfPlaying: () -> Unit = {}
+    onPauseMusicIfPlaying: () -> Unit = {},
+    onImmersiveModeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostActivity = remember(context) { context.findActivity() }
@@ -252,6 +259,9 @@ fun OmniBeatGamesHubScreen(
 
     // 1. Fullscreen Cloud / Offline Web Game Player
     val playingWeb = activeWebGame
+    LaunchedEffect(playingWeb != null) {
+        onImmersiveModeChanged(playingWeb != null)
+    }
     if (playingWeb != null) {
         OmniBeatWebGamePlayer(
             game = playingWeb.first,
@@ -297,12 +307,15 @@ fun OmniBeatGamesHubScreen(
         }
     }
 
+    val (fallbackTopPad, fallbackBottomPad) = rememberSafeSystemBarFallbackPadding(hostActivity)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(SpotifyBlack)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .padding(top = fallbackTopPad, bottom = fallbackBottomPad)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Bar
@@ -1176,7 +1189,8 @@ private fun OmniBeatWebGamePlayer(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val localView = LocalView.current
+    val dialogWindow = (localView.parent as? DialogWindowProvider)?.window
     val accent = lgAccent()
     val onAccent = lgOnAccent()
 
@@ -1205,10 +1219,18 @@ private fun OmniBeatWebGamePlayer(
 
     fun hideSystemBarsOn(win: android.view.Window?) {
         if (win == null) return
+        if (win === dialogWindow) {
+            applyTrueFullscreenDialogWindow(win, localView, hideSystemBars = true)
+            return
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 win.attributes = win.attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1220,12 +1242,12 @@ private fun OmniBeatWebGamePlayer(
             } else {
                 @Suppress("DEPRECATION")
                 win.decorView.systemUiVisibility = (
-                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                        android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                        android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                        android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                        android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     )
             }
         }
@@ -1233,12 +1255,20 @@ private fun OmniBeatWebGamePlayer(
 
     fun restoreSystemBarsOn(win: android.view.Window?) {
         if (win == null) return
+        if (win === dialogWindow) {
+            applyTrueFullscreenDialogWindow(win, localView, hideSystemBars = false)
+            return
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 win.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             } else {
                 @Suppress("DEPRECATION")
-                win.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_VISIBLE
+                win.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    )
             }
         }
     }
@@ -1247,18 +1277,31 @@ private fun OmniBeatWebGamePlayer(
         if (wv == null) return
         runCatching {
             val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
-            var topDp = 0
-            var bottomDp = 0
-            var leftDp = 0
-            var rightDp = 0
+            var topPx = 0
+            var bottomPx = 0
+            var leftPx = 0
+            var rightPx = 0
+            val rwi = wv.rootWindowInsets
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                wv.rootWindowInsets?.displayCutout?.let { dc ->
-                    topDp = (dc.safeInsetTop / density).toInt().coerceIn(0, 52)
-                    bottomDp = (dc.safeInsetBottom / density).toInt().coerceIn(0, 48)
-                    leftDp = (dc.safeInsetLeft / density).toInt().coerceIn(0, 52)
-                    rightDp = (dc.safeInsetRight / density).toInt().coerceIn(0, 52)
+                rwi?.displayCutout?.let { dc ->
+                    topPx = maxOf(topPx, dc.safeInsetTop)
+                    bottomPx = maxOf(bottomPx, dc.safeInsetBottom)
+                    leftPx = maxOf(leftPx, dc.safeInsetLeft)
+                    rightPx = maxOf(rightPx, dc.safeInsetRight)
                 }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && rwi != null) {
+                val nav = rwi.getInsets(WindowInsets.Type.navigationBars())
+                val st = rwi.getInsets(WindowInsets.Type.statusBars())
+                topPx = maxOf(topPx, st.top)
+                bottomPx = maxOf(bottomPx, nav.bottom)
+                leftPx = maxOf(leftPx, nav.left)
+                rightPx = maxOf(rightPx, nav.right)
+            }
+            val topDp = (topPx / density).toInt().coerceIn(0, 56)
+            val bottomDp = (bottomPx / density).toInt().coerceIn(0, 56)
+            val leftDp = (leftPx / density).toInt().coerceIn(0, 56)
+            val rightDp = (rightPx / density).toInt().coerceIn(0, 56)
             val js = """
                 (function(){
                   var r = document.documentElement.style;
@@ -1274,6 +1317,7 @@ private fun OmniBeatWebGamePlayer(
 
     fun exitCleanly() {
         restoreSystemBarsOn(dialogWindow)
+        restoreSystemBarsOn(activity?.window)
         OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(activity)
         onClose()
     }
@@ -1297,7 +1341,9 @@ private fun OmniBeatWebGamePlayer(
         hideSystemBarsOn(activity?.window)
         onDispose {
             dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             restoreSystemBarsOn(dialogWindow)
+            restoreSystemBarsOn(activity?.window)
             runCatching {
                 webViewRef?.apply {
                     if (offlineRecord == null) clearCache(true)
@@ -1329,6 +1375,11 @@ private fun OmniBeatWebGamePlayer(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     setBackgroundColor(android.graphics.Color.parseColor("#080C14"))
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    setOnApplyWindowInsetsListener { v, insets ->
+                        injectSafeAreaCssVars(v as? WebView)
+                        insets
+                    }
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -1606,8 +1657,178 @@ private fun OmniBeatWebGamePlayer(
 }
 
 // =====================================================================
-// 3. SELF-CONTAINED FULLSCREEN HOST (True Opaque Full-Window Dialog!)
+// 3. SELF-CONTAINED FULLSCREEN HOST (True Edge-to-Edge OEM-Safe Dialog!)
 // =====================================================================
+private fun applyTrueFullscreenDialogWindow(
+    win: android.view.Window?,
+    hostView: View?,
+    hideSystemBars: Boolean
+) {
+    if (win == null) return
+    runCatching {
+        win.setDimAmount(0f)
+        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.parseColor("#080C14")))
+        win.addFlags(
+            WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
+        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        } else {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        }
+
+        @Suppress("DEPRECATION")
+        run {
+            win.statusBarColor = android.graphics.Color.TRANSPARENT
+            win.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            win.isStatusBarContrastEnforced = false
+            win.isNavigationBarContrastEnforced = false
+        }
+
+        val lp = WindowManager.LayoutParams().apply { copyFrom(win.attributes) }
+        lp.width = WindowManager.LayoutParams.MATCH_PARENT
+        lp.height = WindowManager.LayoutParams.MATCH_PARENT
+        lp.gravity = Gravity.FILL
+        lp.x = 0
+        lp.y = 0
+        lp.horizontalMargin = 0f
+        lp.verticalMargin = 0f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.fitInsetsTypes = 0
+            lp.fitInsetsSides = 0
+            lp.fitInsetsIgnoringVisibility = true
+        }
+        win.attributes = lp
+        win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+        // Strip any hidden padding injected by OEM Dialog wrappers (MIUI / HyperOS / OneUI)
+        var parentView = hostView?.parent
+        while (parentView is View) {
+            parentView.fitsSystemWindows = false
+            parentView.setPadding(0, 0, 0, 0)
+            parentView = parentView.parent
+        }
+        win.decorView.fitsSystemWindows = false
+        win.decorView.setPadding(0, 0, 0, 0)
+        win.findViewById<View>(android.R.id.content)?.apply {
+            fitsSystemWindows = false
+            setPadding(0, 0, 0, 0)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            win.setDecorFitsSystemWindows(false)
+            win.insetsController?.let { ic ->
+                if (hideSystemBars) {
+                    ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    ic.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    ic.setSystemBarsAppearance(
+                        0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    )
+                }
+            }
+            // Safety net for OEM ROMs that still clip Dialog height above the bottom nav bar:
+            win.decorView.post {
+                runCatching {
+                    if (!win.decorView.isAttachedToWindow) return@runCatching
+                    val maxBounds = win.windowManager.maximumWindowMetrics.bounds
+                    if (win.decorView.height in 1 until maxBounds.height() ||
+                        win.decorView.width in 1 until maxBounds.width()
+                    ) {
+                        win.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                        win.setLayout(maxBounds.width(), maxBounds.height())
+                        win.decorView.requestLayout()
+                    }
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            win.decorView.systemUiVisibility = if (hideSystemBars) {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            } else {
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            }
+        }
+        win.decorView.requestLayout()
+    }
+}
+
+@Composable
+private fun rememberSafeSystemBarFallbackPadding(activity: Activity?): Pair<Dp, Dp> {
+    val dialogView = LocalView.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    var fallback by remember { mutableStateOf(0.dp to 0.dp) }
+
+    fun recompute() {
+        runCatching {
+            val dlgInsets = dialogView.rootWindowInsets
+            val actInsets = activity?.window?.decorView?.rootWindowInsets
+
+            val dlgTopPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                dlgInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0
+            } else {
+                @Suppress("DEPRECATION") (dlgInsets?.systemWindowInsetTop ?: 0)
+            }
+            val dlgBotPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                dlgInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+            } else {
+                @Suppress("DEPRECATION") (dlgInsets?.systemWindowInsetBottom ?: 0)
+            }
+
+            val actTopPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                actInsets?.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())?.top ?: 0
+            } else {
+                @Suppress("DEPRECATION") (actInsets?.stableInsetTop ?: 0)
+            }
+            val actBotPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                actInsets?.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())?.bottom ?: 0
+            } else {
+                @Suppress("DEPRECATION") (actInsets?.stableInsetBottom ?: 0)
+            }
+
+            val topFb = if (dlgTopPx == 0 && actTopPx > 0) with(density) { actTopPx.toDp() } else 0.dp
+            val botFb = if (dlgBotPx == 0 && actBotPx > 0) with(density) { actBotPx.toDp() } else 0.dp
+            if (fallback.first != topFb || fallback.second != botFb) {
+                fallback = topFb to botFb
+            }
+        }
+    }
+
+    DisposableEffect(dialogView, activity, density, config.orientation, config.screenHeightDp) {
+        recompute()
+        dialogView.post { recompute() }
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> recompute() }
+        dialogView.addOnLayoutChangeListener(listener)
+        onDispose {
+            dialogView.removeOnLayoutChangeListener(listener)
+        }
+    }
+    return fallback
+}
+
 @Composable
 fun OmniBeatGamesHubHost(
     vm: AppViewModel,
@@ -1627,29 +1848,34 @@ fun OmniBeatGamesHubHost(
         )
     ) {
         val view = LocalView.current
+        val config = LocalConfiguration.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        var isImmersiveGame by remember { mutableStateOf(false) }
+
         SideEffect {
-            (view.parent as? DialogWindowProvider)?.window?.let { win ->
-                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                win.setGravity(Gravity.FILL)
-                win.setDimAmount(0f)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-                win.setBackgroundDrawableResource(android.R.color.black)
-                @Suppress("DEPRECATION")
-                run {
-                    win.statusBarColor = android.graphics.Color.parseColor("#080C14")
-                    win.navigationBarColor = android.graphics.Color.parseColor("#080C14")
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    win.attributes = win.attributes.apply {
-                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            applyTrueFullscreenDialogWindow(dialogWindow, view, hideSystemBars = isImmersiveGame)
+        }
+
+        DisposableEffect(dialogWindow, view, isImmersiveGame, config.orientation, config.screenWidthDp, config.screenHeightDp) {
+            applyTrueFullscreenDialogWindow(dialogWindow, view, hideSystemBars = isImmersiveGame)
+            val decor = dialogWindow?.decorView
+            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && dialogWindow != null && decor != null && decor.isAttachedToWindow) {
+                    runCatching {
+                        val maxBounds = dialogWindow.windowManager.maximumWindowMetrics.bounds
+                        if (decor.height in 1 until maxBounds.height() || decor.width in 1 until maxBounds.width()) {
+                            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                            dialogWindow.setLayout(maxBounds.width(), maxBounds.height())
+                        }
                     }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    win.setDecorFitsSystemWindows(false)
-                }
+            }
+            decor?.addOnLayoutChangeListener(listener)
+            onDispose {
+                decor?.removeOnLayoutChangeListener(listener)
             }
         }
+
         OmniBeatGamesHubScreen(
             isEn = state.strings.isEn,
             onBack = { OmniBeatGamesBridge.close() },
@@ -1657,6 +1883,9 @@ fun OmniBeatGamesHubHost(
                 if (state.isPlaying) {
                     runCatching { vm.stopAndClearPlayback() }
                 }
+            },
+            onImmersiveModeChanged = { immersive ->
+                isImmersiveGame = immersive
             }
         )
     }
