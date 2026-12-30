@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.11 — XML+JSON Feed Parser + External Game Playback Fix + Safe AdBlocker)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.12 — Strict Stream-Only Guard for External Games + XML/JSON Feeds + AdBlocker)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -117,7 +117,56 @@ private object OmniBeatMultiCatalogFetcher {
         return if (clean.isNotBlank()) "${prefix}_$clean" else "${prefix}_game_$fallbackIdx"
     }
 
-    private fun normalizeExternalFeedToCatalogJson(rawBody: String): Pair<String, Set<String>> {
+    private val KNOWN_EXTERNAL_GAME_HOSTS = listOf(
+        "gamemonetize", "gamedistribution", "gamepix", "htmlgames",
+        "crazygames", "poki.", "itch.io", "itch.zone", "famobi",
+        "y8.com", "lagged", "miniclip", "kongregate", "armorgames",
+        "newgrounds", "coolmathgames", "playhop", "yandex", "silvergames",
+        "kizi", "friv", "addictinggames", "msn.com", "gamedistribution.com"
+    )
+
+    private val EXTERNAL_ID_PREFIXES = listOf("gm_", "hg_", "gpx_", "gd_", "ext_")
+
+    private fun hostOfUrl(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isBlank()) return ""
+        return runCatching { android.net.Uri.parse(clean).host.orEmpty().lowercase().removePrefix("www.") }
+            .getOrDefault("")
+    }
+
+    fun isKnownExternalGameUrl(url: String): Boolean {
+        val low = url.trim().lowercase()
+        if (low.isBlank()) return false
+        return KNOWN_EXTERNAL_GAME_HOSTS.any { low.contains(it) }
+    }
+
+    fun isExternalStreamOnlyGame(
+        game: CloudGameItem,
+        sources: List<GameSourceSite>,
+        streamOnlyIds: Set<String>
+    ): Boolean {
+        if (game.id in streamOnlyIds) return true
+        val idLow = game.id.trim().lowercase()
+        if (EXTERNAL_ID_PREFIXES.any { idLow.startsWith(it) }) return true
+        val play = game.playUrl.trim()
+        if (isKnownExternalGameUrl(play)) return true
+        if (play.startsWith("http://", true) || play.startsWith("https://", true)) {
+            val playHost = hostOfUrl(play)
+            val ownHosts = sources
+                .map { hostOfUrl(it.catalogUrl) }
+                .filter { h -> h.isNotBlank() && !isKnownExternalGameUrl(h) }
+                .toSet()
+            if (playHost.isNotBlank() && ownHosts.isNotEmpty() && playHost !in ownHosts) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun normalizeExternalFeedToCatalogJson(
+        rawBody: String,
+        catalogHost: String = ""
+    ): Pair<String, Set<String>> {
         val trimmed = rawBody.trim()
         val streamOnly = mutableSetOf<String>()
         if (trimmed.isEmpty()) return rawBody to streamOnly
@@ -131,7 +180,15 @@ private object OmniBeatMultiCatalogFetcher {
                     val g = existingGames.optJSONObject(i) ?: continue
                     val id = g.optString("id").trim()
                     val zip = g.optString("offlineZipUrl").trim()
-                    if (id.isNotBlank() && zip.isBlank()) streamOnly.add(id)
+                    val playUrl = g.optString("playUrl").trim()
+                    val isExtFlag = g.optBoolean("externalFeed", false)
+                    val isAbsExtHost = isKnownExternalGameUrl(playUrl) ||
+                        (catalogHost.isNotBlank() &&
+                            (playUrl.startsWith("http://", true) || playUrl.startsWith("https://", true)) &&
+                            hostOfUrl(playUrl).let { h -> h.isNotBlank() && h != catalogHost })
+                    if (id.isNotBlank() && (zip.isBlank() || isExtFlag || isAbsExtHost)) {
+                        streamOnly.add(id)
+                    }
                 }
                 return trimmed to streamOnly
             }
@@ -354,7 +411,7 @@ private object OmniBeatMultiCatalogFetcher {
             try {
                 if (conn.responseCode !in 200..299) return@runCatching ExternalFeedResult(emptyList(), emptySet())
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body)
+                val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, hostOfUrl(src.catalogUrl))
                 val parsed = OmniBeatGamesRepository.parseCatalogJson(normJson, src)
                 ExternalFeedResult(parsed, streamOnly)
             } finally {
@@ -362,6 +419,27 @@ private object OmniBeatMultiCatalogFetcher {
             }
         }
         result.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
+    }
+
+    suspend fun fetchStreamOnlyIds(src: GameSourceSite): Set<String> = withContext(Dispatchers.IO) {
+        val result = runCatching {
+            val sep = if (src.catalogUrl.contains("?")) "&" else "?"
+            val conn = (URL("${src.catalogUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching emptySet<String>()
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                normalizeExternalFeedToCatalogJson(body, hostOfUrl(src.catalogUrl)).second
+            } finally {
+                conn.disconnect()
+            }
+        }
+        result.getOrDefault(emptySet())
     }
 }
 
@@ -501,11 +579,15 @@ fun OmniBeatGamesHubScreen(
             val streamOnlyAcc = mutableSetOf<String>()
 
             if (primary != null) {
+                val primaryStreamOnlyDeferred = if (OmniBeatGamesNetwork.isOnline(context)) {
+                    async { OmniBeatMultiCatalogFetcher.fetchStreamOnlyIds(primary) }
+                } else null
                 val res = OmniBeatGamesRepository.fetchCatalog(context, primary)
                 if (res.isSuccess) {
                     anySuccess = true
+                    primaryStreamOnlyDeferred?.await()?.let { streamOnlyAcc.addAll(it) }
                 } else {
-                    // Fallback: maybe active source itself is a GamePix/GameDistribution external JSON feed!
+                    // Fallback: maybe active source itself is a GamePix/GameDistribution/HTMLGames external feed!
                     val ext = OmniBeatMultiCatalogFetcher.fetchSourceNormalized(primary)
                     if (ext.games.isNotEmpty()) {
                         anySuccess = true
@@ -552,10 +634,13 @@ fun OmniBeatGamesHubScreen(
         if (offlineRec == null) {
             if (!OmniBeatGamesNetwork.isOnline(context)) {
                 selectedPreviewGame = null
-                transientBanner = if (isEn) {
-                    "No internet connection — download this game to play offline."
+                val streamOnly = OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(game, sources, streamOnlyGameIds)
+                transientBanner = if (streamOnly) {
+                    if (isEn) "No internet connection — this external game is online streaming only."
+                    else "אין חיבור לאינטרנט — משחק זה זמין בהזרמה חיצונית בלבד."
                 } else {
-                    "אין חיבור לאינטרנט — הורד את המשחק לאופליין כדי לשחק ללא רשת."
+                    if (isEn) "No internet connection — download this game to play offline."
+                    else "אין חיבור לאינטרנט — הורד את המשחק לאופליין כדי לשחק ללא רשת."
                 }
                 return
             }
@@ -1134,7 +1219,12 @@ fun OmniBeatGamesHubScreen(
                         Text(playLbl, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                     }
 
-                    val supportsOffline = game.id !in streamOnlyGameIds
+                    val isExternalStreamOnly = OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(
+                        game = game,
+                        sources = sources,
+                        streamOnlyIds = streamOnlyGameIds
+                    )
+                    val supportsOffline = !isExternalStreamOnly
                     if (supportsOffline || offRec != null) {
                         Box(
                             modifier = Modifier
@@ -1203,7 +1293,7 @@ fun OmniBeatGamesHubScreen(
                             }
                         }
                     }
-                } else if (dlProg == null && game.id !in streamOnlyGameIds) {
+                } else if (dlProg == null && !OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(game, sources, streamOnlyGameIds)) {
                     OutlinedButton(
                         onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) },
                         shape = RoundedCornerShape(50),
@@ -1217,6 +1307,25 @@ fun OmniBeatGamesHubScreen(
                             color = SpotifyWhite,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
+                        )
+                    }
+                } else if (dlProg == null && offRec == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SpotifyCard)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Cloud, null, tint = accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = if (isEn) "Online streaming only (external cloud game)"
+                            else "הזרמה אונליין בלבד (משחק חיצוני — לא זמין להורדה)",
+                            color = SpotifySubtle,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -1966,12 +2075,9 @@ private fun OmniBeatWebGamePlayer(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val isThirdPartyExternal = remember(game.playUrl) {
-        val low = game.playUrl.lowercase()
-        low.contains("gamemonetize") ||
-            low.contains("gamedistribution") ||
-            low.contains("gamepix") ||
-            low.contains("htmlgames")
+    val isThirdPartyExternal = remember(game.id, game.playUrl) {
+        OmniBeatMultiCatalogFetcher.isKnownExternalGameUrl(game.playUrl) ||
+            listOf("gm_", "hg_", "gpx_", "gd_", "ext_").any { game.id.startsWith(it, ignoreCase = true) }
     }
 
     val launchUrl = remember(game.id, offlineRecord?.localDirPath, isThirdPartyExternal) {
@@ -2358,8 +2464,13 @@ private fun OmniBeatWebGamePlayer(
                         fontSize = 19.sp
                     )
                     Text(
-                        text = if (isEn) "This streamed game has not been downloaded for offline play. Connect to the internet or download it from the Games menu."
-                        else "משחק זה מופעל בהזרמה ולא הורד למכשיר. התחבר לאינטרנט או הורד אותו לאופליין מתפריט המשחקים.",
+                        text = if (isThirdPartyExternal) {
+                            if (isEn) "This external cloud game is available for online streaming only. Connect to the internet to play."
+                            else "משחק חיצוני זה זמין בהזרמה אונליין בלבד. התחבר לאינטרנט כדי לשחק."
+                        } else {
+                            if (isEn) "This streamed game has not been downloaded for offline play. Connect to the internet or download it from the Games menu."
+                            else "משחק זה מופעל בהזרמה ולא הורד למכשיר. התחבר לאינטרנט או הורד אותו לאופליין מתפריט המשחקים."
+                        },
                         color = SpotifySubtle,
                         fontSize = 13.5.sp,
                         textAlign = TextAlign.Center,
