@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.10 — Built-In Ad & Popup Blocker + Preroll Bypass + Popular Catalogs)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.11 — XML+JSON Feed Parser + External Game Playback Fix + Safe AdBlocker)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -267,6 +268,76 @@ private object OmniBeatMultiCatalogFetcher {
             return wrapped.toString() to streamOnly
         }
 
+        // Case D: XML Feed (e.g. HTMLGames <games><game><name>...</name><url>...</url><thumb6>...</thumb6></game></games>)
+        if (trimmed.startsWith("<")) {
+            val outGames = JSONArray()
+            val gameBlocks = Regex("<game>([\\s\\S]*?)</game>", RegexOption.IGNORE_CASE).findAll(trimmed)
+            fun extractTag(block: String, tag: String): String {
+                val m = Regex("<$tag>([\\s\\S]*?)</$tag>", RegexOption.IGNORE_CASE).find(block) ?: return ""
+                return m.groupValues[1]
+                    .replace("<![CDATA[", "")
+                    .replace("]]>", "")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .trim()
+            }
+            var idx = 0
+            for (match in gameBlocks) {
+                if (outGames.length() >= 60) break
+                val blk = match.groupValues[1]
+                val playUrl = extractTag(blk, "url")
+                if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
+                val title = extractTag(blk, "name").ifBlank { extractTag(blk, "title") }.ifBlank { "Game #${idx + 1}" }
+                val id = slugId("hg", title, idx)
+                val desc = extractTag(blk, "description")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(165)
+                val cover = extractTag(blk, "thumb6")
+                    .ifBlank { extractTag(blk, "thumb5") }
+                    .ifBlank { extractTag(blk, "thumb8") }
+                    .ifBlank { extractTag(blk, "thumb3") }
+                    .ifBlank { extractTag(blk, "thumb2") }
+                    .ifBlank { extractTag(blk, "thumb1") }
+                val catRaw = extractTag(blk, "category")
+                val w = extractTag(blk, "width").toIntOrNull() ?: 0
+                val h = extractTag(blk, "height").toIntOrNull() ?: 0
+                val orient = when {
+                    w > h && w > 0 -> "landscape"
+                    h > w && h > 0 -> "portrait"
+                    else -> "auto"
+                }
+                outGames.put(JSONObject().apply {
+                    put("id", id)
+                    put("title", title)
+                    put("titleEn", title)
+                    put("description", desc)
+                    put("descriptionEn", desc)
+                    put("category", mapCategoryHe(catRaw))
+                    put("version", "1.0.0")
+                    put("sizeMb", 0.0)
+                    put("orientation", orient)
+                    put("coverUrl", cover)
+                    put("playUrl", playUrl)
+                    put("offlineZipUrl", "")
+                    put("featured", false)
+                })
+                streamOnly.add(id)
+                idx++
+            }
+            if (outGames.length() > 0) {
+                val wrapped = JSONObject().apply {
+                    put("portalName", "HTMLGames Cloud")
+                    put("games", outGames)
+                }
+                return wrapped.toString() to streamOnly
+            }
+        }
+
         return rawBody to streamOnly
     }
 
@@ -277,7 +348,7 @@ private object OmniBeatMultiCatalogFetcher {
                 requestMethod = "GET"
                 connectTimeout = 9_000
                 readTimeout = 11_000
-                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             try {
@@ -1360,7 +1431,7 @@ private val POPULAR_CATALOG_PRESETS = listOf(
         titleEn = "HTMLGames Arcade & Puzzle",
         subtitleHe = "מאות משחקי חשיבה, קלפים וארקייד",
         subtitleEn = "Classic puzzle, card & arcade hits",
-        feedUrl = "https://www.htmlgames.com/rss/games.php?json"
+        feedUrl = "https://www.htmlgames.com/rss/games.php"
     ),
     PopularCatalogPreset(
         id = "preset_gamepix",
@@ -1717,16 +1788,18 @@ private object OmniBeatGameAdBlocker {
             } catch(e){}
           }
           var gd = {
+            AdType: { Interstitial: 'interstitial', Rewarded: 'rewarded', Display: 'display' },
             showAd: function(){
-              setTimeout(function(){ fire('SDK_GAME_START'); }, 20);
+              setTimeout(function(){ fire('SDK_REWARDED_WATCH_COMPLETE'); fire('SDK_GAME_START'); }, 25);
               return Promise.resolve();
             },
+            showBanner: function(){ return Promise.resolve(); },
             preloadAd: function(){ return Promise.resolve(); },
-            cancelAd: function(){},
+            cancelAd: function(){ return Promise.resolve(); },
             openConsole: function(){}
           };
           window.gdsdk = gd;
-          setTimeout(function(){ fire('SDK_READY'); fire('SDK_GAME_START'); }, 40);
+          setTimeout(function(){ fire('SDK_READY'); fire('SDK_GAME_START'); }, 35);
         })();
     """.trimIndent()
 
@@ -1857,13 +1930,13 @@ private object OmniBeatGameAdBlocker {
               for (var i = 0; i < btns.length; i++) {
                 var el = btns[i];
                 var t = (el.textContent || '').trim().toLowerCase();
-                if (t === 'skip' || t === 'skip ad' || t === 'skip ads' || t === 'close ad' || t === 'continue to game') {
+                if (t === 'skip ad' || t === 'skip ads' || t === 'close ad') {
                   el.click();
                 }
               }
             } catch(e){}
           }
-          setInterval(sweep, 900);
+          setInterval(sweep, 1100);
         })();
     """.trimIndent()
 }
@@ -1893,9 +1966,19 @@ private fun OmniBeatWebGamePlayer(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val launchUrl = remember(game.id, offlineRecord?.localDirPath) {
+    val isThirdPartyExternal = remember(game.playUrl) {
+        val low = game.playUrl.lowercase()
+        low.contains("gamemonetize") ||
+            low.contains("gamedistribution") ||
+            low.contains("gamepix") ||
+            low.contains("htmlgames")
+    }
+
+    val launchUrl = remember(game.id, offlineRecord?.localDirPath, isThirdPartyExternal) {
         if (offlineRecord != null) {
             OmniBeatGameDownloadManager.buildOfflineLaunchUrl(offlineRecord)
+        } else if (isThirdPartyExternal) {
+            game.playUrl
         } else {
             val sep = if (game.playUrl.contains("?")) "&" else "?"
             "${game.playUrl}${sep}v=${android.net.Uri.encode(game.version)}"
@@ -2075,6 +2158,7 @@ private fun OmniBeatWebGamePlayer(
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        databaseEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         useWideViewPort = true
                         loadWithOverviewMode = true
@@ -2086,8 +2170,14 @@ private fun OmniBeatWebGamePlayer(
                         allowContentAccess = false
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         // Strict NO_CACHE so streamed non-downloaded games NEVER run offline from HTTP cache!
                         cacheMode = WebSettings.LOAD_NO_CACHE
+                    }
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
                     }
                     if (offlineRecord == null) {
                         clearCache(true)
@@ -2122,7 +2212,10 @@ private fun OmniBeatWebGamePlayer(
                             }
                             if (offlineRecord != null) return true
                             if (!OmniBeatGameDownloadManager.isSafeGameUrl(u)) return true
-                            if (OmniBeatGameAdBlocker.isExternalRedirectBlocked(u, initialGameHost)) return true
+                            if (OmniBeatGameAdBlocker.isAdUrl(u)) return true
+                            if (request?.isForMainFrame == true && OmniBeatGameAdBlocker.isExternalRedirectBlocked(u, initialGameHost)) {
+                                return true
+                            }
                             return false
                         }
 
