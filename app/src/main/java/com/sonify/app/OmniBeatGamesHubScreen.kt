@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.17 — Anti-Crash Hardening + External Catalog Split + Settings & AdBlocker Control + Antivirus Shield)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.18 — Live Fallback Streaming + Anti-Crash Hardening + External Catalog Split + Settings & Antivirus)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -1150,7 +1150,10 @@ private object OmniBeatMultiCatalogFetcher {
         }
     }
 
-    suspend fun fetchSourceNormalized(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
+    suspend fun fetchSourceNormalized(
+        src: GameSourceSite,
+        maxPages: Int = 5
+    ): ExternalFeedResult = withContext(Dispatchers.IO) {
         val allGames = ArrayList<CloudGameItem>()
         val seenIds = HashSet<String>()
         val allStreamOnly = HashSet<String>()
@@ -1159,7 +1162,7 @@ private object OmniBeatMultiCatalogFetcher {
         var pageNum = 1
 
         try {
-            while (currentUrl != null && isHeapHealthy()) {
+            while (currentUrl != null && pageNum <= maxPages && isHeapHealthy()) {
                 val body = httpGetText(currentUrl) ?: break
                 val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, catHost)
                 val parsed = runCatching { OmniBeatGamesRepository.parseCatalogJson(normJson, src) }.getOrDefault(emptyList())
@@ -1480,6 +1483,34 @@ fun OmniBeatGamesHubScreen(
                             if (!otherSrc.isBuiltIn) {
                                 r.games.forEach { streamOnlyAcc.add(it.id) }
                             }
+                        }
+                    }
+                }
+
+                // Live Fallback: if showExternalCatalog is ON and external_catalog.json is still empty,
+                // stream directly from built-in popular feeds so the user NEVER sees 0 streamed games!
+                if (secSettings.showExternalCatalog && extraAcc.isEmpty() && OmniBeatGamesNetwork.isOnline(context)) {
+                    val fallbackFeeds = POPULAR_CATALOG_PRESETS.map { preset ->
+                        GameSourceSite(
+                            id = preset.id,
+                            name = if (isEn) preset.titleEn else preset.titleHe,
+                            catalogUrl = preset.feedUrl,
+                            isBuiltIn = false
+                        )
+                    }
+                    val fallbackFetched = fallbackFeeds.map { fbSrc ->
+                        async {
+                            runCatching {
+                                OmniBeatMultiCatalogFetcher.fetchSourceNormalized(fbSrc, maxPages = 2)
+                            }.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
+                        }
+                    }.awaitAll()
+                    fallbackFetched.forEach { r ->
+                        if (r.games.isNotEmpty()) {
+                            anySuccess = true
+                            extraAcc.addAll(r.games)
+                            streamOnlyAcc.addAll(r.streamOnlyIds)
+                            r.games.forEach { streamOnlyAcc.add(it.id) }
                         }
                     }
                 }
