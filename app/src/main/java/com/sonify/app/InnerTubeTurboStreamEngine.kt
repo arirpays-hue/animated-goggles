@@ -573,22 +573,26 @@ object InnerTubeTurboStreamEngine {
      */
     fun warmUpConnectionsAsync() {
         if (!connectionWarmed.compareAndSet(false, true)) return
-        bgPrewarmScope.launch {
-            listOf(
-                "https://www.youtube.com/generate_204",
-                "https://music.youtube.com/generate_204"
-            ).map { url ->
-                async {
-                    runCatching {
-                        val req = Request.Builder()
-                            .url(url)
-                            .head()
-                            .header("User-Agent", InnerTubeClientProfile.ANDROID_VR.userAgent)
-                            .build()
-                        apiHttpClient.newCall(req).execute().close()
-                    }
+        runCatching {
+            bgPrewarmScope.launch {
+                runCatching {
+                    listOf(
+                        "https://www.youtube.com/generate_204",
+                        "https://music.youtube.com/generate_204"
+                    ).map { url ->
+                        async {
+                            runCatching {
+                                val req = Request.Builder()
+                                    .url(url)
+                                    .head()
+                                    .header("User-Agent", InnerTubeClientProfile.ANDROID_VR.userAgent)
+                                    .build()
+                                apiHttpClient.newCall(req).execute().close()
+                            }
+                        }
+                    }.awaitAll()
                 }
-            }.awaitAll()
+            }
         }
     }
 

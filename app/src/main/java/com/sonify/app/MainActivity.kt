@@ -104,7 +104,7 @@ import kotlin.math.sin
 class OmniBeatLauncherEntryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = true)
+        runCatching { OmniBeatDynamicAppIcon.onAppForegroundChanged(this, inForeground = true) }
         val launchMain = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -112,10 +112,10 @@ class OmniBeatLauncherEntryActivity : ComponentActivity() {
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             intent?.extras?.let { putExtras(it) }
         }
-        startActivity(launchMain)
+        runCatching { startActivity(launchMain) }
         @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
-        runCatching { finishAndRemoveTask() }.onFailure { finish() }
+        runCatching { overridePendingTransition(0, 0) }
+        finish()
     }
 }
 
@@ -141,14 +141,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val launchStartMs = System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+            runCatching { splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() } }
         }
         super.onCreate(savedInstanceState)
         ensureTaskVisibleInRecents()
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-        )
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            )
+        }
         if (savedInstanceState != null) {
             showLaunchSplashState.value = false
             requestStartupPermissionsOnce()
@@ -245,25 +247,27 @@ class MainActivity : ComponentActivity() {
     private fun ensureTaskVisibleInRecents() {
         runCatching {
             val am = getSystemService(android.app.ActivityManager::class.java)
+            val myTaskId = this.taskId
             am?.appTasks?.forEach { task ->
                 val info = runCatching { task.taskInfo }.getOrNull()
-                val baseClass = info?.baseIntent?.component?.className.orEmpty()
-                val isTrampolineTask = baseClass.endsWith("OmniBeatLauncherEntryActivity") ||
-                    baseClass.contains("LauncherPlayAlias") ||
-                    baseClass.contains("LauncherPauseAlias") ||
-                    baseClass.contains("LauncherCinemaAlias")
-                if (isTrampolineTask) {
-                    runCatching { task.setExcludeFromRecents(true) }
-                    runCatching { task.finishAndRemoveTask() }
+                val infoTaskId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info?.taskId ?: -1
                 } else {
-                    val infoTaskId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info?.taskId ?: -1
-                    } else {
-                        @Suppress("DEPRECATION")
-                        info?.id ?: -1
-                    }
-                    if (infoTaskId == this.taskId || baseClass.endsWith("MainActivity")) {
-                        task.setExcludeFromRecents(false)
+                    @Suppress("DEPRECATION")
+                    info?.id ?: -1
+                }
+                if (infoTaskId == myTaskId) {
+                    // Always keep MainActivity's OWN task visible in Recents and NEVER finish it!
+                    runCatching { task.setExcludeFromRecents(false) }
+                } else {
+                    val baseClass = info?.baseIntent?.component?.className.orEmpty()
+                    val isTrampolineTask = baseClass.endsWith("OmniBeatLauncherEntryActivity") ||
+                        baseClass.contains("LauncherPlayAlias") ||
+                        baseClass.contains("LauncherPauseAlias") ||
+                        baseClass.contains("LauncherCinemaAlias")
+                    if (isTrampolineTask) {
+                        // Hide any leftover trampoline task from Recents without killing active transitions
+                        runCatching { task.setExcludeFromRecents(true) }
                     }
                 }
             }

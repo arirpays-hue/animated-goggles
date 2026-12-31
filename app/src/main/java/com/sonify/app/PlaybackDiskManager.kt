@@ -343,11 +343,13 @@ object PlaybackDiskManager {
     fun wrapWithDiskCache(
         context: Context,
         upstreamFactory: DataSource.Factory
-    ): CacheDataSource.Factory {
-        return CacheDataSource.Factory()
-            .setCache(getSimpleCache(context))
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    ): DataSource.Factory {
+        return runCatching {
+            CacheDataSource.Factory()
+                .setCache(getSimpleCache(context))
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        }.getOrElse { upstreamFactory }
     }
 
     fun buildCacheDataSourceFactory(
@@ -364,7 +366,10 @@ object PlaybackDiskManager {
             .setReadTimeoutMs(8_000)
             .setDefaultRequestProperties(headers)
         val upstream = DefaultDataSource.Factory(context.applicationContext, httpFactory)
-        return wrapWithDiskCache(context, upstream)
+        return CacheDataSource.Factory()
+            .setCache(getSimpleCache(context))
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     fun cancelActivePrewarm() {
