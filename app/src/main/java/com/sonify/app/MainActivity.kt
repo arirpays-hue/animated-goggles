@@ -94,7 +94,6 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val omniBeatProcessVmStore: ViewModelStore by lazy { ViewModelStore() }
 
 /**
  * Lightweight invisible launcher trampoline so dynamic launcher icon aliases
@@ -189,10 +188,7 @@ class MainActivity : ComponentActivity() {
                 )
                 setContent {
                     val vm: AppViewModel = remember {
-                        ViewModelProvider(
-                            omniBeatProcessVmStore,
-                            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
-                        )[AppViewModel::class.java]
+                        OmniBeatProcessAppHolder.getOrCreateViewModel(application)
                     }
                     activeVm = vm
                     val state by vm.uiState.collectAsState()

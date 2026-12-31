@@ -1051,6 +1051,27 @@ fun AppViewModel.playTrack(
         )
     }
 
+    // Persist current track & queue immediately so Home-Screen Widget cold-start always resumes the latest song
+    if (!isSamplePreview && !state.settings.privateSession && finalQueue.isNotEmpty()) {
+        val snapQueue = finalQueue
+        val snapIdx = idx
+        val snapPos = effectiveStartMs
+        val snapShuf = state.shuffleEnabled
+        val snapRep = state.repeatMode
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SessionRestoreStore.saveSession(
+                    context = getApplication(),
+                    queue = snapQueue,
+                    currentIndex = snapIdx,
+                    positionMs = snapPos,
+                    shuffleEnabled = snapShuf,
+                    repeatMode = snapRep
+                )
+            }
+        }
+    }
+
     val needsAudioHeadStart = !isSamplePreview && !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
     if (!isSamplePreview) {
         val isLiked = state.likedTracks.any { it.id == track.id }
@@ -1726,6 +1747,14 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
 
 fun AppViewModel.togglePlayPause() {
     val st = _uiState.value
+    if (st.currentTrack == null) {
+        handleWidgetCommand(SonifyWidget.ACTION_PLAY_PAUSE, isColdStart = false)
+        return
+    }
+    if (st.isResolvingStream && !audioEngine.isPlaybackDesired()) {
+        setPlayingExplicit(true)
+        return
+    }
     val currentlyActive = audioEngine.isCurrentlyPlaying() || st.isResolvingStream || st.isFindingVideoClip
     setPlayingExplicit(!currentlyActive)
 }

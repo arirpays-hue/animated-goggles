@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.palette.graphics.Palette
 import coil.imageLoader
@@ -50,6 +52,28 @@ internal data class SampleReturnSnapshot(
 )
 
 const val REDOWNLOAD_OFFLINE_PLAYLIST_ID = "redownload_all_offline_quality"
+
+/**
+ * Shared process-level AppViewModel holder used by both MainActivity and
+ * SonifyWidgetPlaybackService so pressing Play/Next/Prev on the Home-Screen Widget
+ * when the app is completely closed wakes the exact same AppViewModel headlessly.
+ */
+internal object OmniBeatProcessAppHolder {
+    val vmStore: ViewModelStore by lazy { ViewModelStore() }
+    @Volatile private var initialized: Boolean = false
+    @Volatile var pendingColdStartWidgetAction: String? = null
+
+    fun isInitialized(): Boolean = initialized
+
+    fun getOrCreateViewModel(application: Application): AppViewModel {
+        val vm = ViewModelProvider(
+            vmStore,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+        )[AppViewModel::class.java]
+        initialized = true
+        return vm
+    }
+}
 
 /**
  * Persistent store for marking Podcast & Audiobook episodes as Played / Unplayed.
@@ -577,10 +601,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AmbientSoundscapeEngine.ensureLoaded(getApplication())
         AmbientSoundscapeEngine.setOfflineMode(_uiState.value.settings.offlineMode)
 
-        WidgetActionBridge.onPrev = { skipPrevious() }
-        WidgetActionBridge.onPlayPause = { togglePlayPause() }
-        WidgetActionBridge.onNext = { skipNext() }
-        WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
+        WidgetActionBridge.onPrev = { handleWidgetCommand(SonifyWidget.ACTION_PREV, isColdStart = false) }
+        WidgetActionBridge.onPlayPause = { handleWidgetCommand(SonifyWidget.ACTION_PLAY_PAUSE, isColdStart = false) }
+        WidgetActionBridge.onNext = { handleWidgetCommand(SonifyWidget.ACTION_NEXT, isColdStart = false) }
+        WidgetActionBridge.onLike = { handleWidgetCommand(SonifyWidget.ACTION_LIKE, isColdStart = false) }
 
         audioEngine.onFirstVideoFrameRendered = { _uiState.update { it.copy(sampleFirstFrameRendered = true) } }
         audioEngine.onVideoSizeChanged = { width, height ->
@@ -1887,6 +1911,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setEditingCoverPlaylist(id: String?) = _uiState.update { it.copy(editingCoverPlaylistId = id) }
 
     private fun restoreLastPlaybackSessionIfEnabled() {
+        // When waking headlessly from a Home-Screen Widget click, handleWidgetCommand()
+        // restores and starts playback immediately with autoPlay = true (avoids race with autoPlay = false).
+        if (OmniBeatProcessAppHolder.pendingColdStartWidgetAction != null) return
         val app = getApplication<Application>()
         val ux = SonifySmartPrefsStore.ensureLoaded(app)
         if (!ux.sessionAutoRestore || _uiState.value.currentTrack != null) return
@@ -1904,6 +1931,130 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             startAtMs = saved.positionMs,
             autoPlay = SonifyUsabilityStore.ensureLoaded(app).autoStartPlaybackOnAppLaunch
         )
+    }
+
+    private fun resolveWidgetColdStartQueue(st: UiState): Triple<List<Track>, Int, Long>? {
+        val app = getApplication<Application>()
+        val offlineOnly = st.settings.offlineMode
+        val offIds = st.offlineTrackIds
+        fun isPlayableNow(t: Track): Boolean {
+            if (!offlineOnly) return true
+            return t.source == StreamSource.LOCAL ||
+                t.id in offIds ||
+                repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
+        }
+
+        // 1. Last saved playback session (works even if sessionAutoRestore setting is OFF)
+        val saved = runCatching { SessionRestoreStore.loadSession(app) }.getOrNull()
+        if (saved != null && saved.queue.isNotEmpty()) {
+            val savedTarget = saved.queue.getOrNull(saved.currentIndex)
+            if (savedTarget != null && isPlayableNow(savedTarget)) {
+                _uiState.update {
+                    it.copy(
+                        shuffleEnabled = saved.shuffleEnabled,
+                        repeatMode = saved.repeatMode
+                    )
+                }
+                return Triple(saved.queue, saved.currentIndex, saved.positionMs.coerceAtLeast(0L))
+            }
+            val playableSaved = saved.queue.filter(::isPlayableNow)
+            if (playableSaved.isNotEmpty()) {
+                return Triple(playableSaved, 0, 0L)
+            }
+        }
+
+        // 2. Smart fallback chain: Recent -> Liked -> Offline -> First non-empty Playlist -> Local Audio
+        val candidates = listOf(
+            st.recentTracks,
+            st.likedTracks,
+            collectAllOfflineTracks(st),
+            st.playlists.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty(),
+            st.localAudioTracks
+        )
+        for (pool in candidates) {
+            val playable = pool.filter { !isTrackHiddenOrSnoozed(it.id) && isPlayableNow(it) }
+            if (playable.isNotEmpty()) {
+                return Triple(playable, 0, 0L)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Unified handler for Home-Screen Widget Play/Pause, Next, Previous & Like actions.
+     * Works seamlessly both when the app is alive AND on complete cold start when the app is closed.
+     */
+    fun handleWidgetCommand(action: String, isColdStart: Boolean = false) {
+        val st = _uiState.value
+        val cur = st.currentTrack
+
+        when (action) {
+            SonifyWidget.ACTION_PLAY_PAUSE -> {
+                if (cur == null) {
+                    val restored = resolveWidgetColdStartQueue(st)
+                    if (restored != null) {
+                        val (q, idx, posMs) = restored
+                        val target = q.getOrNull(idx) ?: q.first()
+                        playTrack(
+                            track = target,
+                            list = q,
+                            startAtMs = posMs,
+                            autoPlay = true
+                        )
+                    } else {
+                        // Last resort on cold start before local scan finishes: scan device audio synchronously on IO
+                        viewModelScope.launch {
+                            val found = withContext(Dispatchers.IO) { repo.searchLocalAudio("") }
+                            if (found.isNotEmpty()) {
+                                _uiState.update { it.copy(localAudioTracks = found) }
+                                playTrack(found.first(), found, autoPlay = true)
+                            }
+                        }
+                    }
+                    return
+                }
+                if (isColdStart) {
+                    if (!audioEngine.isCurrentlyPlaying()) {
+                        if (st.isResolvingStream && !audioEngine.isPlaybackDesired()) {
+                            playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true)
+                        } else {
+                            setPlayingExplicit(true)
+                        }
+                    }
+                } else {
+                    togglePlayPause()
+                }
+            }
+
+            SonifyWidget.ACTION_NEXT -> {
+                if (cur == null || st.queue.isEmpty()) {
+                    val restored = resolveWidgetColdStartQueue(st) ?: return
+                    val (q, idx, _) = restored
+                    val nextIdx = if (q.size > 1) (idx + 1) % q.size else 0
+                    playTrack(q[nextIdx], q, startAtMs = 0L, autoPlay = true)
+                } else {
+                    skipNext()
+                }
+            }
+
+            SonifyWidget.ACTION_PREV -> {
+                if (cur == null || st.queue.isEmpty()) {
+                    val restored = resolveWidgetColdStartQueue(st) ?: return
+                    val (q, idx, _) = restored
+                    val prevIdx = if (q.size > 1) (idx - 1 + q.size) % q.size else 0
+                    playTrack(q[prevIdx], q, startAtMs = 0L, autoPlay = true)
+                } else {
+                    skipPrevious()
+                }
+            }
+
+            SonifyWidget.ACTION_LIKE -> {
+                val target = cur ?: resolveWidgetColdStartQueue(st)?.let { (q, idx, _) -> q.getOrNull(idx) }
+                if (target != null) {
+                    toggleLike(target)
+                }
+            }
+        }
     }
 
     fun reloadAllStateAfterBackupRestore() {
