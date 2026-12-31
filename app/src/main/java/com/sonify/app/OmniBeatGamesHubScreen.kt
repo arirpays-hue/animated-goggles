@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.12 — Strict Stream-Only Guard for External Games + XML/JSON Feeds + AdBlocker)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.13 — Strict Offline-Download Whitelist + Catalog Zip Verification + External Stream-Only Lock)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -94,7 +94,14 @@ import java.net.URL
 // =====================================================================
 private data class ExternalFeedResult(
     val games: List<CloudGameItem>,
-    val streamOnlyIds: Set<String>
+    val streamOnlyIds: Set<String>,
+    val offlineCapableIds: Set<String> = emptySet()
+)
+
+private data class CatalogOfflineScan(
+    val loaded: Boolean,
+    val streamOnlyIds: Set<String>,
+    val offlineCapableIds: Set<String>
 )
 
 private object OmniBeatMultiCatalogFetcher {
@@ -122,7 +129,8 @@ private object OmniBeatMultiCatalogFetcher {
         "crazygames", "poki.", "itch.io", "itch.zone", "famobi",
         "y8.com", "lagged", "miniclip", "kongregate", "armorgames",
         "newgrounds", "coolmathgames", "playhop", "yandex", "silvergames",
-        "kizi", "friv", "addictinggames", "msn.com", "gamedistribution.com"
+        "kizi", "friv", "addictinggames", "msn.com", "playgama",
+        "igroutka", "gameforge", "wgplayer", "cloudfront.net", "amazonaws.com"
     )
 
     private val EXTERNAL_ID_PREFIXES = listOf("gm_", "hg_", "gpx_", "gd_", "ext_")
@@ -140,28 +148,86 @@ private object OmniBeatMultiCatalogFetcher {
         return KNOWN_EXTERNAL_GAME_HOSTS.any { low.contains(it) }
     }
 
-    fun isExternalStreamOnlyGame(
+    // Safely reads offlineZipUrl/zipUrl from CloudGameItem if present on the data class (null = field not found)
+    private fun reflectOfflineZipUrl(game: CloudGameItem): String? {
+        return runCatching {
+            val cls = game::class.java
+            for (methodName in listOf("getOfflineZipUrl", "getZipUrl", "getBundleUrl")) {
+                val m = runCatching { cls.getMethod(methodName) }.getOrNull()
+                if (m != null) {
+                    val v = m.invoke(game) as? String
+                    if (v != null) return@runCatching v.trim()
+                }
+            }
+            for (fieldName in listOf("offlineZipUrl", "zipUrl", "bundleUrl")) {
+                val f = runCatching { cls.getDeclaredField(fieldName) }.getOrNull()
+                if (f != null) {
+                    f.isAccessible = true
+                    val v = f.get(game) as? String
+                    if (v != null) return@runCatching v.trim()
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /**
+     * STRICT WHITELIST: returns true ONLY when a game is verifiably a first-party downloadable
+     * offline bundle (NOT an external streamed game from GameMonetize/HTMLGames/GamePix/GameDistribution/etc.).
+     */
+    fun supportsOfflineDownload(
         game: CloudGameItem,
         sources: List<GameSourceSite>,
-        streamOnlyIds: Set<String>
+        streamOnlyIds: Set<String>,
+        offlineCapableIds: Set<String>,
+        catalogScanLoaded: Boolean
     ): Boolean {
-        if (game.id in streamOnlyIds) return true
+        if (game.id in streamOnlyIds) return false
         val idLow = game.id.trim().lowercase()
-        if (EXTERNAL_ID_PREFIXES.any { idLow.startsWith(it) }) return true
+        if (EXTERNAL_ID_PREFIXES.any { idLow.startsWith(it) }) return false
+
         val play = game.playUrl.trim()
-        if (isKnownExternalGameUrl(play)) return true
+        if (play.isBlank()) return false
+        if (isKnownExternalGameUrl(play)) return false
+
+        // If CloudGameItem exposes offlineZipUrl directly, enforce it strictly!
+        val reflectedZip = reflectOfflineZipUrl(game)
+        if (reflectedZip != null) {
+            if (reflectedZip.isBlank()) return false
+            if (isKnownExternalGameUrl(reflectedZip)) return false
+            if (!reflectedZip.lowercase().substringBefore("?").endsWith(".zip")) return false
+        }
+
+        // If playUrl is absolute HTTP(S), it MUST belong to a built-in (first-party) server host!
         if (play.startsWith("http://", true) || play.startsWith("https://", true)) {
             val playHost = hostOfUrl(play)
-            val ownHosts = sources
+            val builtInHosts = sources
+                .filter { it.isBuiltIn }
                 .map { hostOfUrl(it.catalogUrl) }
                 .filter { h -> h.isNotBlank() && !isKnownExternalGameUrl(h) }
                 .toSet()
-            if (playHost.isNotBlank() && ownHosts.isNotEmpty() && playHost !in ownHosts) {
-                return true
-            }
+            if (playHost.isBlank()) return false
+            if (builtInHosts.isNotEmpty() && playHost !in builtInHosts) return false
+            // First-party downloadable games always live under /games/<id>/...
+            if (!play.lowercase().contains("/games/")) return false
         }
-        return false
+
+        // When catalog scan succeeded, require explicit membership in offlineCapableIds (non-empty .zip in catalog.json)
+        if (catalogScanLoaded) {
+            return game.id in offlineCapableIds
+        }
+
+        // Before/without network scan: require non-blank sizeLabel (all external feeds have sizeMb = 0.0 -> blank sizeLabel)
+        return game.sizeLabel.isNotBlank()
     }
+
+    fun isExternalStreamOnlyGame(
+        game: CloudGameItem,
+        sources: List<GameSourceSite>,
+        streamOnlyIds: Set<String>,
+        offlineCapableIds: Set<String> = emptySet(),
+        catalogScanLoaded: Boolean = false
+    ): Boolean = !supportsOfflineDownload(game, sources, streamOnlyIds, offlineCapableIds, catalogScanLoaded)
 
     private fun normalizeExternalFeedToCatalogJson(
         rawBody: String,
@@ -421,25 +487,65 @@ private object OmniBeatMultiCatalogFetcher {
         result.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
     }
 
-    suspend fun fetchStreamOnlyIds(src: GameSourceSite): Set<String> = withContext(Dispatchers.IO) {
-        val result = runCatching {
-            val sep = if (src.catalogUrl.contains("?")) "&" else "?"
-            val conn = (URL("${src.catalogUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 10_000
-                setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching emptySet<String>()
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                normalizeExternalFeedToCatalogJson(body, hostOfUrl(src.catalogUrl)).second
-            } finally {
-                conn.disconnect()
-            }
+    private fun resolveCandidateCatalogUrls(rawUrl: String): List<String> {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return emptyList()
+        val low = clean.lowercase().substringBefore("?")
+        if (low.endsWith(".json") || low.endsWith(".xml") || low.endsWith(".php") || clean.contains("?")) {
+            return listOf(clean)
         }
-        result.getOrDefault(emptySet())
+        val trimmed = clean.trimEnd('/')
+        return listOf("$trimmed/catalog.json", clean)
+    }
+
+    suspend fun scanCatalogOfflineSupport(src: GameSourceSite): CatalogOfflineScan = withContext(Dispatchers.IO) {
+        val catHost = hostOfUrl(src.catalogUrl)
+        for (candidate in resolveCandidateCatalogUrls(src.catalogUrl)) {
+            val scan = runCatching {
+                val sep = if (candidate.contains("?")) "&" else "?"
+                val conn = (URL("${candidate}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 10_000
+                    setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trim()
+                    if (!body.startsWith("{")) return@runCatching null
+                    val root = JSONObject(body)
+                    val gamesArr = root.optJSONArray("games") ?: return@runCatching null
+                    val streamOnly = mutableSetOf<String>()
+                    val offlineCapable = mutableSetOf<String>()
+                    for (i in 0 until gamesArr.length()) {
+                        val g = gamesArr.optJSONObject(i) ?: continue
+                        val id = g.optString("id").trim()
+                        if (id.isBlank()) continue
+                        val zip = g.optString("offlineZipUrl").trim()
+                        val playUrl = g.optString("playUrl").trim()
+                        val isExtFlag = g.optBoolean("externalFeed", false)
+                        val hasExtPrefix = EXTERNAL_ID_PREFIXES.any { id.lowercase().startsWith(it) }
+                        val isAbsExtHost = isKnownExternalGameUrl(playUrl) ||
+                            isKnownExternalGameUrl(zip) ||
+                            (catHost.isNotBlank() &&
+                                (playUrl.startsWith("http://", true) || playUrl.startsWith("https://", true)) &&
+                                hostOfUrl(playUrl).let { h -> h.isNotBlank() && h != catHost })
+                        val hasValidZip = zip.isNotBlank() && zip.lowercase().substringBefore("?").endsWith(".zip")
+                        if (!src.isBuiltIn || !hasValidZip || isExtFlag || hasExtPrefix || isAbsExtHost) {
+                            streamOnly.add(id)
+                        } else {
+                            offlineCapable.add(id)
+                        }
+                    }
+                    CatalogOfflineScan(loaded = true, streamOnlyIds = streamOnly, offlineCapableIds = offlineCapable)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (scan != null) return@withContext scan
+        }
+        CatalogOfflineScan(loaded = false, streamOnlyIds = emptySet(), offlineCapableIds = emptySet())
     }
 }
 
@@ -536,6 +642,8 @@ fun OmniBeatGamesHubScreen(
     var mergeAllSources by remember { mutableStateOf(true) }
     var mergedExtraGames by remember { mutableStateOf<List<CloudGameItem>>(emptyList()) }
     var streamOnlyGameIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var offlineCapableGameIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var catalogScanLoaded by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
     var selectedPreviewGame by remember { mutableStateOf<CloudGameItem?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<OfflineGameRecord?>(null) }
@@ -577,15 +685,23 @@ fun OmniBeatGamesHubScreen(
             var anySuccess = false
             val extraAcc = mutableListOf<CloudGameItem>()
             val streamOnlyAcc = mutableSetOf<String>()
+            val offlineCapableAcc = mutableSetOf<String>()
+            var anyPrimaryScanLoaded = false
 
             if (primary != null) {
-                val primaryStreamOnlyDeferred = if (OmniBeatGamesNetwork.isOnline(context)) {
-                    async { OmniBeatMultiCatalogFetcher.fetchStreamOnlyIds(primary) }
+                val primaryScanDeferred = if (OmniBeatGamesNetwork.isOnline(context)) {
+                    async { OmniBeatMultiCatalogFetcher.scanCatalogOfflineSupport(primary) }
                 } else null
                 val res = OmniBeatGamesRepository.fetchCatalog(context, primary)
                 if (res.isSuccess) {
                     anySuccess = true
-                    primaryStreamOnlyDeferred?.await()?.let { streamOnlyAcc.addAll(it) }
+                    primaryScanDeferred?.await()?.let { scan ->
+                        if (scan.loaded) {
+                            anyPrimaryScanLoaded = true
+                            streamOnlyAcc.addAll(scan.streamOnlyIds)
+                            offlineCapableAcc.addAll(scan.offlineCapableIds)
+                        }
+                    }
                 } else {
                     // Fallback: maybe active source itself is a GamePix/GameDistribution/HTMLGames external feed!
                     val ext = OmniBeatMultiCatalogFetcher.fetchSourceNormalized(primary)
@@ -593,6 +709,10 @@ fun OmniBeatGamesHubScreen(
                         anySuccess = true
                         extraAcc.addAll(ext.games)
                         streamOnlyAcc.addAll(ext.streamOnlyIds)
+                        // Mark every game from a non-builtin source as stream-only!
+                        if (!primary.isBuiltIn) {
+                            ext.games.forEach { streamOnlyAcc.add(it.id) }
+                        }
                     }
                 }
             }
@@ -601,19 +721,24 @@ fun OmniBeatGamesHubScreen(
             if (mergeAllSources && sources.size > 1 && OmniBeatGamesNetwork.isOnline(context)) {
                 val others = sources.filter { it.id != primary?.id }
                 val fetched = others.map { otherSrc ->
-                    async { OmniBeatMultiCatalogFetcher.fetchSourceNormalized(otherSrc) }
+                    async { otherSrc to OmniBeatMultiCatalogFetcher.fetchSourceNormalized(otherSrc) }
                 }.awaitAll()
-                fetched.forEach { r ->
+                fetched.forEach { (otherSrc, r) ->
                     if (r.games.isNotEmpty()) {
                         anySuccess = true
                         extraAcc.addAll(r.games)
                         streamOnlyAcc.addAll(r.streamOnlyIds)
+                        if (!otherSrc.isBuiltIn) {
+                            r.games.forEach { streamOnlyAcc.add(it.id) }
+                        }
                     }
                 }
             }
 
             mergedExtraGames = extraAcc
             streamOnlyGameIds = streamOnlyAcc
+            offlineCapableGameIds = offlineCapableAcc
+            catalogScanLoaded = anyPrimaryScanLoaded
             isLoadingCloud = false
             if (!anySuccess && !OmniBeatGamesNetwork.isOnline(context)) {
                 cloudError = if (isEn) {
@@ -634,7 +759,7 @@ fun OmniBeatGamesHubScreen(
         if (offlineRec == null) {
             if (!OmniBeatGamesNetwork.isOnline(context)) {
                 selectedPreviewGame = null
-                val streamOnly = OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(game, sources, streamOnlyGameIds)
+                val streamOnly = OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(game, sources, streamOnlyGameIds, offlineCapableGameIds, catalogScanLoaded)
                 transientBanner = if (streamOnly) {
                     if (isEn) "No internet connection — this external game is online streaming only."
                     else "אין חיבור לאינטרנט — משחק זה זמין בהזרמה חיצונית בלבד."
@@ -1219,12 +1344,13 @@ fun OmniBeatGamesHubScreen(
                         Text(playLbl, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                     }
 
-                    val isExternalStreamOnly = OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(
+                    val supportsOffline = OmniBeatMultiCatalogFetcher.supportsOfflineDownload(
                         game = game,
                         sources = sources,
-                        streamOnlyIds = streamOnlyGameIds
+                        streamOnlyIds = streamOnlyGameIds,
+                        offlineCapableIds = offlineCapableGameIds,
+                        catalogScanLoaded = catalogScanLoaded
                     )
-                    val supportsOffline = !isExternalStreamOnly
                     if (supportsOffline || offRec != null) {
                         Box(
                             modifier = Modifier
@@ -1293,7 +1419,7 @@ fun OmniBeatGamesHubScreen(
                             }
                         }
                     }
-                } else if (dlProg == null && !OmniBeatMultiCatalogFetcher.isExternalStreamOnlyGame(game, sources, streamOnlyGameIds)) {
+                } else if (dlProg == null && OmniBeatMultiCatalogFetcher.supportsOfflineDownload(game, sources, streamOnlyGameIds, offlineCapableGameIds, catalogScanLoaded)) {
                     OutlinedButton(
                         onClick = { OmniBeatGameDownloadManager.startOfflineDownload(context, game, isEn) },
                         shape = RoundedCornerShape(50),
@@ -2288,6 +2414,7 @@ private fun OmniBeatWebGamePlayer(
                     if (offlineRecord == null) {
                         clearCache(true)
                     }
+                    setDownloadListener { _, _, _, _, _ -> }
                     isHapticFeedbackEnabled = true
                     addJavascriptInterface(
                         OmniBeatGameJsBridge(
