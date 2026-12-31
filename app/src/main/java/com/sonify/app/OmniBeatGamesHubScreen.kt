@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.18 — Live Fallback Streaming + Anti-Crash Hardening + External Catalog Split + Settings & Antivirus)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.19 — High-FPS WebGL GPU Booster + Zero-Stutter DOM + Max Refresh Rate + Antivirus & Settings)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -99,6 +99,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -108,12 +109,31 @@ import java.net.URL
 // =====================================================================
 // 0. PERSISTENT GAMES SETTINGS, ANTIVIRUS SHIELD & CRASH-PROOF IMAGE CACHE
 // =====================================================================
+private enum class GamePerformanceMode(
+    val dprCap: Float,
+    val forceNoAntialias: Boolean,
+    val labelHe: String,
+    val labelEn: String
+) {
+    BALANCED_BOOST(1.35f, false, "בוסט חכם (חד + מהיר)", "Smart Boost (1.35x)"),
+    MAX_FPS(1.0f, true, "מקסימום FPS (טורבו)", "Max FPS Turbo (1.0x)"),
+    NATIVE_QUALITY(0f, false, "רזולוציה מקורית (כבד)", "Native Resolution");
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+    fun next(): GamePerformanceMode {
+        val all = values()
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
 private data class GamesSecuritySettings(
     val adBlockerEnabled: Boolean = true,
     val skipPrerollSdk: Boolean = true,
     val showExternalCatalog: Boolean = true,
     val antivirusEnabled: Boolean = true,
-    val antivirusStrictMode: Boolean = true
+    val antivirusStrictMode: Boolean = true,
+    val performanceMode: GamePerformanceMode = GamePerformanceMode.BALANCED_BOOST,
+    val showFpsOverlay: Boolean = false
 )
 
 private object OmniBeatGamesSecurityPrefs {
@@ -123,6 +143,8 @@ private object OmniBeatGamesSecurityPrefs {
     private const val KEY_SHOW_EXTERNAL = "show_external_catalog"
     private const val KEY_AV_ENABLED = "antivirus_enabled"
     private const val KEY_AV_STRICT = "antivirus_strict"
+    private const val KEY_PERF_MODE = "game_perf_mode"
+    private const val KEY_SHOW_FPS = "show_fps_overlay"
 
     private var loaded = false
     private val _settings = MutableStateFlow(GamesSecuritySettings())
@@ -133,12 +155,17 @@ private object OmniBeatGamesSecurityPrefs {
         loaded = true
         runCatching {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val perfName = sp.getString(KEY_PERF_MODE, GamePerformanceMode.BALANCED_BOOST.name)
+            val perf = runCatching { GamePerformanceMode.valueOf(perfName ?: "") }
+                .getOrDefault(GamePerformanceMode.BALANCED_BOOST)
             _settings.value = GamesSecuritySettings(
                 adBlockerEnabled = sp.getBoolean(KEY_ADBLOCK, true),
                 skipPrerollSdk = sp.getBoolean(KEY_SKIP_PREROLL, true),
                 showExternalCatalog = sp.getBoolean(KEY_SHOW_EXTERNAL, true),
                 antivirusEnabled = sp.getBoolean(KEY_AV_ENABLED, true),
-                antivirusStrictMode = sp.getBoolean(KEY_AV_STRICT, true)
+                antivirusStrictMode = sp.getBoolean(KEY_AV_STRICT, true),
+                performanceMode = perf,
+                showFpsOverlay = sp.getBoolean(KEY_SHOW_FPS, false)
             )
         }
     }
@@ -155,6 +182,8 @@ private object OmniBeatGamesSecurityPrefs {
                 .putBoolean(KEY_SHOW_EXTERNAL, next.showExternalCatalog)
                 .putBoolean(KEY_AV_ENABLED, next.antivirusEnabled)
                 .putBoolean(KEY_AV_STRICT, next.antivirusStrictMode)
+                .putString(KEY_PERF_MODE, next.performanceMode.name)
+                .putBoolean(KEY_SHOW_FPS, next.showFpsOverlay)
                 .apply()
         }
     }
@@ -166,9 +195,122 @@ private object OmniBeatGamesSecurityPrefs {
                 skipPrerollSdk = true,
                 showExternalCatalog = true,
                 antivirusEnabled = true,
-                antivirusStrictMode = true
+                antivirusStrictMode = true,
+                performanceMode = GamePerformanceMode.BALANCED_BOOST,
+                showFpsOverlay = it.showFpsOverlay
             )
         }
+    }
+}
+
+// =====================================================================
+// 0B. WEBGL / 3D GPU PERFORMANCE BOOSTER (DPR SCALING + LOW-LATENCY GPU)
+// =====================================================================
+private object OmniBeatGamePerformanceBooster {
+    fun buildBoostJs(mode: GamePerformanceMode, reportFps: Boolean): String {
+        val dprCapStr = if (mode.dprCap > 0f) mode.dprCap.toString() else "0"
+        val noAaLit = if (mode.forceNoAntialias) "true" else "false"
+        val fpsLit = if (reportFps) "true" else "false"
+        return """
+        (function(){
+          var cap = $dprCapStr;
+          var noAa = $noAaLit;
+          var reportFps = $fpsLit;
+
+          // 1. Hardware-Adaptive DPR Scaling (dramatically lowers GPU fill-rate on 3x/3.5x displays!)
+          try {
+            if (!window.__omniRealDpr) {
+              window.__omniRealDpr = Number(window.devicePixelRatio) || 1;
+            }
+            var targetDpr = cap > 0 ? Math.min(window.__omniRealDpr, cap) : window.__omniRealDpr;
+            if (Math.abs((window.devicePixelRatio || 1) - targetDpr) > 0.01) {
+              Object.defineProperty(window, 'devicePixelRatio', {
+                configurable: true,
+                get: function() { return targetDpr; }
+              });
+            }
+          } catch(e){}
+
+          // 2. Patch WebGL & 2D getContext for High-Performance GPU + Desynchronized Swapchain
+          if (!window.__omniGpuPatched) {
+            window.__omniGpuPatched = true;
+            try {
+              var origGetCtx = HTMLCanvasElement.prototype.getContext;
+              HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+                var t = String(type || '').toLowerCase();
+                if (t === 'webgl' || t === 'webgl2' || t === 'experimental-webgl') {
+                  var opts = {};
+                  if (attrs && typeof attrs === 'object') {
+                    for (var k in attrs) {
+                      if (Object.prototype.hasOwnProperty.call(attrs, k)) opts[k] = attrs[k];
+                    }
+                  }
+                  opts.powerPreference = 'high-performance';
+                  if (opts.desynchronized === undefined) opts.desynchronized = true;
+                  if (window.__omniNoAa) opts.antialias = false;
+                  return origGetCtx.call(this, type, opts);
+                }
+                if (t === '2d') {
+                  var opts2d = (attrs && typeof attrs === 'object') ? Object.assign({}, attrs) : {};
+                  if (opts2d.desynchronized === undefined) opts2d.desynchronized = true;
+                  return origGetCtx.call(this, type, opts2d);
+                }
+                return origGetCtx.call(this, type, attrs);
+              };
+            } catch(e){}
+
+            try {
+              var st = document.createElement('style');
+              st.textContent = 'canvas { touch-action: none; will-change: transform; }';
+              (document.head || document.documentElement).appendChild(st);
+            } catch(e){}
+          }
+          window.__omniNoAa = noAa;
+
+          // 3. Trigger engine resize if a 3D canvas was already allocated at huge native 3x DPR
+          try {
+            if (cap > 0 && !window.__omniResizedOnce) {
+              var cList = document.getElementsByTagName('canvas');
+              for (var i = 0; i < cList.length; i++) {
+                var c = cList[i];
+                var cw = c.clientWidth || window.innerWidth;
+                if (cw > 100 && c.width > cw * (cap + 0.35)) {
+                  window.__omniResizedOnce = true;
+                  window.dispatchEvent(new Event('resize'));
+                  break;
+                }
+              }
+            }
+          } catch(e){}
+
+          // 4. Optional lightweight FPS reporter (only runs when user enables FPS overlay)
+          window.__omniReportFps = reportFps;
+          if (reportFps && !window.__omniFpsLoop) {
+            window.__omniFpsLoop = true;
+            var frames = 0;
+            var last = performance.now();
+            function tick(now) {
+              if (!window.__omniReportFps) {
+                window.__omniFpsLoop = false;
+                return;
+              }
+              frames++;
+              if (now - last >= 1000) {
+                var fps = Math.round((frames * 1000) / (now - last));
+                frames = 0;
+                last = now;
+                try {
+                  if (window.OmniBeatGameBridge && typeof window.OmniBeatGameBridge.reportFps === 'function') {
+                    window.OmniBeatGameBridge.reportFps(fps);
+                  }
+                } catch(e){}
+              }
+              requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+          }
+        })();
+        """.trimIndent()
     }
 }
 
@@ -557,27 +699,46 @@ private object OmniBeatGameAntivirusEngine {
             }
           } catch(e){}
 
-          setInterval(function() {
+          function checkMiners() {
             try {
               if (window.CoinHive || window.CRLT || window.CoinImp) {
                 try { if (window.CoinHive && window.CoinHive.stop) window.CoinHive.stop(); } catch(e){}
                 window.CoinHive = null; window.CRLT = null; window.CoinImp = null;
                 report('CRYPTOMINER', 'JS miner object neutralized');
               }
-              if (strictMode) {
-                var frames = document.querySelectorAll('iframe');
-                for (var i = 0; i < frames.length; i++) {
-                  var fr = frames[i];
-                  var cs = window.getComputedStyle(fr);
-                  var r = fr.getBoundingClientRect();
-                  if (parseFloat(cs.opacity) <= 0.05 && r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.6) {
-                    fr.remove();
-                    report('CLICKJACK_IFRAME', fr.src || 'hidden-overlay');
-                  }
+            } catch(e){}
+          }
+          function checkIframeNode(fr) {
+            if (!strictMode || !fr || fr.tagName !== 'IFRAME') return;
+            try {
+              var op = fr.style && fr.style.opacity !== '' ? parseFloat(fr.style.opacity) : 1;
+              if (op <= 0.05) {
+                var r = fr.getBoundingClientRect();
+                if (r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.6) {
+                  fr.remove();
+                  report('CLICKJACK_IFRAME', fr.src || 'hidden-overlay');
                 }
               }
             } catch(e){}
-          }, 1500);
+          }
+          checkMiners();
+          try {
+            if (window.MutationObserver && document.documentElement) {
+              var avObs = new MutationObserver(function(muts) {
+                for (var i = 0; i < muts.length; i++) {
+                  var added = muts[i].addedNodes;
+                  if (!added) continue;
+                  for (var j = 0; j < added.length; j++) {
+                    var n = added[j];
+                    if (!n || n.nodeType !== 1) continue;
+                    if (n.tagName === 'IFRAME') checkIframeNode(n);
+                    else if (n.tagName === 'SCRIPT') checkMiners();
+                  }
+                }
+              });
+              avObs.observe(document.documentElement, { childList: true, subtree: true });
+            }
+          } catch(e){}
         })();
         """.trimIndent()
     }
@@ -1580,6 +1741,7 @@ fun OmniBeatGamesHubScreen(
             }
         }
         selectedPreviewGame = null
+        OmniBeatSafeCoverLoader.clearMemoryCache()
         onPauseMusicIfPlaying()
         activeWebGame = game to offlineRec
     }
@@ -1608,6 +1770,9 @@ fun OmniBeatGamesHubScreen(
             secSettings = secSettings,
             onToggleAdBlocker = {
                 OmniBeatGamesSecurityPrefs.update(context) { it.copy(adBlockerEnabled = !it.adBlockerEnabled) }
+            },
+            onCyclePerformanceMode = {
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(performanceMode = it.performanceMode.next()) }
             },
             onClose = {
                 activeWebGame = null
@@ -2531,6 +2696,12 @@ fun OmniBeatGamesHubScreen(
             onToggleAntivirusStrict = { enabled ->
                 OmniBeatGamesSecurityPrefs.update(context) { it.copy(antivirusStrictMode = enabled) }
             },
+            onCyclePerformanceMode = {
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(performanceMode = it.performanceMode.next()) }
+            },
+            onToggleFpsOverlay = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(showFpsOverlay = enabled) }
+            },
             onRestoreRecommended = {
                 OmniBeatGamesSecurityPrefs.restoreRecommended(context)
                 transientBanner = if (isEn) "All recommended shields restored" else "כל ההגנות וחוסם הפרסומות הוחזרו למצב מומלץ"
@@ -2998,6 +3169,8 @@ private fun GamesSettingsAndSecurityDialog(
     onToggleShowExternal: (Boolean) -> Unit,
     onToggleAntivirus: (Boolean) -> Unit,
     onToggleAntivirusStrict: (Boolean) -> Unit,
+    onCyclePerformanceMode: () -> Unit,
+    onToggleFpsOverlay: (Boolean) -> Unit,
     onRestoreRecommended: () -> Unit,
     onScanNow: () -> Unit,
     onClearThreatLogs: () -> Unit,
@@ -3091,6 +3264,49 @@ private fun GamesSettingsAndSecurityDialog(
                         )
                     }
                 }
+
+                Text(
+                    if (isEn) "GPU & FPS Performance Booster" else "מאיץ ביצועים ו-FPS למשחקים כבדים",
+                    color = accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SpotifyCard)
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onCyclePerformanceMode)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "3D Graphics Scaling (FPS Boost)" else "מצב גרפיקה ו-FPS (הקש להחלפה)",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                        Text(
+                            text = settings.performanceMode.label(isEn),
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Icon(Icons.Rounded.Speed, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Show Live FPS Counter" else "הצג מד FPS חי בזמן משחק",
+                    subtitle = if (isEn) "Displays current frame rate in the top corner"
+                    else "מציג את קצב הפריימים הנוכחי בפינת המסך",
+                    checked = settings.showFpsOverlay,
+                    onCheckedChange = onToggleFpsOverlay
+                )
+
+                HorizontalDivider(color = SpotifyCard)
 
                 Text(
                     if (isEn) "AdBlocker & Streaming Controls" else "חוסם פרסומות והזרמה חיצונית",
@@ -3518,19 +3734,30 @@ private object OmniBeatGameAdBlocker {
             ].join('\n');
             (document.head || document.documentElement).appendChild(st);
           } catch(e){}
-          function sweep(){
-            try {
-              var btns = document.querySelectorAll('button, div, span, a');
-              for (var i = 0; i < btns.length; i++) {
-                var el = btns[i];
-                var t = (el.textContent || '').trim().toLowerCase();
-                if (t === 'skip ad' || t === 'skip ads' || t === 'close ad') {
-                  el.click();
-                }
+          function checkSkipNode(node) {
+            if (!node || node.nodeType !== 1) return;
+            var tag = node.tagName;
+            if (tag === 'BUTTON' || tag === 'A' || tag === 'SPAN' || tag === 'DIV') {
+              var t = (node.textContent || '').trim().toLowerCase();
+              if (t.length <= 12 && (t === 'skip ad' || t === 'skip ads' || t === 'close ad')) {
+                try { node.click(); } catch(e){}
               }
-            } catch(e){}
+            }
           }
-          setInterval(sweep, 1100);
+          try {
+            if (window.MutationObserver && document.documentElement) {
+              var adObs = new MutationObserver(function(muts) {
+                for (var i = 0; i < muts.length; i++) {
+                  var added = muts[i].addedNodes;
+                  if (!added) continue;
+                  for (var j = 0; j < added.length; j++) {
+                    checkSkipNode(added[j]);
+                  }
+                }
+              });
+              adObs.observe(document.documentElement, { childList: true, subtree: true });
+            }
+          } catch(e){}
         })();
     """.trimIndent()
 }
@@ -3546,6 +3773,7 @@ private fun OmniBeatWebGamePlayer(
     isEn: Boolean,
     secSettings: GamesSecuritySettings = GamesSecuritySettings(),
     onToggleAdBlocker: () -> Unit = {},
+    onCyclePerformanceMode: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -3563,9 +3791,22 @@ private fun OmniBeatWebGamePlayer(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var rendererCrashed by remember(game.id) { mutableStateOf(false) }
     var shieldToast by remember(game.id) { mutableStateOf<String?>(null) }
+    var liveFps by remember(game.id) { mutableIntStateOf(0) }
     val latestSettings by rememberUpdatedState(secSettings)
     val isDisposed = remember(game.id) { AtomicBoolean(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val cachedOnline = remember(game.id) { AtomicBoolean(true) }
+    val lastOnlineCheckMs = remember(game.id) { AtomicLong(0L) }
+    var lastSafeAreaKey by remember(game.id) { mutableStateOf("") }
+
+    fun isOnlineFast(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        val prev = lastOnlineCheckMs.get()
+        if (now - prev > 2_500L && lastOnlineCheckMs.compareAndSet(prev, now)) {
+            cachedOnline.set(OmniBeatGamesNetwork.isOnline(ctx))
+        }
+        return cachedOnline.get()
+    }
 
     fun postUi(block: () -> Unit) {
         if (!isDisposed.get()) {
@@ -3706,6 +3947,9 @@ private fun OmniBeatWebGamePlayer(
             val bottomDp = (bottomPx / density).toInt().coerceIn(0, 56)
             val leftDp = (leftPx / density).toInt().coerceIn(0, 56)
             val rightDp = (rightPx / density).toInt().coerceIn(0, 56)
+            val key = "$topDp:$bottomDp:$leftDp:$rightDp"
+            if (key == lastSafeAreaKey) return
+            lastSafeAreaKey = key
             val js = """
                 (function(){
                   var r = document.documentElement.style;
@@ -3743,16 +3987,27 @@ private fun OmniBeatWebGamePlayer(
 
     DisposableEffect(dialogWindow, activity) {
         OmniBeatCinemaOrientationGuard.onPlayerEntered()
-        dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val gameWinFlags = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        dialogWindow?.addFlags(gameWinFlags)
+        activity?.window?.addFlags(gameWinFlags)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { dialogWindow?.setSustainedPerformanceMode(true) }
+            runCatching { activity?.window?.setSustainedPerformanceMode(true) }
+        }
         hideSystemBarsOn(dialogWindow)
         hideSystemBarsOn(activity?.window)
         onDispose {
             isDisposed.set(true)
             dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching { dialogWindow?.setSustainedPerformanceMode(false) }
+                runCatching { activity?.window?.setSustainedPerformanceMode(false) }
+            }
             restoreSystemBarsOn(dialogWindow)
             restoreSystemBarsOn(activity?.window)
+            runCatching { webViewRef?.onPause() }
             safelyDestroyWebView(webViewRef)
             webViewRef = null
             OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(activity)
@@ -3778,6 +4033,15 @@ private fun OmniBeatWebGamePlayer(
                     )
                     setBackgroundColor(android.graphics.Color.parseColor("#080C14"))
                     overScrollMode = View.OVER_SCROLL_NEVER
+                    // Force dedicated Hardware GPU Layer & Top-Priority Chromium Renderer for 60-120 FPS WebGL!
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
+                    }
+                    runCatching {
+                        onResume()
+                        resumeTimers()
+                    }
                     setOnApplyWindowInsetsListener { v, insets ->
                         injectSafeAreaCssVars(v as? WebView)
                         insets
@@ -3798,16 +4062,16 @@ private fun OmniBeatWebGamePlayer(
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        // Strict NO_CACHE so streamed non-downloaded games NEVER run offline from HTTP cache!
-                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            offscreenPreRaster = false
+                        }
+                        // Allow V8 bytecode, WASM & WebGL texture caching while online (offline streaming is still strictly blocked!)
+                        cacheMode = WebSettings.LOAD_DEFAULT
                     }
                     runCatching {
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
-                    }
-                    if (offlineRecord == null) {
-                        clearCache(true)
                     }
                     setDownloadListener { dlUrl, _, _, mimeType, _ ->
                         val s = latestSettings
@@ -3836,6 +4100,7 @@ private fun OmniBeatWebGamePlayer(
                             gameTitle = game.displayTitle(isEn),
                             isEn = isEn,
                             onThreatReported = { msg -> postUi { shieldToast = msg } },
+                            onFpsReported = { fps -> postUi { liveFps = fps } },
                             onCloseRequested = { postUi { exitCleanly() } }
                         ),
                         "OmniBeatGameBridge"
@@ -3923,7 +4188,7 @@ private fun OmniBeatWebGamePlayer(
                                     adBlockerEnabled = s.adBlockerEnabled,
                                     skipPrerollSdk = s.skipPrerollSdk
                                 )?.let { return it }
-                                if (!OmniBeatGamesNetwork.isOnline(ctx)) {
+                                if (!isOnlineFast(ctx)) {
                                     if (request?.isForMainFrame == true) {
                                         postUi {
                                             isLoading = false
@@ -3950,15 +4215,33 @@ private fun OmniBeatWebGamePlayer(
                             }
                         }
 
+                        private fun injectPerformanceBooster(view: WebView?) {
+                            if (view == null || isDisposed.get()) return
+                            val s = latestSettings
+                            runCatching {
+                                view.evaluateJavascript(
+                                    OmniBeatGamePerformanceBooster.buildBoostJs(s.performanceMode, s.showFpsOverlay),
+                                    null
+                                )
+                            }
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
                             postUi { isLoading = true }
+                            injectPerformanceBooster(view)
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            super.onPageCommitVisible(view, url)
+                            injectPerformanceBooster(view)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             postUi { isLoading = false }
                             if (isDisposed.get()) return
+                            injectPerformanceBooster(view)
                             injectSafeAreaCssVars(view)
                             if (offlineRecord == null) {
                                 val s = latestSettings
@@ -3980,7 +4263,7 @@ private fun OmniBeatWebGamePlayer(
                     tag = "$launchUrl#$reloadNonce"
                     if (offlineRecord == null) {
                         if (OmniBeatGamesNetwork.isOnline(ctx)) {
-                            loadUrl(launchUrl, noCacheHeaders)
+                            loadUrl(launchUrl)
                         } else {
                             isLoading = false
                             streamOfflineError = true
@@ -3999,8 +4282,7 @@ private fun OmniBeatWebGamePlayer(
                         if (OmniBeatGamesNetwork.isOnline(context)) {
                             streamOfflineError = false
                             isLoading = true
-                            wv.clearCache(true)
-                            wv.loadUrl(launchUrl, noCacheHeaders)
+                            wv.loadUrl(launchUrl)
                         } else {
                             isLoading = false
                             streamOfflineError = true
@@ -4195,6 +4477,31 @@ private fun OmniBeatWebGamePlayer(
                     ) {
                         Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
+                    IconButton(
+                        onClick = {
+                            val nextMode = secSettings.performanceMode.next()
+                            onCyclePerformanceMode()
+                            controlsExpanded = false
+                            shieldToast = if (isEn) {
+                                "FPS Mode: ${nextMode.label(true)} — reloading..."
+                            } else {
+                                "מצב ביצועים: ${nextMode.label(false)} — טוען מחדש..."
+                            }
+                            reloadNonce++
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = "FPS Boost Mode",
+                            tint = when (secSettings.performanceMode) {
+                                GamePerformanceMode.MAX_FPS -> Color(0xFF34D399)
+                                GamePerformanceMode.BALANCED_BOOST -> accent
+                                GamePerformanceMode.NATIVE_QUALITY -> Color.White
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     if (offlineRecord == null) {
                         IconButton(
                             onClick = {
@@ -4262,6 +4569,31 @@ private fun OmniBeatWebGamePlayer(
                 )
             }
         }
+
+        if (secSettings.showFpsOverlay && liveFps > 0 && !streamOfflineError && !rendererCrashed) {
+            val fpsColor = when {
+                liveFps >= 50 -> Color(0xFF34D399)
+                liveFps >= 30 -> Color(0xFFFFB74D)
+                else -> Color(0xFFFF5252)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xAA080C14))
+                    .border(1.dp, fpsColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "$liveFps FPS",
+                    color = fpsColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
     }
 }
 
@@ -4281,7 +4613,8 @@ private fun applyTrueFullscreenDialogWindow(
         win.addFlags(
             WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
+                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             win.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
@@ -4318,6 +4651,29 @@ private fun applyTrueFullscreenDialogWindow(
             lp.fitInsetsTypes = 0
             lp.fitInsetsSides = 0
             lp.setFitInsetsIgnoringVisibility(true)
+        }
+        runCatching {
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                win.context.display
+            } else {
+                @Suppress("DEPRECATION") win.windowManager.defaultDisplay
+            }
+            if (hideSystemBars && disp != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val bestMode = disp.supportedModes.maxByOrNull { it.refreshRate }
+                    if (bestMode != null && bestMode.refreshRate >= 60f) {
+                        lp.preferredDisplayModeId = bestMode.modeId
+                        lp.preferredRefreshRate = bestMode.refreshRate
+                    }
+                } else {
+                    lp.preferredRefreshRate = disp.refreshRate
+                }
+            } else {
+                lp.preferredRefreshRate = 0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    lp.preferredDisplayModeId = 0
+                }
+            }
         }
         win.attributes = lp
         win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -4507,8 +4863,14 @@ private class OmniBeatGameJsBridge(
     private val gameTitle: String = "",
     private val isEn: Boolean = false,
     private val onThreatReported: (String) -> Unit = {},
+    private val onFpsReported: (Int) -> Unit = {},
     private val onCloseRequested: () -> Unit
 ) {
+    @JavascriptInterface
+    fun reportFps(fps: Int) {
+        val safe = fps.coerceIn(0, 240)
+        hostWebView.post { onFpsReported(safe) }
+    }
     @JavascriptInterface
     fun reportThreat(category: String, detail: String) {
         val catHe = when (category.uppercase()) {
