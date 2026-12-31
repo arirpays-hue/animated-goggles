@@ -3,6 +3,7 @@ package com.sonify.app
 // Sonify PlaybackController — Educational, Workout & Comedy Stage Player integrated
 
 import android.app.Application
+import android.os.SystemClock
 
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 private var activeResolveTrackJob: Job? = null
+@Volatile private var activeResolveWantsAutoPlay: Boolean = false
 private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
 private var activeArtworkHeadStartJob: Job? = null
@@ -757,7 +759,8 @@ fun AppViewModel.playTrack(
     sourcePlaylist: Playlist? = null,
     restoredLyrics: List<LyricLine>? = null,
     restoredShowTranslated: Boolean = false,
-    restoredExtras: NowPlayingExtras? = null
+    restoredExtras: NowPlayingExtras? = null,
+    forceAudioOnly: Boolean = false
 ) {
     val state = _uiState.value
     val s = state.strings
@@ -990,7 +993,9 @@ fun AppViewModel.playTrack(
             }
         }
     }
-    val useWebDirect = track.source == StreamSource.YOUTUBE &&
+    val isHeadlessBg = forceAudioOnly || !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
+    val useWebDirect = !isHeadlessBg &&
+        track.source == StreamSource.YOUTUBE &&
         !isEduDirectTrack &&
         cachedStream == null &&
         !isOfflineReady &&
@@ -1015,7 +1020,7 @@ fun AppViewModel.playTrack(
     val shouldFetchLyrics = !isSamplePreview && !skipLocalLyrics && !hasRestoredLyrics
 
     val preferredTrackMode = if (!isSamplePreview) SonifyPowerPrefsStore.preferredModeFor(getApplication(), track) else TrackPreferredPlaybackMode.AUTO
-    val shouldAutoVideo = !isSamplePreview && !isEduDirectTrack && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
+    val shouldAutoVideo = !isHeadlessBg && !isSamplePreview && !isEduDirectTrack && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
         openVideoImmediately || when (preferredTrackMode) {
             TrackPreferredPlaybackMode.ALWAYS_VIDEO -> true
             TrackPreferredPlaybackMode.ALWAYS_AUDIO -> false
@@ -1029,6 +1034,10 @@ fun AppViewModel.playTrack(
         }
     )
 
+    if (autoPlay) userExplicitlyPausedAtMs = 0L
+    val willResolveAsync = !shouldAutoVideo && !useWebDirect && cachedStream == null
+    activeResolveWantsAutoPlay = autoPlay && willResolveAsync
+
     _uiState.update {
         it.copy(
             queue = finalQueue, currentIndex = idx, currentTrack = track, recentTracks = updatedRecent,
@@ -1040,7 +1049,7 @@ fun AppViewModel.playTrack(
             isAiDjActive = if (keepDjActive) it.isAiDjActive else false,
             activeDjStyleLabel = if (keepDjActive) it.activeDjStyleLabel else "",
             isUsingWebEngine = useWebDirect && !shouldAutoVideo, isWeakNetworkActive = weakNet,
-            isResolvingStream = !shouldAutoVideo && !useWebDirect && cachedStream == null && !isOfflineReady && !isDiskWarmed,
+            isResolvingStream = willResolveAsync,
             isPlayerBuffering = useWebDirect || shouldAutoVideo,
             isVideoMode = false, positionMs = effectiveStartMs, durationMs = track.durationMs,
             lyrics = restoredLyrics?.takeIf { hasRestoredLyrics } ?: emptyList(),
@@ -1052,6 +1061,9 @@ fun AppViewModel.playTrack(
     }
 
     // Persist current track & queue immediately so Home-Screen Widget cold-start always resumes the latest song
+    if (!isSamplePreview) {
+        WidgetActionBridge.persistLastTrackSnapshot(getApplication(), track)
+    }
     if (!isSamplePreview && !state.settings.privateSession && finalQueue.isNotEmpty()) {
         val snapQueue = finalQueue
         val snapIdx = idx
@@ -1307,10 +1319,17 @@ internal fun AppViewModel.resolveAndStartTrack(
         val curState = _uiState.value
         if (curState.currentTrack?.id != track.id) return@launch
         if (!forceVideo && curState.isVideoMode) return@launch
-        val effectiveAutoPlay = autoPlay && (audioEngine.isPlaybackDesired() || curState.isResolvingStream)
+        val effectiveAutoPlay = autoPlay && (activeResolveWantsAutoPlay || audioEngine.isPlaybackDesired() || curState.isResolvingStream)
 
         if (resolved == null) {
-            if (track.source == StreamSource.YOUTUBE && settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY && !settings.offlineMode) {
+            val canUseWebFallback = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() &&
+                track.source == StreamSource.YOUTUBE &&
+                settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY &&
+                !settings.offlineMode
+            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && track.source == StreamSource.YOUTUBE && !settings.offlineMode && attempt < 3) {
+                delay(350L)
+                resolveAndStartTrack(track, attempt = attempt + 1, forceVideo = false, startAtMs = startAtMs, autoPlay = effectiveAutoPlay)
+            } else if (canUseWebFallback) {
                 activateWebFallback(track, startAtMs, effectiveAutoPlay, videoIdOverride = if (forceVideo) targetVideoId else null)
             } else {
                 _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
@@ -1470,7 +1489,7 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
                     )
                 }
             }
-        } else if (!isEduDirect && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+        } else if (!isEduDirect && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
             SonifyStabilityEventLog.record("WEB_FALLBACK", "Switched ${track.title} to WebView fallback", countsAsHeal = true)
             activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = if (state.isVideoMode) clipId else null)
         } else {
@@ -1687,12 +1706,16 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
         sampleUserPaused = !willPlay
     }
     if (willPlay) {
+        userExplicitlyPausedAtMs = 0L
         gentleFadeJob?.cancel()
         BedtimeFadeOutStore.consumeSavedVolumeToRestore(getApplication())?.let { savedVol ->
             audioEngine.setSystemVolumeFraction(savedVol)
         }
     }
     if (!willPlay) {
+        userExplicitlyPausedAtMs = SystemClock.elapsedRealtime()
+        activeResolveWantsAutoPlay = false
+        taskSurvivalJob?.cancel()
         gentleFadeJob?.cancel()
         BedtimeFadeOutStore.clearActiveFadeOnly()
         // Cancel any in-flight startup watchdog, error retry, stream resolution, or video clip switch
@@ -1710,16 +1733,26 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
         playing = willPlay,
         onNeedRetry = {
             if (current != null) {
-                val clipId = if (state.isVideoMode) (state.activeVideoClipId ?: current.id) else null
-                if (current.source == StreamSource.YOUTUBE && !SonifyEducationalHub.isDirectEducationalTrack(current) && !SonifyWorkoutHub.isDirectWorkoutTrack(current) && !SonifyComedyHub.isDirectComedyTrack(current) && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
+                val allowVidRetry = state.isVideoMode && inFg
+                val clipId = if (allowVidRetry) (state.activeVideoClipId ?: current.id) else null
+                val preferWebDirectOnly = inFg &&
+                    current.source == StreamSource.YOUTUBE &&
+                    !SonifyEducationalHub.isDirectEducationalTrack(current) &&
+                    !SonifyWorkoutHub.isDirectWorkoutTrack(current) &&
+                    !SonifyComedyHub.isDirectComedyTrack(current) &&
+                    !state.settings.offlineMode &&
+                    state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
+                if (preferWebDirectOnly) {
                     activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = clipId)
                 } else {
                     retryAttemptForCurrent = 0
-                    _uiState.update { it.copy(isResolvingStream = true) }
+                    activeResolveWantsAutoPlay = true
+                    _uiState.update { it.copy(isResolvingStream = true, isUsingWebEngine = false, isVideoMode = allowVidRetry) }
                     resolveAndStartTrack(
                         track = current,
                         attempt = 0,
-                        forceVideo = state.isVideoMode,
+                        forceVideo = allowVidRetry,
                         startAtMs = state.positionMs,
                         autoPlay = true,
                         videoIdOverride = clipId
