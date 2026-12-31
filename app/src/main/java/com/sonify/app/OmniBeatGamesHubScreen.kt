@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.14 — Filter & Sort Downloadable vs Streamed Games + Strict Offline Whitelist)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.15 — Unlimited External Games + Paginated Feed Fetcher + Filter/Sort)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -263,8 +263,7 @@ private object OmniBeatMultiCatalogFetcher {
             val items = root.optJSONArray("items") ?: root.optJSONArray("data")
             if (items != null) {
                 val outGames = JSONArray()
-                val limit = minOf(items.length(), 60)
-                for (i in 0 until limit) {
+                for (i in 0 until items.length()) {
                     val it = items.optJSONObject(i) ?: continue
                     val playUrl = it.optString("url").ifBlank { it.optString("playUrl") }.trim()
                     if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
@@ -310,8 +309,7 @@ private object OmniBeatMultiCatalogFetcher {
         if (trimmed.startsWith("[")) {
             val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return rawBody to streamOnly
             val outGames = JSONArray()
-            val limit = minOf(arr.length(), 60)
-            for (i in 0 until limit) {
+            for (i in 0 until arr.length()) {
                 val it = arr.optJSONObject(i) ?: continue
                 val playUrl = it.optString("Url")
                     .ifBlank { it.optString("url") }
@@ -409,7 +407,6 @@ private object OmniBeatMultiCatalogFetcher {
             }
             var idx = 0
             for (match in gameBlocks) {
-                if (outGames.length() >= 60) break
                 val blk = match.groupValues[1]
                 val playUrl = extractTag(blk, "url")
                 if (!playUrl.startsWith("https://", true) && !playUrl.startsWith("http://", true)) continue
@@ -464,27 +461,71 @@ private object OmniBeatMultiCatalogFetcher {
         return rawBody to streamOnly
     }
 
-    suspend fun fetchSourceNormalized(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
-        val result = runCatching {
-            val sep = if (src.catalogUrl.contains("?")) "&" else "?"
-            val conn = (URL("${src.catalogUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+    private fun httpGetText(rawUrl: String): String? {
+        return runCatching {
+            val sep = if (rawUrl.contains("?")) "&" else "?"
+            val conn = (URL("${rawUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 9_000
-                readTimeout = 11_000
+                readTimeout = 14_000
                 setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             try {
-                if (conn.responseCode !in 200..299) return@runCatching ExternalFeedResult(emptyList(), emptySet())
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, hostOfUrl(src.catalogUrl))
-                val parsed = OmniBeatGamesRepository.parseCatalogJson(normJson, src)
-                ExternalFeedResult(parsed, streamOnly)
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } finally {
                 conn.disconnect()
             }
+        }.getOrNull()
+    }
+
+    private fun nextPageUrl(currentUrl: String, body: String, nextPageNum: Int): String? {
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{")) {
+            val nextFromJson = runCatching { JSONObject(trimmed).optString("next_url").trim() }.getOrDefault("")
+            if (nextFromJson.startsWith("http://", true) || nextFromJson.startsWith("https://", true)) {
+                return if (nextFromJson.equals(currentUrl, ignoreCase = true)) null else nextFromJson
+            }
         }
-        result.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
+        val pageRegex = Regex("([?&]page=)\\d+", RegexOption.IGNORE_CASE)
+        if (pageRegex.containsMatchIn(currentUrl)) {
+            return pageRegex.replace(currentUrl, "$1$nextPageNum")
+        }
+        return null
+    }
+
+    suspend fun fetchSourceNormalized(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
+        val allGames = ArrayList<CloudGameItem>()
+        val seenIds = HashSet<String>()
+        val allStreamOnly = HashSet<String>()
+        val catHost = hostOfUrl(src.catalogUrl)
+        var currentUrl: String? = src.catalogUrl
+        var pageNum = 1
+
+        while (currentUrl != null) {
+            val body = httpGetText(currentUrl) ?: break
+            val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, catHost)
+            val parsed = OmniBeatGamesRepository.parseCatalogJson(normJson, src)
+            var addedThisPage = 0
+            for (g in parsed) {
+                if (seenIds.add(g.id)) {
+                    allGames.add(g)
+                    addedThisPage++
+                }
+            }
+            allStreamOnly.addAll(streamOnly)
+            if (addedThisPage == 0) break
+
+            val trimmed = body.trim()
+            // Single-file XML or OmniBeat catalog.json -> no pagination needed
+            if (trimmed.startsWith("<")) break
+            if (trimmed.startsWith("{") && runCatching { JSONObject(trimmed).optJSONArray("games") != null }.getOrDefault(false)) break
+
+            pageNum++
+            currentUrl = nextPageUrl(currentUrl, body, pageNum)
+        }
+        ExternalFeedResult(allGames, allStreamOnly)
     }
 
     private fun resolveCandidateCatalogUrls(rawUrl: String): List<String> {
@@ -1751,7 +1792,7 @@ private val POPULAR_CATALOG_PRESETS = listOf(
         titleEn = "GameMonetize Popular",
         subtitleHe = "משחקי HTML5 חמים לנייד",
         subtitleEn = "Trending mobile HTML5 games",
-        feedUrl = "https://gamemonetize.com/feed.php?format=0&num=30&type=html5&page=1"
+        feedUrl = "https://gamemonetize.com/feed.php?format=0&num=100&type=html5&page=1"
     ),
     PopularCatalogPreset(
         id = "preset_htmlgames",
@@ -1767,7 +1808,7 @@ private val POPULAR_CATALOG_PRESETS = listOf(
         titleEn = "GamePix Hits",
         subtitleHe = "אקשן, מירוצים וספורט בענן",
         subtitleEn = "Action, racing & sports cloud hits",
-        feedUrl = "https://feeds.gamepix.com/v2/json?sid=1&pagination=30&page=1"
+        feedUrl = "https://feeds.gamepix.com/v2/json?sid=1&pagination=96&page=1"
     ),
     PopularCatalogPreset(
         id = "preset_gamedist",
@@ -1775,7 +1816,7 @@ private val POPULAR_CATALOG_PRESETS = listOf(
         titleEn = "GameDistribution Catalog",
         subtitleHe = "קטלוג גלובלי מותאם לנייד",
         subtitleEn = "Global mobile-ready HTML5 catalog",
-        feedUrl = "https://catalog.api.gamedistribution.com/api/v2.0/rss/All/?collection=all&categories=All&tags=All&subType=all&type=all&mobile=1&rewarded=all&amount=30&page=1&format=json"
+        feedUrl = "https://catalog.api.gamedistribution.com/api/v2.0/rss/All/?collection=all&categories=All&tags=All&subType=all&type=all&mobile=1&rewarded=all&amount=100&page=1&format=json"
     )
 )
 
