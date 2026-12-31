@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.15 — Unlimited External Games + Paginated Feed Fetcher + Filter/Sort)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.17 — Anti-Crash Hardening + External Catalog Split + Settings & AdBlocker Control + Antivirus Shield)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -8,6 +8,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.webkit.RenderProcessGoneDetail
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.Manifest
@@ -82,12 +87,611 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+
+// =====================================================================
+// 0. PERSISTENT GAMES SETTINGS, ANTIVIRUS SHIELD & CRASH-PROOF IMAGE CACHE
+// =====================================================================
+private data class GamesSecuritySettings(
+    val adBlockerEnabled: Boolean = true,
+    val skipPrerollSdk: Boolean = true,
+    val showExternalCatalog: Boolean = true,
+    val antivirusEnabled: Boolean = true,
+    val antivirusStrictMode: Boolean = true
+)
+
+private object OmniBeatGamesSecurityPrefs {
+    private const val PREFS_NAME = "omnibeat_games_settings_v1"
+    private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_SKIP_PREROLL = "skip_preroll_sdk"
+    private const val KEY_SHOW_EXTERNAL = "show_external_catalog"
+    private const val KEY_AV_ENABLED = "antivirus_enabled"
+    private const val KEY_AV_STRICT = "antivirus_strict"
+
+    private var loaded = false
+    private val _settings = MutableStateFlow(GamesSecuritySettings())
+    val settings: StateFlow<GamesSecuritySettings> = _settings.asStateFlow()
+
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        loaded = true
+        runCatching {
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            _settings.value = GamesSecuritySettings(
+                adBlockerEnabled = sp.getBoolean(KEY_ADBLOCK, true),
+                skipPrerollSdk = sp.getBoolean(KEY_SKIP_PREROLL, true),
+                showExternalCatalog = sp.getBoolean(KEY_SHOW_EXTERNAL, true),
+                antivirusEnabled = sp.getBoolean(KEY_AV_ENABLED, true),
+                antivirusStrictMode = sp.getBoolean(KEY_AV_STRICT, true)
+            )
+        }
+    }
+
+    fun update(context: Context, transform: (GamesSecuritySettings) -> GamesSecuritySettings) {
+        ensureLoaded(context)
+        val next = transform(_settings.value)
+        _settings.value = next
+        runCatching {
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            sp.edit()
+                .putBoolean(KEY_ADBLOCK, next.adBlockerEnabled)
+                .putBoolean(KEY_SKIP_PREROLL, next.skipPrerollSdk)
+                .putBoolean(KEY_SHOW_EXTERNAL, next.showExternalCatalog)
+                .putBoolean(KEY_AV_ENABLED, next.antivirusEnabled)
+                .putBoolean(KEY_AV_STRICT, next.antivirusStrictMode)
+                .apply()
+        }
+    }
+
+    fun restoreRecommended(context: Context) {
+        update(context) {
+            GamesSecuritySettings(
+                adBlockerEnabled = true,
+                skipPrerollSdk = true,
+                showExternalCatalog = true,
+                antivirusEnabled = true,
+                antivirusStrictMode = true
+            )
+        }
+    }
+}
+
+private enum class AntivirusVerdict { SAFE, WARNING, BLOCKED }
+
+private data class GameSecurityReport(
+    val gameId: String,
+    val gameTitle: String,
+    val verdict: AntivirusVerdict,
+    val reasonsHe: List<String>,
+    val reasonsEn: List<String>
+)
+
+private data class AntivirusThreatEvent(
+    val id: Long,
+    val timeLabel: String,
+    val gameTitle: String,
+    val categoryHe: String,
+    val categoryEn: String,
+    val detail: String,
+    val severity: AntivirusVerdict
+)
+
+private object OmniBeatGameAntivirusEngine {
+    private val DANGEROUS_SCHEMES = listOf(
+        "javascript:", "vbscript:", "file:", "content:", "intent:", "market:", "tel:", "sms:", "data:text/html"
+    )
+
+    private val DANGEROUS_FILE_EXTENSIONS = listOf(
+        ".apk", ".xapk", ".apks", ".aab", ".dex", ".odex", ".so", ".elf",
+        ".exe", ".msi", ".bat", ".cmd", ".sh", ".vbs", ".ps1", ".scr",
+        ".jar", ".dmg", ".pkg", ".crx", ".dll", ".pif", ".hta", ".reg"
+    )
+
+    private val DANGEROUS_MIME_TOKENS = listOf(
+        "vnd.android.package-archive",
+        "x-msdownload",
+        "x-msdos-program",
+        "x-sh",
+        "x-shellscript",
+        "x-executable",
+        "x-dosexec",
+        "x-elf",
+        "java-archive"
+    )
+
+    private val MALICIOUS_HOST_SIGNATURES = listOf(
+        "coinhive", "coin-hive", "cryptoloot", "minero.cc", "jsecoin",
+        "webminepool", "authedmine", "deepminer", "ppoi.org", "cryptonight",
+        "wasm-miner", "monerominer", "xmr-miner", "ad-maven", "admaven",
+        "popads.net", "popcash.net", "propellerads", "adsterra", "exoclick",
+        "highperformanceformat", "trafficjunky", "juicyads", "clickadu",
+        "hilltopads", "monetag", "pushame", "pushnami", "notifpush"
+    )
+
+    private val XSS_OR_INJECTION_PATTERNS = listOf(
+        "<script", "javascript:", "onerror=", "onload=", "document.cookie",
+        "eval(", "fromcharcode(", "vnd.android.package-archive"
+    )
+
+    private val IPV4_HOST_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+    private val _threatLogs = MutableStateFlow<List<AntivirusThreatEvent>>(emptyList())
+    val threatLogs: StateFlow<List<AntivirusThreatEvent>> = _threatLogs.asStateFlow()
+
+    private val _quarantined = MutableStateFlow<Map<String, GameSecurityReport>>(emptyMap())
+    val quarantined: StateFlow<Map<String, GameSecurityReport>> = _quarantined.asStateFlow()
+
+    private val _blockedRuntimeCount = MutableStateFlow(0)
+    val blockedRuntimeCount: StateFlow<Int> = _blockedRuntimeCount.asStateFlow()
+
+    private val _lastScanStats = MutableStateFlow(0 to 0)
+    val lastScanStats: StateFlow<Pair<Int, Int>> = _lastScanStats.asStateFlow()
+
+    private val _userAllowedOverrides = MutableStateFlow<Set<String>>(emptySet())
+    val userAllowedOverrides: StateFlow<Set<String>> = _userAllowedOverrides.asStateFlow()
+
+    private val _latestAlert = MutableStateFlow<String?>(null)
+    val latestAlert: StateFlow<String?> = _latestAlert.asStateFlow()
+
+    fun clearLatestAlert() {
+        _latestAlert.value = null
+    }
+
+    fun clearThreatLogs() {
+        _threatLogs.value = emptyList()
+        _blockedRuntimeCount.value = 0
+    }
+
+    fun allowQuarantinedGame(gameId: String) {
+        _userAllowedOverrides.value = _userAllowedOverrides.value + gameId
+    }
+
+    fun reQuarantineGame(gameId: String) {
+        _userAllowedOverrides.value = _userAllowedOverrides.value - gameId
+    }
+
+    private fun nowTimeLabel(): String = runCatching {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+    }.getOrDefault("--:--")
+
+    fun logThreat(
+        gameTitle: String,
+        categoryHe: String,
+        categoryEn: String,
+        detail: String,
+        severity: AntivirusVerdict = AntivirusVerdict.BLOCKED,
+        isEn: Boolean = false
+    ) {
+        val evt = AntivirusThreatEvent(
+            id = System.nanoTime(),
+            timeLabel = nowTimeLabel(),
+            gameTitle = gameTitle.take(32),
+            categoryHe = categoryHe,
+            categoryEn = categoryEn,
+            detail = detail.take(120),
+            severity = severity
+        )
+        _threatLogs.value = (listOf(evt) + _threatLogs.value).take(50)
+        _blockedRuntimeCount.value = _blockedRuntimeCount.value + 1
+        _latestAlert.value = if (isEn) {
+            "Shield blocked $categoryEn"
+        } else {
+            "אנטי-וירוס חסם: $categoryHe"
+        }
+    }
+
+    private fun hasDangerousExtension(urlLower: String): String? {
+        val cleanPath = urlLower.substringBefore("#").substringBefore("?")
+        val extHit = DANGEROUS_FILE_EXTENSIONS.firstOrNull { cleanPath.endsWith(it) }
+        if (extHit != null) return extHit
+        val query = urlLower.substringAfter("?", "")
+        if (query.isNotBlank()) {
+            return DANGEROUS_FILE_EXTENSIONS.firstOrNull { ext ->
+                query.contains("$ext&") || query.endsWith(ext) || query.contains("${ext}%")
+            }
+        }
+        return null
+    }
+
+    fun scanGame(game: CloudGameItem, strict: Boolean): GameSecurityReport {
+        val reasonsHe = mutableListOf<String>()
+        val reasonsEn = mutableListOf<String>()
+        var verdict = AntivirusVerdict.SAFE
+
+        val play = game.playUrl.trim()
+        val playLow = play.lowercase()
+        val coverLow = game.coverUrl.trim().lowercase()
+
+        if (play.isNotBlank()) {
+            val badScheme = DANGEROUS_SCHEMES.firstOrNull { playLow.startsWith(it) }
+            if (badScheme != null) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("פרוטוקול הזרקה מסוכן ($badScheme)")
+                reasonsEn.add("Dangerous injection scheme ($badScheme)")
+            }
+
+            if (playLow.startsWith("http://") && strict) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("קישור לא מוצפן (HTTP) נחסם במצב מחמיר")
+                reasonsEn.add("Unencrypted HTTP stream blocked in strict mode")
+            }
+
+            if (playLow.contains("../") || playLow.contains("..\\") || playLow.contains("%2e%2e")) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("ניסיון Path Traversal בקישור")
+                reasonsEn.add("Path traversal pattern detected")
+            }
+
+            val extHit = hasDangerousExtension(playLow)
+            if (extHit != null) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("קישור לקובץ הרצה/התקנה זדוני ($extHit)")
+                reasonsEn.add("Executable/dropper file extension ($extHit)")
+            }
+
+            val parsedUri = runCatching { android.net.Uri.parse(play) }.getOrNull()
+            val host = parsedUri?.host.orEmpty().lowercase()
+            if (!parsedUri?.userInfo.isNullOrBlank()) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("כתובת התחזות עם פרטי משתמש ב-URL")
+                reasonsEn.add("Credential phishing pattern in URL")
+            }
+            if (host.isNotBlank()) {
+                if (IPV4_HOST_REGEX.matches(host) || host.startsWith("[")) {
+                    verdict = AntivirusVerdict.BLOCKED
+                    reasonsHe.add("שרת כתובת IP גולמית לא מאומת ($host)")
+                    reasonsEn.add("Unverified raw IP host ($host)")
+                }
+                if (host.contains("xn--")) {
+                    verdict = AntivirusVerdict.BLOCKED
+                    reasonsHe.add("דומיין התחזות Punycode חשוד")
+                    reasonsEn.add("Suspicious Punycode homograph domain")
+                }
+                val malSig = MALICIOUS_HOST_SIGNATURES.firstOrNull { host.contains(it) }
+                if (malSig != null) {
+                    verdict = AntivirusVerdict.BLOCKED
+                    reasonsHe.add("זוהה דומיין כרייה/נוזקה מוכר ($malSig)")
+                    reasonsEn.add("Known miner/malware domain ($malSig)")
+                }
+            }
+        }
+
+        if (coverLow.isNotBlank()) {
+            if (DANGEROUS_SCHEMES.any { coverLow.startsWith(it) } || hasDangerousExtension(coverLow) != null) {
+                verdict = AntivirusVerdict.BLOCKED
+                reasonsHe.add("מטען חשוד בכתובת התמונה")
+                reasonsEn.add("Suspicious payload in cover URL")
+            }
+        }
+
+        val metaBlob = "${game.title} ${game.titleEn} ${game.description} ${game.descriptionEn}".lowercase()
+        val xssHit = XSS_OR_INJECTION_PATTERNS.firstOrNull { metaBlob.contains(it) }
+        if (xssHit != null) {
+            verdict = AntivirusVerdict.BLOCKED
+            reasonsHe.add("זוהתה הזרקת סקריפט בנתוני המשחק ($xssHit)")
+            reasonsEn.add("Script injection in game metadata ($xssHit)")
+        }
+
+        return GameSecurityReport(
+            gameId = game.id,
+            gameTitle = game.title,
+            verdict = verdict,
+            reasonsHe = reasonsHe,
+            reasonsEn = reasonsEn
+        )
+    }
+
+    fun scanCatalog(games: List<CloudGameItem>, strict: Boolean): Pair<Int, Int> {
+        val blockedMap = LinkedHashMap<String, GameSecurityReport>()
+        for (g in games) {
+            val rep = scanGame(g, strict)
+            if (rep.verdict == AntivirusVerdict.BLOCKED) {
+                blockedMap[g.id] = rep
+            }
+        }
+        _quarantined.value = blockedMap
+        val stats = games.size to blockedMap.size
+        _lastScanStats.value = stats
+        return stats
+    }
+
+    fun isGameQuarantined(gameId: String, settings: GamesSecuritySettings): Boolean {
+        if (!settings.antivirusEnabled) return false
+        if (gameId in _userAllowedOverrides.value) return false
+        return _quarantined.value.containsKey(gameId)
+    }
+
+    fun inspectNetworkRequest(
+        gameTitle: String,
+        url: String,
+        isMainFrame: Boolean,
+        strict: Boolean,
+        isEn: Boolean
+    ): WebResourceResponse? {
+        val low = url.trim().lowercase()
+        if (low.isBlank()) return null
+
+        val badScheme = DANGEROUS_SCHEMES.firstOrNull { low.startsWith(it) }
+        if (badScheme != null) {
+            logThreat(gameTitle, "חסימת סכמה זדונית ($badScheme)", "Malicious scheme ($badScheme)", url, isEn = isEn)
+            return blockedResponse()
+        }
+
+        val badExt = hasDangerousExtension(low)
+        if (badExt != null) {
+            logThreat(gameTitle, "חסימת הזרקת קובץ ($badExt)", "Malicious file injection ($badExt)", url, isEn = isEn)
+            return blockedResponse()
+        }
+
+        val host = runCatching { android.net.Uri.parse(low).host.orEmpty() }.getOrDefault("")
+        val malSig = MALICIOUS_HOST_SIGNATURES.firstOrNull { host.contains(it) || low.contains(it) }
+        if (malSig != null) {
+            logThreat(gameTitle, "חסימת כורה קריפטו / נוזקה ($malSig)", "Cryptominer / malware ($malSig)", url, isEn = isEn)
+            return blockedResponse()
+        }
+
+        if (strict && isMainFrame && (IPV4_HOST_REGEX.matches(host) || host.contains("xn--"))) {
+            logThreat(gameTitle, "חסימת הפניה לשרת לא מאומת", "Unverified host redirect", url, isEn = isEn)
+            return blockedResponse()
+        }
+
+        if (low.contains("stratum+tcp") || low.contains("cryptonight") || low.contains("coinhive")) {
+            logThreat(gameTitle, "חסימת כריית קריפטו בדפדפן", "Browser cryptominer blocked", url, isEn = isEn)
+            return blockedResponse()
+        }
+
+        return null
+    }
+
+    fun inspectBlockedDownload(gameTitle: String, url: String, mimeType: String?, isEn: Boolean) {
+        val lowMime = mimeType.orEmpty().lowercase()
+        val isDangerousMime = DANGEROUS_MIME_TOKENS.any { lowMime.contains(it) }
+        val ext = hasDangerousExtension(url.lowercase())
+        val catHe = when {
+            ext != null -> "ניסיון הורדת קובץ זדוני ($ext)"
+            isDangerousMime -> "ניסיון הזרקת קובץ הרצה ($lowMime)"
+            else -> "חסימת הורדת קובץ לא מורשית מהמשחק"
+        }
+        val catEn = when {
+            ext != null -> "Malicious file download ($ext)"
+            isDangerousMime -> "Executable download ($lowMime)"
+            else -> "Unauthorized file download"
+        }
+        logThreat(gameTitle, catHe, catEn, url.ifBlank { lowMime }, isEn = isEn)
+    }
+
+    private fun blockedResponse(): WebResourceResponse {
+        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+        return WebResourceResponse("text/plain", "utf-8", 403, "Blocked by OmniBeat Shield", headers, ByteArrayInputStream(ByteArray(0)))
+    }
+
+    fun buildRuntimeSandboxJs(strict: Boolean): String {
+        val strictLit = if (strict) "true" else "false"
+        return """
+        (function(){
+          if (window.__omniAvShield) return;
+          window.__omniAvShield = true;
+          var strictMode = $strictLit;
+          function report(cat, detail) {
+            try {
+              if (window.OmniBeatGameBridge && typeof window.OmniBeatGameBridge.reportThreat === 'function') {
+                window.OmniBeatGameBridge.reportThreat(String(cat), String(detail || '').slice(0, 110));
+              }
+            } catch(e){}
+          }
+          var badExtRe = /\.(apk|xapk|apks|aab|dex|so|elf|exe|msi|bat|cmd|sh|vbs|ps1|scr|jar|dmg|pkg|crx)(\?|#|$)/i;
+          var badMimeRe = /(vnd\.android\.package-archive|x-msdownload|x-sh|x-shellscript|x-executable|x-dosexec|java-archive)/i;
+
+          try {
+            var origClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+              var href = String(this.getAttribute('href') || this.href || '');
+              var hasDl = this.hasAttribute('download');
+              if (hasDl || badExtRe.test(href) || /^(intent:|market:|file:|content:|javascript:)/i.test(href)) {
+                report('FILE_INJECTION', href || this.getAttribute('download') || 'blob-download');
+                return;
+              }
+              return origClick.apply(this, arguments);
+            };
+          } catch(e){}
+
+          document.addEventListener('click', function(ev) {
+            try {
+              var el = ev.target && ev.target.closest ? ev.target.closest('a') : null;
+              if (!el) return;
+              var href = String(el.getAttribute('href') || el.href || '');
+              if (el.hasAttribute('download') || badExtRe.test(href) || /^(intent:|market:|file:|content:)/i.test(href)) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                report('FILE_INJECTION', href || 'download-link');
+              }
+            } catch(e){}
+          }, true);
+
+          try {
+            if (window.URL && typeof window.URL.createObjectURL === 'function') {
+              var origCreateObj = window.URL.createObjectURL.bind(window.URL);
+              window.URL.createObjectURL = function(obj) {
+                try {
+                  var mime = String((obj && obj.type) || '');
+                  if (badMimeRe.test(mime) || (strictMode && /text\/html/i.test(mime))) {
+                    report('BLOB_DROPPER', mime);
+                    return 'about:blank';
+                  }
+                } catch(e){}
+                return origCreateObj(obj);
+              };
+            }
+          } catch(e){}
+
+          try {
+            if (strictMode && navigator.serviceWorker && navigator.serviceWorker.register) {
+              navigator.serviceWorker.register = function(u) {
+                report('SERVICE_WORKER_BLOCKED', String(u || 'sw.js'));
+                return Promise.reject(new Error('Blocked by OmniBeat Shield'));
+              };
+            }
+          } catch(e){}
+
+          try {
+            if (strictMode && navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText = function(txt) {
+                report('CLIPBOARD_HIJACK', String(txt || '').slice(0, 40));
+                return Promise.reject(new Error('Blocked by OmniBeat Shield'));
+              };
+            }
+          } catch(e){}
+
+          setInterval(function() {
+            try {
+              if (window.CoinHive || window.CRLT || window.CoinImp) {
+                try { if (window.CoinHive && window.CoinHive.stop) window.CoinHive.stop(); } catch(e){}
+                window.CoinHive = null; window.CRLT = null; window.CoinImp = null;
+                report('CRYPTOMINER', 'JS miner object neutralized');
+              }
+              if (strictMode) {
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                  var fr = frames[i];
+                  var cs = window.getComputedStyle(fr);
+                  var r = fr.getBoundingClientRect();
+                  if (parseFloat(cs.opacity) <= 0.05 && r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.6) {
+                    fr.remove();
+                    report('CLICKJACK_IFRAME', fr.src || 'hidden-overlay');
+                  }
+                }
+              }
+            } catch(e){}
+          }, 1500);
+        })();
+        """.trimIndent()
+    }
+}
+
+// Memory-bounded, downsampled, concurrency-limited cover loader — eliminates OOM & recycled-bitmap crashes!
+private object OmniBeatSafeCoverLoader {
+    private const val MAX_COVER_BYTES = 2 * 1024 * 1024 // 2 MB max per cover image
+    private const val TARGET_MAX_PX = 340
+    private val downloadGate = Semaphore(4)
+
+    private val cacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L).toInt() / 12).coerceIn(4096, 14336)
+    private val memCache = object : LruCache<String, Bitmap>(cacheKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
+    fun getCached(url: String): Bitmap? {
+        val b = memCache.get(url)
+        return if (b != null && !b.isRecycled) b else null
+    }
+
+    fun clearMemoryCache() {
+        runCatching { memCache.evictAll() }
+    }
+
+    suspend fun loadDownsampled(context: Context, coverUrl: String): Bitmap? {
+        val clean = coverUrl.trim()
+        if (clean.isBlank()) return null
+        getCached(clean)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            downloadGate.withPermit {
+                getCached(clean)?.let { return@withPermit it }
+                try {
+                    val bmp = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) {
+                        fetchAndDecodeDownsampled(clean) ?: runCatching {
+                            OmniBeatGamesRepository.loadCoverBitmap(context, clean)
+                        }.getOrNull()
+                    } else {
+                        runCatching { OmniBeatGamesRepository.loadCoverBitmap(context, clean) }.getOrNull()
+                    }
+                    if (bmp != null && !bmp.isRecycled) {
+                        val safeBmp = if (bmp.width > 560 || bmp.height > 560) {
+                            val ratio = minOf(TARGET_MAX_PX.toFloat() / bmp.width, TARGET_MAX_PX.toFloat() / bmp.height)
+                            val nw = (bmp.width * ratio).toInt().coerceAtLeast(64)
+                            val nh = (bmp.height * ratio).toInt().coerceAtLeast(64)
+                            runCatching { Bitmap.createScaledBitmap(bmp, nw, nh, true) }.getOrDefault(bmp)
+                        } else bmp
+                        memCache.put(clean, safeBmp)
+                        safeBmp
+                    } else null
+                } catch (_: OutOfMemoryError) {
+                    memCache.evictAll()
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun fetchAndDecodeDownsampled(urlStr: String): Bitmap? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/*")
+            }
+            if (conn.responseCode !in 200..299) return null
+            if (conn.contentLength > MAX_COVER_BYTES) return null
+
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            conn.inputStream.use { ins ->
+                while (true) {
+                    val read = ins.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_COVER_BYTES) return null
+                    baos.write(buf, 0, read)
+                }
+            }
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) return null
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sample = 1
+            while ((bounds.outWidth / sample) > TARGET_MAX_PX * 2 || (bounds.outHeight / sample) > TARGET_MAX_PX * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (_: OutOfMemoryError) {
+            memCache.evictAll()
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+}
 
 // =====================================================================
 // MULTI-CATALOG & EXTERNAL FEED ADAPTER (GamePix / GameDistribution / OmniBeat JSON)
@@ -461,23 +1065,48 @@ private object OmniBeatMultiCatalogFetcher {
         return rawBody to streamOnly
     }
 
+    private const val MAX_FEED_BODY_BYTES = 10 * 1024 * 1024 // 10 MB OOM ceiling per catalog fetch
+
+    private fun isHeapHealthy(): Boolean {
+        val rt = Runtime.getRuntime()
+        val used = rt.totalMemory() - rt.freeMemory()
+        val max = rt.maxMemory().coerceAtLeast(1L)
+        return (used.toDouble() / max.toDouble()) < 0.78
+    }
+
     private fun httpGetText(rawUrl: String): String? {
-        return runCatching {
+        var conn: HttpURLConnection? = null
+        return try {
             val sep = if (rawUrl.contains("?")) "&" else "?"
-            val conn = (URL("${rawUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+            conn = (URL("${rawUrl}${sep}_t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 9_000
                 readTimeout = 14_000
                 setRequestProperty("Accept", "application/json, application/xml, text/xml, text/plain, */*")
                 setRequestProperty("Cache-Control", "no-cache")
             }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching null
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
+            if (conn.responseCode !in 200..299) return null
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            conn.inputStream.use { ins ->
+                while (true) {
+                    val read = ins.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_FEED_BODY_BYTES) break
+                    baos.write(buf, 0, read)
+                }
             }
-        }.getOrNull()
+            baos.toString("UTF-8")
+        } catch (_: OutOfMemoryError) {
+            OmniBeatSafeCoverLoader.clearMemoryCache()
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     private fun nextPageUrl(currentUrl: String, body: String, nextPageNum: Int): String? {
@@ -495,6 +1124,32 @@ private object OmniBeatMultiCatalogFetcher {
         return null
     }
 
+    private fun siblingExternalCatalogUrl(rawUrl: String): String? {
+        val clean = rawUrl.trim().substringBefore("?").substringBefore("#")
+        if (clean.isBlank()) return null
+        val low = clean.lowercase()
+        if (isKnownExternalGameUrl(low)) return null
+        return when {
+            low.endsWith("/external_catalog.json") -> null
+            low.endsWith("/catalog.json") -> clean.substring(0, clean.length - "catalog.json".length) + "external_catalog.json"
+            low.endsWith(".json") || low.endsWith(".xml") || low.endsWith(".php") -> null
+            else -> "${clean.trimEnd('/')}/external_catalog.json"
+        }
+    }
+
+    suspend fun fetchSiblingExternalCatalog(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
+        try {
+            val extUrl = siblingExternalCatalogUrl(src.catalogUrl) ?: return@withContext ExternalFeedResult(emptyList(), emptySet())
+            val body = httpGetText(extUrl) ?: return@withContext ExternalFeedResult(emptyList(), emptySet())
+            val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, hostOfUrl(extUrl))
+            val parsed = runCatching { OmniBeatGamesRepository.parseCatalogJson(normJson, src) }.getOrDefault(emptyList())
+            val allExtIds = (streamOnly + parsed.map { it.id }).toSet()
+            ExternalFeedResult(parsed, allExtIds)
+        } catch (_: Throwable) {
+            ExternalFeedResult(emptyList(), emptySet())
+        }
+    }
+
     suspend fun fetchSourceNormalized(src: GameSourceSite): ExternalFeedResult = withContext(Dispatchers.IO) {
         val allGames = ArrayList<CloudGameItem>()
         val seenIds = HashSet<String>()
@@ -503,27 +1158,31 @@ private object OmniBeatMultiCatalogFetcher {
         var currentUrl: String? = src.catalogUrl
         var pageNum = 1
 
-        while (currentUrl != null) {
-            val body = httpGetText(currentUrl) ?: break
-            val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, catHost)
-            val parsed = OmniBeatGamesRepository.parseCatalogJson(normJson, src)
-            var addedThisPage = 0
-            for (g in parsed) {
-                if (seenIds.add(g.id)) {
-                    allGames.add(g)
-                    addedThisPage++
+        try {
+            while (currentUrl != null && isHeapHealthy()) {
+                val body = httpGetText(currentUrl) ?: break
+                val (normJson, streamOnly) = normalizeExternalFeedToCatalogJson(body, catHost)
+                val parsed = runCatching { OmniBeatGamesRepository.parseCatalogJson(normJson, src) }.getOrDefault(emptyList())
+                var addedThisPage = 0
+                for (g in parsed) {
+                    if (seenIds.add(g.id)) {
+                        allGames.add(g)
+                        addedThisPage++
+                    }
                 }
+                allStreamOnly.addAll(streamOnly)
+                if (addedThisPage == 0) break
+
+                val trimmed = body.trim()
+                if (trimmed.startsWith("<")) break
+                if (trimmed.startsWith("{") && runCatching { JSONObject(trimmed).optJSONArray("games") != null }.getOrDefault(false)) break
+
+                pageNum++
+                currentUrl = nextPageUrl(currentUrl, body, pageNum)
             }
-            allStreamOnly.addAll(streamOnly)
-            if (addedThisPage == 0) break
-
-            val trimmed = body.trim()
-            // Single-file XML or OmniBeat catalog.json -> no pagination needed
-            if (trimmed.startsWith("<")) break
-            if (trimmed.startsWith("{") && runCatching { JSONObject(trimmed).optJSONArray("games") != null }.getOrDefault(false)) break
-
-            pageNum++
-            currentUrl = nextPageUrl(currentUrl, body, pageNum)
+        } catch (_: OutOfMemoryError) {
+            OmniBeatSafeCoverLoader.clearMemoryCache()
+        } catch (_: Throwable) {
         }
         ExternalFeedResult(allGames, allStreamOnly)
     }
@@ -621,11 +1280,15 @@ private fun GameCoverImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var bmp by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
+    var bmp by remember(coverUrl) { mutableStateOf(OmniBeatSafeCoverLoader.getCached(coverUrl)) }
     LaunchedEffect(coverUrl) {
-        if (coverUrl.isNotBlank()) {
-            bmp = OmniBeatGamesRepository.loadCoverBitmap(context, coverUrl)
+        if (coverUrl.isNotBlank() && (bmp == null || bmp?.isRecycled == true)) {
+            bmp = OmniBeatSafeCoverLoader.loadDownsampled(context, coverUrl)
         }
+    }
+    val imageBitmap = remember(bmp) {
+        val b = bmp
+        if (b != null && !b.isRecycled) runCatching { b.asImageBitmap() }.getOrNull() else null
     }
     Box(
         modifier = modifier.background(
@@ -635,10 +1298,9 @@ private fun GameCoverImage(
         ),
         contentAlignment = Alignment.Center
     ) {
-        val loaded = bmp
-        if (loaded != null && !loaded.isRecycled) {
+        if (imageBitmap != null) {
             Image(
-                bitmap = loaded.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -673,6 +1335,7 @@ fun OmniBeatGamesHubScreen(
 
     LaunchedEffect(Unit) {
         OmniBeatGamesStore.ensureLoaded(context)
+        OmniBeatGamesSecurityPrefs.ensureLoaded(context)
     }
 
     val sources by OmniBeatGamesStore.sources.collectAsState()
@@ -683,6 +1346,13 @@ fun OmniBeatGamesHubScreen(
     val bestScores by OmniBeatGamesStore.bestScores.collectAsState()
     val activeDownloads by OmniBeatGameDownloadManager.activeDownloads.collectAsState()
     val downloadNotice by OmniBeatGameDownloadManager.lastNotice.collectAsState()
+    val secSettings by OmniBeatGamesSecurityPrefs.settings.collectAsState()
+    val quarantinedMap by OmniBeatGameAntivirusEngine.quarantined.collectAsState()
+    val avOverrides by OmniBeatGameAntivirusEngine.userAllowedOverrides.collectAsState()
+    val avThreatLogs by OmniBeatGameAntivirusEngine.threatLogs.collectAsState()
+    val avBlockedCount by OmniBeatGameAntivirusEngine.blockedRuntimeCount.collectAsState()
+    val avScanStats by OmniBeatGameAntivirusEngine.lastScanStats.collectAsState()
+    val avAlert by OmniBeatGameAntivirusEngine.latestAlert.collectAsState()
 
     val activeSource = remember(sources, activeSourceId) {
         sources.firstOrNull { it.id == activeSourceId } ?: sources.firstOrNull()
@@ -701,6 +1371,9 @@ fun OmniBeatGamesHubScreen(
     var offlineCapableGameIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var catalogScanLoaded by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var visibleLimit by remember { mutableIntStateOf(80) }
     var selectedPreviewGame by remember { mutableStateOf<CloudGameItem?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<OfflineGameRecord?>(null) }
     var transientBanner by remember { mutableStateOf<String?>(null) }
@@ -716,6 +1389,7 @@ fun OmniBeatGamesHubScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { refreshJob?.cancel() }
             OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
         }
     }
@@ -724,6 +1398,11 @@ fun OmniBeatGamesHubScreen(
         val msg = downloadNotice ?: return@LaunchedEffect
         transientBanner = msg
         OmniBeatGameDownloadManager.clearNotice()
+    }
+    LaunchedEffect(avAlert) {
+        val msg = avAlert ?: return@LaunchedEffect
+        transientBanner = msg
+        OmniBeatGameAntivirusEngine.clearLatestAlert()
     }
     LaunchedEffect(transientBanner) {
         if (transientBanner != null) {
@@ -734,79 +1413,97 @@ fun OmniBeatGamesHubScreen(
 
     fun refreshCloudCatalog(src: GameSourceSite?) {
         if (src == null && sources.isEmpty()) return
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             isLoadingCloud = true
             cloudError = null
-            val primary = src ?: sources.firstOrNull()
-            var anySuccess = false
-            val extraAcc = mutableListOf<CloudGameItem>()
-            val streamOnlyAcc = mutableSetOf<String>()
-            val offlineCapableAcc = mutableSetOf<String>()
-            var anyPrimaryScanLoaded = false
+            try {
+                val primary = src ?: sources.firstOrNull()
+                var anySuccess = false
+                val extraAcc = mutableListOf<CloudGameItem>()
+                val streamOnlyAcc = mutableSetOf<String>()
+                val offlineCapableAcc = mutableSetOf<String>()
+                var anyPrimaryScanLoaded = false
 
-            if (primary != null) {
-                val primaryScanDeferred = if (OmniBeatGamesNetwork.isOnline(context)) {
-                    async { OmniBeatMultiCatalogFetcher.scanCatalogOfflineSupport(primary) }
-                } else null
-                val res = OmniBeatGamesRepository.fetchCatalog(context, primary)
-                if (res.isSuccess) {
-                    anySuccess = true
-                    primaryScanDeferred?.await()?.let { scan ->
-                        if (scan.loaded) {
-                            anyPrimaryScanLoaded = true
-                            streamOnlyAcc.addAll(scan.streamOnlyIds)
-                            offlineCapableAcc.addAll(scan.offlineCapableIds)
-                        }
-                    }
-                } else {
-                    // Fallback: maybe active source itself is a GamePix/GameDistribution/HTMLGames external feed!
-                    val ext = OmniBeatMultiCatalogFetcher.fetchSourceNormalized(primary)
-                    if (ext.games.isNotEmpty()) {
+                if (primary != null) {
+                    val isOnlineNow = OmniBeatGamesNetwork.isOnline(context)
+                    val primaryScanDeferred = if (isOnlineNow) {
+                        async { runCatching { OmniBeatMultiCatalogFetcher.scanCatalogOfflineSupport(primary) }.getOrNull() }
+                    } else null
+                    val siblingExtDeferred = if (isOnlineNow && secSettings.showExternalCatalog) {
+                        async { runCatching { OmniBeatMultiCatalogFetcher.fetchSiblingExternalCatalog(primary) }.getOrNull() }
+                    } else null
+                    val res = runCatching { OmniBeatGamesRepository.fetchCatalog(context, primary) }
+                        .getOrElse { Result.failure(it) }
+                    if (res.isSuccess) {
                         anySuccess = true
-                        extraAcc.addAll(ext.games)
-                        streamOnlyAcc.addAll(ext.streamOnlyIds)
-                        // Mark every game from a non-builtin source as stream-only!
-                        if (!primary.isBuiltIn) {
-                            ext.games.forEach { streamOnlyAcc.add(it.id) }
+                        primaryScanDeferred?.await()?.let { scan ->
+                            if (scan.loaded) {
+                                anyPrimaryScanLoaded = true
+                                streamOnlyAcc.addAll(scan.streamOnlyIds)
+                                offlineCapableAcc.addAll(scan.offlineCapableIds)
+                            }
+                        }
+                        siblingExtDeferred?.await()?.let { extCat ->
+                            if (extCat.games.isNotEmpty()) {
+                                extraAcc.addAll(extCat.games)
+                                streamOnlyAcc.addAll(extCat.streamOnlyIds)
+                            }
+                        }
+                    } else {
+                        val ext = runCatching { OmniBeatMultiCatalogFetcher.fetchSourceNormalized(primary) }.getOrNull()
+                        if (ext != null && ext.games.isNotEmpty()) {
+                            anySuccess = true
+                            extraAcc.addAll(ext.games)
+                            streamOnlyAcc.addAll(ext.streamOnlyIds)
+                            if (!primary.isBuiltIn) {
+                                ext.games.forEach { streamOnlyAcc.add(it.id) }
+                            }
                         }
                     }
                 }
-            }
 
-            // Merge ALL additional configured servers in parallel when mergeAllSources is active!
-            if (mergeAllSources && sources.size > 1 && OmniBeatGamesNetwork.isOnline(context)) {
-                val others = sources.filter { it.id != primary?.id }
-                val fetched = others.map { otherSrc ->
-                    async { otherSrc to OmniBeatMultiCatalogFetcher.fetchSourceNormalized(otherSrc) }
-                }.awaitAll()
-                fetched.forEach { (otherSrc, r) ->
-                    if (r.games.isNotEmpty()) {
-                        anySuccess = true
-                        extraAcc.addAll(r.games)
-                        streamOnlyAcc.addAll(r.streamOnlyIds)
-                        if (!otherSrc.isBuiltIn) {
-                            r.games.forEach { streamOnlyAcc.add(it.id) }
+                if (mergeAllSources && sources.size > 1 && OmniBeatGamesNetwork.isOnline(context)) {
+                    val others = sources.filter { it.id != primary?.id }
+                    val fetched = others.map { otherSrc ->
+                        async {
+                            otherSrc to runCatching {
+                                OmniBeatMultiCatalogFetcher.fetchSourceNormalized(otherSrc)
+                            }.getOrDefault(ExternalFeedResult(emptyList(), emptySet()))
+                        }
+                    }.awaitAll()
+                    fetched.forEach { (otherSrc, r) ->
+                        if (r.games.isNotEmpty()) {
+                            anySuccess = true
+                            extraAcc.addAll(r.games)
+                            streamOnlyAcc.addAll(r.streamOnlyIds)
+                            if (!otherSrc.isBuiltIn) {
+                                r.games.forEach { streamOnlyAcc.add(it.id) }
+                            }
                         }
                     }
                 }
-            }
 
-            mergedExtraGames = extraAcc
-            streamOnlyGameIds = streamOnlyAcc
-            offlineCapableGameIds = offlineCapableAcc
-            catalogScanLoaded = anyPrimaryScanLoaded
-            isLoadingCloud = false
-            if (!anySuccess && !OmniBeatGamesNetwork.isOnline(context)) {
-                cloudError = if (isEn) {
-                    "Offline mode: only downloaded games can be played without internet."
-                } else {
-                    "אין חיבור לאינטרנט — רק משחקים שהורדת לאופליין ניתנים להפעלה כרגע."
+                mergedExtraGames = extraAcc
+                streamOnlyGameIds = streamOnlyAcc
+                offlineCapableGameIds = offlineCapableAcc
+                catalogScanLoaded = anyPrimaryScanLoaded
+                if (!anySuccess && !OmniBeatGamesNetwork.isOnline(context)) {
+                    cloudError = if (isEn) {
+                        "Offline mode: only downloaded games can be played without internet."
+                    } else {
+                        "אין חיבור לאינטרנט — רק משחקים שהורדת לאופליין ניתנים להפעלה כרגע."
+                    }
                 }
+            } catch (_: Throwable) {
+                cloudError = if (isEn) "Could not sync some cloud games." else "לא ניתן היה לסנכרן חלק ממשחקי הענן כרגע."
+            } finally {
+                isLoadingCloud = false
             }
         }
     }
 
-    LaunchedEffect(activeSource?.id, activeSource?.catalogUrl, sources.size, mergeAllSources) {
+    LaunchedEffect(activeSource?.id, activeSource?.catalogUrl, sources.size, mergeAllSources, secSettings.showExternalCatalog) {
         refreshCloudCatalog(activeSource)
     }
 
@@ -828,6 +1525,26 @@ fun OmniBeatGamesHubScreen(
             if (game.playUrl.isBlank()) {
                 selectedPreviewGame = null
                 transientBanner = if (isEn) "No stream URL available for this game" else "אין קישור הזרמה זמין למשחק זה"
+                return
+            }
+        }
+        if (offlineRec == null && secSettings.antivirusEnabled && game.id !in avOverrides) {
+            val report = OmniBeatGameAntivirusEngine.scanGame(game, secSettings.antivirusStrictMode)
+            if (report.verdict == AntivirusVerdict.BLOCKED) {
+                selectedPreviewGame = null
+                val reason = if (isEn) report.reasonsEn.firstOrNull().orEmpty() else report.reasonsHe.firstOrNull().orEmpty()
+                OmniBeatGameAntivirusEngine.logThreat(
+                    gameTitle = game.displayTitle(isEn),
+                    categoryHe = "משחק חשוד נחסם לפני הפעלה",
+                    categoryEn = "Suspicious game blocked",
+                    detail = reason.ifBlank { game.playUrl },
+                    isEn = isEn
+                )
+                transientBanner = if (isEn) {
+                    "Shield blocked launch: $reason"
+                } else {
+                    "אנטי-וירוס חסם את ההפעלה: $reason"
+                }
                 return
             }
         }
@@ -857,6 +1574,10 @@ fun OmniBeatGamesHubScreen(
             game = playingWeb.first,
             offlineRecord = playingWeb.second,
             isEn = isEn,
+            secSettings = secSettings,
+            onToggleAdBlocker = {
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(adBlockerEnabled = !it.adBlockerEnabled) }
+            },
             onClose = {
                 activeWebGame = null
                 OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(hostActivity)
@@ -880,6 +1601,18 @@ fun OmniBeatGamesHubScreen(
             if (!g.isBuiltInNative && seen.add(g.id)) result.add(g)
         }
         result
+    }
+
+    LaunchedEffect(combinedGames, secSettings.antivirusEnabled, secSettings.antivirusStrictMode) {
+        if (secSettings.antivirusEnabled && combinedGames.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                OmniBeatGameAntivirusEngine.scanCatalog(combinedGames, secSettings.antivirusStrictMode)
+            }
+        }
+    }
+
+    LaunchedEffect(activeTab, sortMode, selectedCategory, searchQuery) {
+        visibleLimit = 80
     }
 
     val categories = remember(combinedGames) {
@@ -959,6 +1692,9 @@ fun OmniBeatGamesHubScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     IconButton(onClick = {
+                        selectedPreviewGame = null
+                        showSourcesDialog = false
+                        showSettingsDialog = false
                         if (activeTab != GamesHubTab.ALL) activeTab = GamesHubTab.ALL else onBack()
                     }) {
                         Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyWhite)
@@ -1004,6 +1740,34 @@ fun OmniBeatGamesHubScreen(
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
                         Icon(Icons.Rounded.Dns, contentDescription = "Games Servers", tint = accent)
+                    }
+                    Box {
+                        IconButton(onClick = { showSettingsDialog = true }) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = if (isEn) "Games Settings & Antivirus" else "הגדרות משחקים ואנטי-וירוס",
+                                tint = if (secSettings.antivirusEnabled && secSettings.adBlockerEnabled) accent else Color(0xFFFFB74D)
+                            )
+                        }
+                        if (avBlockedCount > 0 || quarantinedMap.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 8.dp, end = 8.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF5252))
+                            )
+                        } else if (secSettings.antivirusEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 8.dp, end = 8.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF34D399))
+                            )
+                        }
                     }
                 }
             }
@@ -1317,7 +2081,8 @@ fun OmniBeatGamesHubScreen(
                         }
                     }
                 } else {
-                    val rows = filteredGames.chunked(2)
+                    val pagedGames = filteredGames.take(visibleLimit)
+                    val rows = pagedGames.chunked(2)
                     itemsIndexed(rows, key = { idx, pair -> "grow_${idx}_${pair.first().id}" }) { _, pair ->
                         Row(
                             modifier = Modifier
@@ -1331,11 +2096,13 @@ fun OmniBeatGamesHubScreen(
                                 val bestScore = bestScores[game.id] ?: 0
                                 val isDownloading = activeDownloads.containsKey(game.id)
                                 val hasUpdate = offRec != null && offRec.installedVersion != game.version
+                                val isQuarantined = OmniBeatGameAntivirusEngine.isGameQuarantined(game.id, secSettings)
                                 GameCatalogCard(
                                     game = game,
                                     isLiked = isLiked,
                                     isOfflineInstalled = offRec != null,
                                     isDownloadable = game.id in downloadableIds,
+                                    isQuarantined = isQuarantined,
                                     hasUpdate = hasUpdate,
                                     isDownloading = isDownloading,
                                     bestScore = bestScore,
@@ -1346,6 +2113,31 @@ fun OmniBeatGamesHubScreen(
                                 )
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    if (filteredGames.size > visibleLimit) {
+                        item(key = "load_more_games_$visibleLimit") {
+                            LaunchedEffect(visibleLimit, filteredGames.size) {
+                                visibleLimit = (visibleLimit + 80).coerceAtMost(filteredGames.size)
+                            }
+                            val remaining = filteredGames.size - visibleLimit
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = { visibleLimit = (visibleLimit + 80).coerceAtMost(filteredGames.size) },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Load more games ($remaining left)" else "טען עוד משחקים (נותרו $remaining)",
+                                        color = SpotifyWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1451,6 +2243,33 @@ fun OmniBeatGamesHubScreen(
                         fontSize = 13.sp,
                         lineHeight = 19.sp
                     )
+                }
+
+                val quarantineReport = if (OmniBeatGameAntivirusEngine.isGameQuarantined(game.id, secSettings)) quarantinedMap[game.id] else null
+                if (quarantineReport != null) {
+                    val reasonsJoined = (if (isEn) quarantineReport.reasonsEn else quarantineReport.reasonsHe).joinToString(", ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x33FF5252))
+                            .border(1.dp, Color(0x99FF5252), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (isEn) {
+                                "Blocked by Antivirus: $reasonsJoined"
+                            } else {
+                                "נחסם ע\"י האנטי-וירוס: $reasonsJoined"
+                            },
+                            color = Color(0xFFFFCDD2),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 // Action Buttons Row
@@ -1650,6 +2469,60 @@ fun OmniBeatGamesHubScreen(
             onRemove = { id -> OmniBeatGamesStore.removeSource(context, id) }
         )
     }
+
+    if (showSettingsDialog) {
+        GamesSettingsAndSecurityDialog(
+            settings = secSettings,
+            scanStats = avScanStats,
+            quarantined = quarantinedMap,
+            overrides = avOverrides,
+            threatLogs = avThreatLogs,
+            blockedRuntimeCount = avBlockedCount,
+            isEn = isEn,
+            onDismiss = { showSettingsDialog = false },
+            onToggleAdBlocker = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(adBlockerEnabled = enabled) }
+                transientBanner = if (enabled) {
+                    if (isEn) "AdBlocker enabled" else "חוסם הפרסומות הופעל"
+                } else {
+                    if (isEn) "AdBlocker paused (tap Settings to re-enable)" else "חוסם הפרסומות כובה (ניתן להחזיר מההגדרות)"
+                }
+            },
+            onToggleSkipPreroll = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(skipPrerollSdk = enabled) }
+            },
+            onToggleShowExternal = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(showExternalCatalog = enabled) }
+            },
+            onToggleAntivirus = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(antivirusEnabled = enabled) }
+            },
+            onToggleAntivirusStrict = { enabled ->
+                OmniBeatGamesSecurityPrefs.update(context) { it.copy(antivirusStrictMode = enabled) }
+            },
+            onRestoreRecommended = {
+                OmniBeatGamesSecurityPrefs.restoreRecommended(context)
+                transientBanner = if (isEn) "All recommended shields restored" else "כל ההגנות וחוסם הפרסומות הוחזרו למצב מומלץ"
+            },
+            onScanNow = {
+                scope.launch {
+                    val (total, blocked) = withContext(Dispatchers.Default) {
+                        OmniBeatGameAntivirusEngine.scanCatalog(combinedGames, secSettings.antivirusStrictMode)
+                    }
+                    transientBanner = if (blocked == 0) {
+                        if (isEn) "Scan complete: $total games clean" else "סריקה הושלמה: $total משחקים נקיים וללא איומים"
+                    } else {
+                        if (isEn) "Scan complete: $blocked suspicious games quarantined" else "סריקה הושלמה: $blocked משחקים חשודים הועברו להסגר"
+                    }
+                }
+            },
+            onClearThreatLogs = { OmniBeatGameAntivirusEngine.clearThreatLogs() },
+            onToggleOverride = { gid ->
+                if (gid in avOverrides) OmniBeatGameAntivirusEngine.reQuarantineGame(gid)
+                else OmniBeatGameAntivirusEngine.allowQuarantinedGame(gid)
+            }
+        )
+    }
 }
 
 @Composable
@@ -1658,6 +2531,7 @@ private fun GameCatalogCard(
     isLiked: Boolean,
     isOfflineInstalled: Boolean,
     isDownloadable: Boolean,
+    isQuarantined: Boolean = false,
     hasUpdate: Boolean,
     isDownloading: Boolean,
     bestScore: Int,
@@ -1699,6 +2573,7 @@ private fun GameCatalogCard(
                     .clip(RoundedCornerShape(6.dp))
                     .background(
                         when {
+                            isQuarantined -> Color(0xE6D32F2F)
                             hasUpdate -> Color(0xFFFFB74D)
                             isOfflineInstalled -> accent.copy(alpha = 0.92f)
                             isDownloadable -> Color(0xCC1B2B44)
@@ -1709,12 +2584,14 @@ private fun GameCatalogCard(
             ) {
                 Text(
                     text = when {
+                        isQuarantined -> if (isEn) "BLOCKED" else "נחסם"
                         hasUpdate -> if (isEn) "UPDATE" else "עדכון"
                         isOfflineInstalled -> if (isEn) "OFFLINE" else "אופליין"
                         isDownloadable -> if (isEn) "DOWNLOAD" else "להורדה"
                         else -> if (isEn) "STREAM" else "הזרמה"
                     },
                     color = when {
+                        isQuarantined -> Color.White
                         isOfflineInstalled || hasUpdate -> onAccent
                         isDownloadable -> accent
                         else -> Color.White
@@ -2044,6 +2921,318 @@ private fun GamesSourcesManagerDialog(
     )
 }
 
+@Composable
+private fun GamesSettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SpotifyCard)
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            Text(subtitle, color = SpotifySubtle, fontSize = 10.5.sp, lineHeight = 14.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
+        )
+    }
+}
+
+@Composable
+private fun GamesSettingsAndSecurityDialog(
+    settings: GamesSecuritySettings,
+    scanStats: Pair<Int, Int>,
+    quarantined: Map<String, GameSecurityReport>,
+    overrides: Set<String>,
+    threatLogs: List<AntivirusThreatEvent>,
+    blockedRuntimeCount: Int,
+    isEn: Boolean,
+    onDismiss: () -> Unit,
+    onToggleAdBlocker: (Boolean) -> Unit,
+    onToggleSkipPreroll: (Boolean) -> Unit,
+    onToggleShowExternal: (Boolean) -> Unit,
+    onToggleAntivirus: (Boolean) -> Unit,
+    onToggleAntivirusStrict: (Boolean) -> Unit,
+    onRestoreRecommended: () -> Unit,
+    onScanNow: () -> Unit,
+    onClearThreatLogs: () -> Unit,
+    onToggleOverride: (String) -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.VerifiedUser,
+                    contentDescription = null,
+                    tint = if (settings.antivirusEnabled) Color(0xFF34D399) else Color(0xFFFFB74D),
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    if (isEn) "Games Settings & Antivirus" else "הגדרות משחקים ואנטי-וירוס",
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                val activeShieldColor = if (settings.antivirusEnabled) Color(0xFF34D399) else Color(0xFFFFB74D)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(activeShieldColor.copy(alpha = 0.13f))
+                        .border(1.dp, activeShieldColor.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (settings.antivirusEnabled) {
+                                if (isEn) "OmniBeat Shield Active" else "OmniBeat Shield — הגנה פעילה"
+                            } else {
+                                if (isEn) "Antivirus Shield Paused" else "הגנת אנטי-וירוס מושהית"
+                            },
+                            color = activeShieldColor,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = if (isEn) "Blocked: $blockedRuntimeCount" else "נחסמו: $blockedRuntimeCount",
+                            color = SpotifyWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = if (isEn) {
+                            "Scanned: ${scanStats.first} • Quarantined: ${quarantined.size} • Real-time APK/script injection & miner guard"
+                        } else {
+                            "נסרקו: ${scanStats.first} • בהסגר: ${quarantined.size} • חסימת הזרקת קבצים, APK וכורי קריפטו בזמן אמת"
+                        },
+                        color = SpotifySubtle,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.5.sp
+                    )
+                    Button(
+                        onClick = onScanNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.VerifiedUser, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (isEn) "Scan All Games Now" else "סרוק את כל המשחקים עכשיו",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                Text(
+                    if (isEn) "AdBlocker & Streaming Controls" else "חוסם פרסומות והזרמה חיצונית",
+                    color = accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Built-in Ad & Popup Blocker" else "חוסם פרסומות ופופ-אפים מובנה",
+                    subtitle = if (isEn) "Block ad networks & redirects. Toggle OFF if a game breaks, or back ON for ad-heavy games."
+                    else "חוסם פרסומות והפניות. ניתן לכבות או להחזיר בכל רגע למשחקים מלאי פרסומות.",
+                    checked = settings.adBlockerEnabled,
+                    onCheckedChange = onToggleAdBlocker
+                )
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Skip Preroll Video Ads (SDK Bypass)" else "דילוג על פרסומות טעינה (Preroll)",
+                    subtitle = if (isEn) "Auto-skip video ads before external games start"
+                    else "מדלג אוטומטית על פרסומות וידאו לפני תחילת משחקים חיצוניים",
+                    checked = settings.skipPrerollSdk,
+                    onCheckedChange = onToggleSkipPreroll
+                )
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Show External Streamed Catalog" else "הצג משחקים חיצוניים (external_catalog)",
+                    subtitle = if (isEn) "Load separate external_catalog.json alongside your local offline games"
+                    else "טוען את הקטלוג החיצוני הנפרד במקביל למשחקים המקומיים שלך",
+                    checked = settings.showExternalCatalog,
+                    onCheckedChange = onToggleShowExternal
+                )
+
+                HorizontalDivider(color = SpotifyCard)
+
+                Text(
+                    if (isEn) "Antivirus Engine (File Injection Guard)" else "מנוע אנטי-וירוס והגנת הזרקת קבצים",
+                    color = accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Real-Time Antivirus Protection" else "הגנת אנטי-וירוס בזמן אמת",
+                    subtitle = if (isEn) "Scans URLs & blocks APK/EXE droppers, drive-by downloads and miners"
+                    else "סורק משחקים וחוסם הורדות קבצים סמויות, APK/EXE, וסקריפטים זדוניים",
+                    checked = settings.antivirusEnabled,
+                    onCheckedChange = onToggleAntivirus
+                )
+                GamesSettingsToggleRow(
+                    title = if (isEn) "Strict Sandbox Mode" else "מצב אבטחה מחמיר (Sandbox)",
+                    subtitle = if (isEn) "Also blocks Blob droppers, Service Workers, clipboard hijacks & hidden clickjack iframes"
+                    else "חוסם גם הזרקות Blob, Service Workers, חטיפת לוח ופריימים שקופים",
+                    checked = settings.antivirusStrictMode,
+                    onCheckedChange = onToggleAntivirusStrict
+                )
+
+                if (!settings.adBlockerEnabled || !settings.skipPrerollSdk || !settings.antivirusEnabled || !settings.antivirusStrictMode) {
+                    OutlinedButton(
+                        onClick = onRestoreRecommended,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isEn) "Restore All Shields & AdBlocker" else "החזר את כל ההגנות וחוסם הפרסומות",
+                            color = SpotifyWhite,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (quarantined.isNotEmpty()) {
+                    HorizontalDivider(color = SpotifyCard)
+                    val qCount = quarantined.size
+                    Text(
+                        if (isEn) "Quarantined Games ($qCount)" else "משחקים בהסגר ($qCount)",
+                        color = Color(0xFFFF8A80),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    quarantined.values.take(6).forEach { rep ->
+                        val isOverridden = rep.gameId in overrides
+                        val reasonLine = (if (isEn) rep.reasonsEn else rep.reasonsHe).joinToString(" • ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0x26FF5252))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(rep.gameTitle, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    reasonLine,
+                                    color = Color(0xFFFFCDD2),
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = { onToggleOverride(rep.gameId) }) {
+                                Text(
+                                    if (isOverridden) (if (isEn) "Block" else "חסום") else (if (isEn) "Allow" else "אפשר"),
+                                    color = if (isOverridden) Color(0xFFFF8A80) else accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (threatLogs.isNotEmpty()) {
+                    HorizontalDivider(color = SpotifyCard)
+                    val tCount = threatLogs.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (isEn) "Blocked Threats Log ($tCount)" else "יומן איומים שנחסמו ($tCount)",
+                            color = Color(0xFFFFB74D),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        TextButton(onClick = onClearThreatLogs) {
+                            Text(if (isEn) "Clear" else "נקה", color = SpotifySubtle, fontSize = 11.sp)
+                        }
+                    }
+                    threatLogs.take(6).forEach { evt ->
+                        val catLbl = if (isEn) evt.categoryEn else evt.categoryHe
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SpotifyCard)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                "[${evt.timeLabel}] $catLbl",
+                                color = Color(0xFFFF8A80),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${evt.gameTitle} • ${evt.detail}",
+                                color = SpotifySubtle,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(if (isEn) "Done" else "סגור", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
 // =====================================================================
 // BUILT-IN WEBVIEW AD, POPUP & PREROLL BLOCKER (WITH NON-BREAKING SDK STUBS)
 // =====================================================================
@@ -2236,23 +3425,28 @@ private object OmniBeatGameAdBlocker {
         return false
     }
 
-    fun interceptAdOrSdk(url: String): WebResourceResponse? {
+    fun interceptAdOrSdk(
+        url: String,
+        adBlockerEnabled: Boolean = true,
+        skipPrerollSdk: Boolean = true
+    ): WebResourceResponse? {
+        if (!adBlockerEnabled && !skipPrerollSdk) return null
         val low = url.lowercase()
-        // 1. Non-breaking SDK stubs so games NEVER freeze waiting for a preroll ad!
-        if ((low.contains("api.gamemonetize.") || low.contains("gamemonetize.com")) && low.contains("sdk") && low.contains(".js")) {
-            return jsResponse(GAMEMONETIZE_SDK_STUB)
+        if (skipPrerollSdk) {
+            if ((low.contains("api.gamemonetize.") || low.contains("gamemonetize.com")) && low.contains("sdk") && low.contains(".js")) {
+                return jsResponse(GAMEMONETIZE_SDK_STUB)
+            }
+            if (low.contains("api.gamedistribution.com") && low.contains(".js")) {
+                return jsResponse(GAMEDISTRIBUTION_SDK_STUB)
+            }
+            if (low.contains("gamepix.com") && (low.contains("sdk") || low.contains("integration")) && low.contains(".js")) {
+                return jsResponse(GAMEPIX_SDK_STUB)
+            }
+            if (low.contains("imasdk.googleapis.com") && low.contains(".js")) {
+                return jsResponse(IMA_SDK_STUB)
+            }
         }
-        if (low.contains("api.gamedistribution.com") && low.contains(".js")) {
-            return jsResponse(GAMEDISTRIBUTION_SDK_STUB)
-        }
-        if (low.contains("gamepix.com") && (low.contains("sdk") || low.contains("integration")) && low.contains(".js")) {
-            return jsResponse(GAMEPIX_SDK_STUB)
-        }
-        if (low.contains("imasdk.googleapis.com") && low.contains(".js")) {
-            return jsResponse(IMA_SDK_STUB)
-        }
-        // 2. Hard-block all ad network / preroll video / popup requests
-        if (isAdUrl(low)) {
+        if (adBlockerEnabled && isAdUrl(low)) {
             return emptyBlockedResponse()
         }
         return null
@@ -2319,6 +3513,8 @@ private fun OmniBeatWebGamePlayer(
     game: CloudGameItem,
     offlineRecord: OfflineGameRecord?,
     isEn: Boolean,
+    secSettings: GamesSecuritySettings = GamesSecuritySettings(),
+    onToggleAdBlocker: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2334,6 +3530,42 @@ private fun OmniBeatWebGamePlayer(
     var controlsExpanded by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var rendererCrashed by remember(game.id) { mutableStateOf(false) }
+    var shieldToast by remember(game.id) { mutableStateOf<String?>(null) }
+    val latestSettings by rememberUpdatedState(secSettings)
+    val isDisposed = remember(game.id) { AtomicBoolean(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun postUi(block: () -> Unit) {
+        if (!isDisposed.get()) {
+            mainHandler.post {
+                if (!isDisposed.get()) runCatching(block)
+            }
+        }
+    }
+
+    fun safelyDestroyWebView(wv: WebView?) {
+        if (wv == null) return
+        runCatching {
+            wv.stopLoading()
+            wv.setDownloadListener(null)
+            wv.removeJavascriptInterface("OmniBeatGameBridge")
+            wv.webChromeClient = null
+            wv.webViewClient = WebViewClient()
+            if (offlineRecord == null) wv.clearCache(true)
+            wv.loadUrl("about:blank")
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.removeAllViews()
+            wv.destroy()
+        }
+    }
+
+    LaunchedEffect(shieldToast) {
+        if (shieldToast != null) {
+            delay(3_200L)
+            shieldToast = null
+        }
+    }
 
     val isThirdPartyExternal = remember(game.id, game.playUrl) {
         OmniBeatMultiCatalogFetcher.isKnownExternalGameUrl(game.playUrl) ||
@@ -2465,13 +3697,17 @@ private fun OmniBeatWebGamePlayer(
 
     LaunchedEffect(activity, orientationPref) {
         val act = activity ?: return@LaunchedEffect
-        act.requestedOrientation = when (orientationPref) {
-            GameOrientationPref.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            GameOrientationPref.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-            GameOrientationPref.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (!act.isFinishing && !act.isDestroyed) {
+            runCatching {
+                act.requestedOrientation = when (orientationPref) {
+                    GameOrientationPref.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    GameOrientationPref.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    GameOrientationPref.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+            hideSystemBarsOn(dialogWindow)
+            hideSystemBarsOn(act.window)
         }
-        hideSystemBarsOn(dialogWindow)
-        hideSystemBarsOn(act.window)
     }
 
     DisposableEffect(dialogWindow, activity) {
@@ -2481,19 +3717,13 @@ private fun OmniBeatWebGamePlayer(
         hideSystemBarsOn(dialogWindow)
         hideSystemBarsOn(activity?.window)
         onDispose {
+            isDisposed.set(true)
             dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             restoreSystemBarsOn(dialogWindow)
             restoreSystemBarsOn(activity?.window)
-            runCatching {
-                webViewRef?.apply {
-                    if (offlineRecord == null) clearCache(true)
-                    loadUrl("about:blank")
-                    stopLoading()
-                    destroy()
-                }
-                webViewRef = null
-            }
+            safelyDestroyWebView(webViewRef)
+            webViewRef = null
             OmniBeatCinemaOrientationGuard.forceRestoreAppPortrait(activity)
         }
     }
@@ -2508,7 +3738,7 @@ private fun OmniBeatWebGamePlayer(
             .fillMaxSize()
             .background(Color(0xFF080C14))
     ) {
-        AndroidView(
+        if (!rendererCrashed) key(game.id, reloadNonce) { AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(
@@ -2548,14 +3778,34 @@ private fun OmniBeatWebGamePlayer(
                     if (offlineRecord == null) {
                         clearCache(true)
                     }
-                    setDownloadListener { _, _, _, _, _ -> }
+                    setDownloadListener { dlUrl, _, _, mimeType, _ ->
+                        val s = latestSettings
+                        if (s.antivirusEnabled) {
+                            OmniBeatGameAntivirusEngine.inspectBlockedDownload(
+                                gameTitle = game.displayTitle(isEn),
+                                url = dlUrl.orEmpty(),
+                                mimeType = mimeType,
+                                isEn = isEn
+                            )
+                            postUi {
+                                shieldToast = if (isEn) {
+                                    "Antivirus blocked file download!"
+                                } else {
+                                    "אנטי-וירוס חסם ניסיון הורדת קובץ מהמשחק!"
+                                }
+                            }
+                        }
+                    }
                     isHapticFeedbackEnabled = true
                     addJavascriptInterface(
                         OmniBeatGameJsBridge(
                             appContext = ctx.applicationContext,
                             hostWebView = this,
                             gameId = game.id,
-                            onCloseRequested = { exitCleanly() }
+                            gameTitle = game.displayTitle(isEn),
+                            isEn = isEn,
+                            onThreatReported = { msg -> postUi { shieldToast = msg } },
+                            onCloseRequested = { postUi { exitCleanly() } }
                         ),
                         "OmniBeatGameBridge"
                     )
@@ -2572,35 +3822,79 @@ private fun OmniBeatWebGamePlayer(
                     }.getOrDefault("")
 
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            safelyDestroyWebView(view)
+                            if (webViewRef === view) webViewRef = null
+                            OmniBeatSafeCoverLoader.clearMemoryCache()
+                            postUi {
+                                isLoading = false
+                                rendererCrashed = true
+                            }
+                            return true // Handled gracefully — prevents Android from killing the app!
+                        }
+
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val u = request?.url?.toString().orEmpty()
                             if (u.startsWith("https://${OmniBeatGameDownloadManager.OFFLINE_VIRTUAL_HOST}/", true)) {
                                 return false
                             }
                             if (offlineRecord != null) return true
+                            val s = latestSettings
+                            if (s.antivirusEnabled) {
+                                val avBlocked = OmniBeatGameAntivirusEngine.inspectNetworkRequest(
+                                    gameTitle = game.displayTitle(isEn),
+                                    url = u,
+                                    isMainFrame = request?.isForMainFrame == true,
+                                    strict = s.antivirusStrictMode,
+                                    isEn = isEn
+                                )
+                                if (avBlocked != null) {
+                                    postUi {
+                                        shieldToast = if (isEn) "Shield blocked malicious redirect" else "אנטי-וירוס חסם הפניה זדונית"
+                                    }
+                                    return true
+                                }
+                            }
                             if (!OmniBeatGameDownloadManager.isSafeGameUrl(u)) return true
-                            if (OmniBeatGameAdBlocker.isAdUrl(u)) return true
-                            if (request?.isForMainFrame == true && OmniBeatGameAdBlocker.isExternalRedirectBlocked(u, initialGameHost)) {
+                            if (s.adBlockerEnabled && OmniBeatGameAdBlocker.isAdUrl(u)) return true
+                            if (s.adBlockerEnabled && request?.isForMainFrame == true && OmniBeatGameAdBlocker.isExternalRedirectBlocked(u, initialGameHost)) {
                                 return true
                             }
                             return false
                         }
 
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            if (isDisposed.get()) return null
                             val u = request?.url?.toString().orEmpty()
                             if (offlineRecord != null) {
                                 OmniBeatGameDownloadManager.interceptOfflineRequest(offlineRecord, u)?.let { return it }
-                                // Keep offline games 100% offline & ad-free
                                 if (!u.startsWith("data:", true) && !u.startsWith("blob:", true)) {
                                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
                             } else if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
-                                // Block ads, popups & preroll video SDKs BEFORE they load!
-                                OmniBeatGameAdBlocker.interceptAdOrSdk(u)?.let { return it }
-                                // Strict online enforcement for streamed (non-downloaded) games
+                                val s = latestSettings
+                                if (s.antivirusEnabled) {
+                                    OmniBeatGameAntivirusEngine.inspectNetworkRequest(
+                                        gameTitle = game.displayTitle(isEn),
+                                        url = u,
+                                        isMainFrame = request?.isForMainFrame == true,
+                                        strict = s.antivirusStrictMode,
+                                        isEn = isEn
+                                    )?.let { blockedResp ->
+                                        postUi {
+                                            shieldToast = if (isEn) "Antivirus blocked malicious file/script!" else "אנטי-וירוס חסם קובץ או סקריפט זדוני!"
+                                        }
+                                        return blockedResp
+                                    }
+                                }
+                                OmniBeatGameAdBlocker.interceptAdOrSdk(
+                                    url = u,
+                                    adBlockerEnabled = s.adBlockerEnabled,
+                                    skipPrerollSdk = s.skipPrerollSdk
+                                )?.let { return it }
                                 if (!OmniBeatGamesNetwork.isOnline(ctx)) {
                                     if (request?.isForMainFrame == true) {
-                                        post {
+                                        postUi {
                                             isLoading = false
                                             streamOfflineError = true
                                         }
@@ -2618,22 +3912,36 @@ private fun OmniBeatWebGamePlayer(
                         ) {
                             super.onReceivedError(view, request, error)
                             if (offlineRecord == null && request?.isForMainFrame == true) {
-                                isLoading = false
-                                streamOfflineError = true
+                                postUi {
+                                    isLoading = false
+                                    streamOfflineError = true
+                                }
                             }
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
-                            isLoading = true
+                            postUi { isLoading = true }
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
-                            isLoading = false
+                            postUi { isLoading = false }
+                            if (isDisposed.get()) return
                             injectSafeAreaCssVars(view)
                             if (offlineRecord == null) {
-                                runCatching { view?.evaluateJavascript(OmniBeatGameAdBlocker.IN_PAGE_GUARD_JS, null) }
+                                val s = latestSettings
+                                if (s.adBlockerEnabled) {
+                                    runCatching { view?.evaluateJavascript(OmniBeatGameAdBlocker.IN_PAGE_GUARD_JS, null) }
+                                }
+                                if (s.antivirusEnabled) {
+                                    runCatching {
+                                        view?.evaluateJavascript(
+                                            OmniBeatGameAntivirusEngine.buildRuntimeSandboxJs(s.antivirusStrictMode),
+                                            null
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2674,9 +3982,60 @@ private fun OmniBeatWebGamePlayer(
                 }
             },
             modifier = Modifier.fillMaxSize()
-        )
+        ) }
 
-        if (isLoading && !streamOfflineError) {
+        if (rendererCrashed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF080C14))
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(48.dp))
+                    Text(
+                        text = if (isEn) "Game Engine Restarted Safely" else "מנוע המשחק אותחל בבטחה",
+                        color = Color.White,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = if (isEn) "This game used too much graphics memory. The app stayed protected — tap Reload to continue."
+                        else "המשחק צרך זיכרון גרפי חריג. האפליקציה נשארה מוגנת ולא קרסה — לחץ טען מחדש כדי להמשיך.",
+                        color = SpotifySubtle,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 19.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                rendererCrashed = false
+                                isLoading = true
+                                reloadNonce++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(if (isEn) "Reload" else "טען מחדש", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { exitCleanly() },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Text(if (isEn) "Back" else "חזור", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLoading && !streamOfflineError && !rendererCrashed) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2805,6 +4164,29 @@ private fun OmniBeatWebGamePlayer(
                     ) {
                         Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
+                    if (offlineRecord == null) {
+                        IconButton(
+                            onClick = {
+                                val willEnable = !secSettings.adBlockerEnabled
+                                onToggleAdBlocker()
+                                controlsExpanded = false
+                                shieldToast = if (willEnable) {
+                                    if (isEn) "AdBlocker ON — reloading..." else "חוסם פרסומות הופעל — טוען מחדש..."
+                                } else {
+                                    if (isEn) "AdBlocker OFF — reloading..." else "חוסם פרסומות כובה — טוען מחדש..."
+                                }
+                                reloadNonce++
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (secSettings.adBlockerEnabled) Icons.Rounded.VerifiedUser else Icons.Rounded.LockOpen,
+                                contentDescription = "Toggle AdBlocker",
+                                tint = if (secSettings.adBlockerEnabled) Color(0xFF34D399) else Color(0xFFFFB74D),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -2819,6 +4201,34 @@ private fun OmniBeatWebGamePlayer(
                         modifier = Modifier.size(16.dp)
                     )
                 }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = shieldToast != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xEB151B2B))
+                    .border(1.dp, Color(0xFF34D399), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
+                Text(
+                    text = shieldToast.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -3020,7 +4430,7 @@ fun OmniBeatGamesHubHost(
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         var isImmersiveGame by remember { mutableStateOf(false) }
 
-        SideEffect {
+        LaunchedEffect(dialogWindow, isImmersiveGame, config.orientation) {
             applyTrueFullscreenDialogWindow(dialogWindow, view, hideSystemBars = isImmersiveGame)
         }
 
@@ -3063,8 +4473,41 @@ private class OmniBeatGameJsBridge(
     private val appContext: Context,
     private val hostWebView: WebView,
     private val gameId: String,
+    private val gameTitle: String = "",
+    private val isEn: Boolean = false,
+    private val onThreatReported: (String) -> Unit = {},
     private val onCloseRequested: () -> Unit
 ) {
+    @JavascriptInterface
+    fun reportThreat(category: String, detail: String) {
+        val catHe = when (category.uppercase()) {
+            "FILE_INJECTION" -> "חסימת הזרקת/הורדת קובץ מהמשחק"
+            "BLOB_DROPPER" -> "חסימת הזרקת קובץ Blob זדוני"
+            "SERVICE_WORKER_BLOCKED" -> "חסימת התקנת Service Worker זדוני"
+            "CLIPBOARD_HIJACK" -> "חסימת ניסיון חטיפת לוח (Clipboard)"
+            "CRYPTOMINER" -> "חסימת כורה קריפטו בדפדפן"
+            "CLICKJACK_IFRAME" -> "חסימת שכבת Clickjacking שקופה"
+            else -> "חסימת פעולה חשודה ($category)"
+        }
+        val catEn = when (category.uppercase()) {
+            "FILE_INJECTION" -> "File injection/download blocked"
+            "BLOB_DROPPER" -> "Malicious Blob dropper blocked"
+            "SERVICE_WORKER_BLOCKED" -> "Rogue Service Worker blocked"
+            "CLIPBOARD_HIJACK" -> "Clipboard hijack blocked"
+            "CRYPTOMINER" -> "Browser cryptominer neutralized"
+            "CLICKJACK_IFRAME" -> "Hidden clickjack overlay removed"
+            else -> "Suspicious action blocked ($category)"
+        }
+        OmniBeatGameAntivirusEngine.logThreat(
+            gameTitle = gameTitle.ifBlank { gameId },
+            categoryHe = catHe,
+            categoryEn = catEn,
+            detail = detail,
+            isEn = isEn
+        )
+        val msg = if (isEn) "Shield: $catEn" else "אנטי-וירוס: $catHe"
+        hostWebView.post { onThreatReported(msg) }
+    }
     @JavascriptInterface
     fun saveBestScore(score: Int) {
         OmniBeatGamesStore.recordBestScore(appContext, gameId, score)
