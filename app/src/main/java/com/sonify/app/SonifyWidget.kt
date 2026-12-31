@@ -82,7 +82,9 @@ object WidgetActionBridge {
     @Volatile private var lastArtworkUrl: String = ""
     @Volatile private var lastPlaying: Boolean = false
     @Volatile private var lastLiked: Boolean = false
+    private val stateLock = Any()
     @Volatile private var hasSongPalette: Boolean = false
+    @Volatile private var paletteArtworkUrl: String = ""
     @Volatile private var lastCardStartColor: Int = DEFAULT_CARD_START
     @Volatile private var lastCardMidColor: Int = DEFAULT_CARD_MID
     @Volatile private var lastCardEndColor: Int = DEFAULT_CARD_END
@@ -134,8 +136,10 @@ object WidgetActionBridge {
                         ),
                         isFromSong = true
                     )
+                    paletteArtworkUrl = lastArtworkUrl
                 } else {
                     applyPalette(defaultColors, isFromSong = false)
+                    paletteArtworkUrl = ""
                 }
                 val rawTiles = p.getString("quick_tiles_json", "[]").orEmpty()
                 val arr = JSONArray(rawTiles)
@@ -326,21 +330,40 @@ object WidgetActionBridge {
         return lastTitle.ifBlank { "OmniBeat" } to lastArtist.ifBlank { "OmniBeat" }
     }
 
-    fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null) {
-        if (url.isBlank() || bitmap.isRecycled) return
-        artCache.put(url, bitmap)
-        if (context != null) persistCurrentArtworkToDisk(context, url, bitmap)
-        runCatching {
-            val colors = extractSongColors(bitmap)
-            songPaletteCache.put(url, colors)
-            applyPalette(colors, isFromSong = true)
-            // Force next updateWidget to pick up newly loaded artwork & extracted song palette
-            lastRenderedSignature = ""
+    fun resetPlayingStateIfProcessDead(context: Context) {
+        if (!OmniBeatProcessAppHolder.isInitialized()) {
+            synchronized(stateLock) {
+                if (lastPlaying) {
+                    lastPlaying = false
+                    lastRenderedSignature = ""
+                }
+            }
+            ensureStateLoaded(context)
         }
     }
 
+    fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null) {
+        if (url.isBlank() || bitmap.isRecycled) return
+        val colors = runCatching { extractSongColors(bitmap) }.getOrNull()
+        synchronized(stateLock) {
+            artCache.put(url, bitmap)
+            if (colors != null) {
+                songPaletteCache.put(url, colors)
+                if (lastArtworkUrl.isBlank() || lastArtworkUrl == url) {
+                    applyPalette(colors, isFromSong = true)
+                    paletteArtworkUrl = url
+                }
+            }
+            // Force next updateWidget to pick up newly loaded artwork & extracted song palette
+            lastRenderedSignature = ""
+        }
+        if (context != null) persistCurrentArtworkToDisk(context, url, bitmap)
+    }
+
     fun setTileBitmap(url: String, bitmap: Bitmap) {
-        if (url.isNotBlank() && !bitmap.isRecycled) artCache.put(url, bitmap)
+        if (url.isNotBlank() && !bitmap.isRecycled) {
+            synchronized(stateLock) { artCache.put(url, bitmap) }
+        }
     }
 
     fun updateQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
@@ -362,36 +385,58 @@ object WidgetActionBridge {
     ) {
         val nextTitle = title.ifBlank { "OmniBeat" }
         val nextArtist = artist.ifBlank { "OmniBeat" }
-        val cachedArt = artworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+        val cachedArt = artworkUrl.takeIf { it.isNotBlank() }?.let { u ->
+            synchronized(stateLock) { artCache.get(u)?.takeIf { !it.isRecycled } }
+                ?: loadCurrentArtworkFromDisk(context, u)?.also { loaded ->
+                    synchronized(stateLock) { artCache.put(u, loaded) }
+                }
+        }
         val hasArt = cachedArt != null
 
-        // Sync song-specific palette when artwork exists, or restore full cohesive OmniBeat default palette
-        if (artworkUrl.isNotBlank()) {
-            val cachedColors = songPaletteCache.get(artworkUrl) ?: cachedArt?.let { bmp ->
-                runCatching { extractSongColors(bmp) }.getOrNull()?.also { songPaletteCache.put(artworkUrl, it) }
+        val extractedIfNeeded = if (artworkUrl.isNotBlank() && cachedArt != null) {
+            val hit = synchronized(stateLock) { songPaletteCache.get(artworkUrl) }
+            hit ?: runCatching { extractSongColors(cachedArt) }.getOrNull()?.also { col ->
+                synchronized(stateLock) { songPaletteCache.put(artworkUrl, col) }
             }
-            if (cachedColors != null) {
-                applyPalette(cachedColors, isFromSong = true)
-            } else if (!hasSongPalette) {
+        } else if (artworkUrl.isNotBlank()) {
+            synchronized(stateLock) { songPaletteCache.get(artworkUrl) }
+        } else null
+
+        val shouldRender: Boolean
+        synchronized(stateLock) {
+            // Sync song-specific palette strictly to THIS artworkUrl (never let a previous song's color stick!)
+            if (artworkUrl.isNotBlank()) {
+                if (extractedIfNeeded != null) {
+                    applyPalette(extractedIfNeeded, isFromSong = true)
+                    paletteArtworkUrl = artworkUrl
+                } else if (paletteArtworkUrl != artworkUrl) {
+                    applyPalette(defaultColors, isFromSong = false)
+                    paletteArtworkUrl = ""
+                }
+            } else {
                 applyPalette(defaultColors, isFromSong = false)
+                paletteArtworkUrl = ""
             }
-        } else {
-            applyPalette(defaultColors, isFromSong = false)
+
+            lastPlaying = isPlaying
+            val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
+            if (sig == lastRenderedSignature) {
+                shouldRender = false
+            } else {
+                lastTitle = nextTitle
+                lastArtist = nextArtist
+                lastArtworkUrl = artworkUrl
+                lastLiked = isLiked
+                lastRenderedSignature = sig
+                prefsLoaded = true
+                shouldRender = true
+            }
         }
 
-        lastPlaying = isPlaying
         // Sync dynamic home-screen app icon safely (deferred while app is in foreground so it NEVER kills MainActivity!)
         OmniBeatDynamicAppIcon.syncPlaybackState(context, isPlaying)
 
-        val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
-        if (sig == lastRenderedSignature) return
-
-        lastTitle = nextTitle
-        lastArtist = nextArtist
-        lastArtworkUrl = artworkUrl
-        lastLiked = isLiked
-        lastRenderedSignature = sig
-        prefsLoaded = true
+        if (!shouldRender) return
         if (cachedArt != null && artworkUrl.isNotBlank()) {
             persistCurrentArtworkToDisk(context, artworkUrl, cachedArt)
         }
@@ -1086,6 +1131,7 @@ class SonifyWidget : AppWidgetProvider() {
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        WidgetActionBridge.resetPlayingStateIfProcessDead(context)
         appWidgetIds.forEach { id ->
             val opts = appWidgetManager.getAppWidgetOptions(id)
             WidgetActionBridge.updateSingleWidget(context, appWidgetManager, id, opts)
@@ -1331,22 +1377,16 @@ class SonifyWidgetPlaybackService : Service() {
                     return
                 }
 
-                // When Top Media Pill (MediaPillService) is enabled, MediaPillService already owns the
-                // foreground mediaPlayback notification & HyperIsland — hand off fast so 2 services NEVER fight!
-                if (st.settings.enableTopMediaPill) {
-                    if (realPlaying && elapsed >= 900L) {
-                        stopServiceCleanly()
-                        return
-                    }
-                    if (elapsed >= 8_000L) {
-                        stopServiceCleanly()
-                        return
-                    }
-                    mainHandler.postDelayed(this, 450L)
+                val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
+                // When user is inside the foreground app AND Top Media Pill is active, release helper cleanly
+                if (inFg && st.settings.enableTopMediaPill && elapsed >= 1_000L) {
+                    stopServiceCleanly()
                     return
                 }
 
-                // Top Media Pill is OFF: keep this silent anchor alive ONLY while music plays
+                // While playing in background (including after swiping OmniBeat from Recents), keep this silent
+                // IMPORTANCE_MIN mediaPlayback anchor alive so HyperOS/Android NEVER kills background audio!
+                // (No MediaSession is attached here, so it NEVER fights or duplicates HyperIsland!)
                 st.currentTrack?.let { trk ->
                     refreshNotificationIfChanged(trk.title, trk.artist)
                 }
@@ -1432,14 +1472,10 @@ class SonifyWidgetPlaybackService : Service() {
             st.isResolvingStream ||
             vm.audioEngine.isPlaybackDesired()
         if (wasPlaying && st.currentTrack != null && st.samplesFeed == null) {
-            markTaskRemovedProtectionWindow()
+            markTaskRemovedProtectionWindow(2_200L)
+            enterForegroundNow(st.currentTrack.title, st.currentTrack.artist)
             vm.ensurePlaybackSurvivesAppClose()
-            if (!st.settings.enableTopMediaPill) {
-                enterForegroundNow(st.currentTrack.title, st.currentTrack.artist)
-                scheduleLifecycleHandoff(vm, ACTION_KEEP_ALIVE_PLAYBACK)
-            } else {
-                stopServiceCleanly()
-            }
+            scheduleLifecycleHandoff(vm, ACTION_KEEP_ALIVE_PLAYBACK)
         } else {
             stopServiceCleanly()
         }

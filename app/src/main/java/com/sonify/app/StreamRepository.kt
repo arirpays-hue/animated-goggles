@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -3980,11 +3981,14 @@ class StreamRepository(private val context: Context) {
         val ytDlpRes = runCatching { fetchYtDlpDirectStream(videoId, quality) }.getOrNull()
         if (ytDlpRes != null) return ytDlpRes
 
-        val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
-        val fallbackStart = if (turboAttempted) 5 else if (startAttempt == 0) 3 else startAttempt
-        for (i in fallbackStart until strategies.size) {
-            val res = runCatching { strategies[i]() }.getOrNull()
-            if (res != null) return res
+        // Only run sequential fallback strategies if InnerTubeTurboStreamEngine wasn't used
+        if (!turboAttempted) {
+            val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
+            val fallbackStart = if (startAttempt == 0) 3 else startAttempt
+            for (i in fallbackStart until strategies.size) {
+                val res = runCatching { strategies[i]() }.getOrNull()
+                if (res != null) return res
+            }
         }
         return null
     }
@@ -4244,54 +4248,89 @@ class StreamRepository(private val context: Context) {
         val winner = CompletableDeferred<ResolvedStreams?>()
         val doneFlag = AtomicBoolean(false)
         val remaining = AtomicInteger(total)
+        val raceCalls = ConcurrentHashMap.newKeySet<Call>()
+
+        fun cancelAllLosers() {
+            raceCalls.toList().forEach { runCatching { it.cancel() } }
+            raceCalls.clear()
+        }
 
         fun launchProbe(block: () -> ResolvedStreams?) {
             raceScope.launch {
                 val res = if (!doneFlag.get()) runCatching { block() }.getOrNull() else null
                 if (res != null && doneFlag.compareAndSet(false, true)) {
                     winner.complete(res)
+                    cancelAllLosers()
                 } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
                     winner.complete(null)
                 }
             }
         }
 
-        pipedTop.forEach { base -> launchProbe { fetchSinglePipedInstance(base, videoId, quality, strictAudioOnly) } }
+        pipedTop.forEach { base -> launchProbe { fetchSinglePipedInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
         invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, strictAudioOnly) } }
-        cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId) } }
+        cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId, raceCalls, doneFlag) } }
 
         val best = withTimeoutOrNull(3_600L) { winner.await() }
         doneFlag.set(true)
+        cancelAllLosers()
         best
     }
 
-    private fun fetchSingleCobaltInstance(base: String, videoId: String): ResolvedStreams? {
+    private fun fetchSingleCobaltInstance(
+        base: String,
+        videoId: String,
+        raceCalls: MutableSet<Call>? = null,
+        doneFlag: AtomicBoolean? = null
+    ): ResolvedStreams? {
+        if (doneFlag?.get() == true) return null
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
         val body = JSONObject().apply {
             put("url", "https://www.youtube.com/watch?v=$videoId")
             put("downloadMode", "audio"); put("audioFormat", "mp3")
         }.toString()
         val t0 = System.currentTimeMillis()
+        var activeCall: Call? = null
         val hit = runCatching {
             val req = Request.Builder().url("$base/").post(body.toRequestBody("application/json".toMediaType()))
                 .header("Accept", "application/json").header("User-Agent", ua).build()
-            fastProxyClient.newCall(req).execute().use { resp ->
+            val call = fastProxyClient.newCall(req)
+            activeCall = call
+            raceCalls?.add(call)
+            if (doneFlag?.get() == true) { runCatching { call.cancel() }; return@runCatching null }
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val u = JSONObject(resp.body?.string() ?: return@use null).optString("url")
-                if (u.startsWith("http") && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) {
+                if (u.startsWith("http") && doneFlag?.get() != true && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) {
                     ResolvedStreams(u, userAgent = ua, codecLabel = "Cobalt MP3")
                 } else null
             }
         }.getOrNull()
-        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0) else markProxyFailure(base)
+        val wasCanceled = activeCall?.isCanceled() == true || doneFlag?.get() == true
+        activeCall?.let { raceCalls?.remove(it) }
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0)
+        else if (!wasCanceled) markProxyFailure(base)
         return hit
     }
 
-    private fun fetchSinglePipedInstance(base: String, videoId: String, quality: AudioQuality, strictAudioOnly: Boolean): ResolvedStreams? {
+    private fun fetchSinglePipedInstance(
+        base: String,
+        videoId: String,
+        quality: AudioQuality,
+        strictAudioOnly: Boolean,
+        raceCalls: MutableSet<Call>? = null,
+        doneFlag: AtomicBoolean? = null
+    ): ResolvedStreams? {
+        if (doneFlag?.get() == true) return null
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
         val t0 = System.currentTimeMillis()
+        var activeCall: Call? = null
         val hit = runCatching {
-            fastProxyClient.newCall(Request.Builder().url("$base/streams/$videoId").header("User-Agent", ua).build()).execute().use { resp ->
+            val call = fastProxyClient.newCall(Request.Builder().url("$base/streams/$videoId").header("User-Agent", ua).build())
+            activeCall = call
+            raceCalls?.add(call)
+            if (doneFlag?.get() == true) { runCatching { call.cancel() }; return@runCatching null }
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val json = JSONObject(resp.body?.string() ?: return@use null)
                 val audioStreams = mutableListOf<AudioCandidate>()
@@ -4312,7 +4351,7 @@ class StreamRepository(private val context: Context) {
                 val hls = if (strictAudioOnly) null else json.optString("hls").takeIf { it.startsWith("http") }
                 val rankedPiped = rankAudioCandidates(audioStreams, quality).map { it.url }
                 val validAudio = (rankedPiped.take(2) + listOfNotNull(hls)).distinct()
-                    .firstOrNull { verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly) } ?: return@use null
+                    .firstOrNull { doneFlag?.get() != true && verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly) } ?: return@use null
                 var muxedVideo: String? = hls; var videoOnly: String? = null
                 if (!strictAudioOnly) {
                     json.optJSONArray("videoStreams")?.let { arr ->
@@ -4333,7 +4372,10 @@ class StreamRepository(private val context: Context) {
                 ResolvedStreams(validAudio, if (strictAudioOnly) null else muxedVideo, videoOnly, ua, codecLabel = pipedLabel)
             }
         }.getOrNull()
-        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0) else markProxyFailure(base)
+        val wasCanceled = activeCall?.isCanceled() == true || doneFlag?.get() == true
+        activeCall?.let { raceCalls?.remove(it) }
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0)
+        else if (!wasCanceled) markProxyFailure(base)
         return hit
     }
 

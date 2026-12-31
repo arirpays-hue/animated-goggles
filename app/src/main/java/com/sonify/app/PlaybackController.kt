@@ -119,6 +119,7 @@ private object ShuffleDeckManager {
     private var lockedPlaylistId: String? = null
     private var lockedPlaylistTrackIds: Set<String> = emptySet()
 
+    @Synchronized
     fun setPlaylistLock(playlist: Playlist?) {
         if (playlist == null) {
             lockedPlaylistId = null
@@ -129,9 +130,11 @@ private object ShuffleDeckManager {
         }
     }
 
+    @Synchronized
     fun isStrictlyLockedToPlaylist(): Boolean =
         lockedPlaylistId != null && lockedPlaylistTrackIds.isNotEmpty()
 
+    @Synchronized
     fun clearPlaylistLock() {
         lockedPlaylistId = null
         lockedPlaylistTrackIds = emptySet()
@@ -140,6 +143,7 @@ private object ShuffleDeckManager {
     private fun computeSignature(queue: List<Track>): String =
         queue.joinToString(",") { it.id }
 
+    @Synchronized
     fun onTrackStarted(trackId: String, queue: List<Track>, recordInHistory: Boolean = true) {
         val sig = computeSignature(queue)
         if (sig != queueSignature) {
@@ -158,6 +162,7 @@ private object ShuffleDeckManager {
         }
     }
 
+    @Synchronized
     fun resetCycleKeepCurrent(currentTrackId: String?, queue: List<Track>) {
         queueSignature = computeSignature(queue)
         playedIdsInCycle.clear()
@@ -182,6 +187,7 @@ private object ShuffleDeckManager {
      * Picks the next unplayed index in Shuffle mode.
      * Returns -1 when ALL tracks in the queue have been played once and RepeatMode is OFF.
      */
+    @Synchronized
     fun nextShuffledIndex(queue: List<Track>, currentIndex: Int, repeatAll: Boolean): Int {
         if (queue.isEmpty()) return -1
         val curId = queue.getOrNull(currentIndex)?.id
@@ -224,6 +230,7 @@ private object ShuffleDeckManager {
         return queue.indexOfFirst { it.id == nextId }
     }
 
+    @Synchronized
     fun previousHistoryIndex(queue: List<Track>, currentTrackId: String?): Int {
         if (playHistoryBackStack.size < 2) return -1
         if (playHistoryBackStack.lastOrNull() == currentTrackId) {
@@ -1125,9 +1132,7 @@ fun AppViewModel.playTrack(
         syncTopMediaPill(track, autoPlay, force = true)
         refreshAiAudioProfileForTrack(track)
         if (needsAudioHeadStart) {
-            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
-                pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
-            }
+            pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
             val headStartMs = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).artworkHeadStartDelayMs
             activeArtworkHeadStartJob = viewModelScope.launch {
                 delay(headStartMs)
@@ -1429,7 +1434,7 @@ internal fun AppViewModel.resolveAndStartTrack(
                         }
                     } else if (attempt < 3) {
                         handleStreamStutterRecovery()
-                    } else if (st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                    } else if (OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
                         activateWebFallback(track, startAtMs = expectedPos, autoPlay = true)
                     }
                 }
@@ -1794,12 +1799,15 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                 if (preferWebDirectOnly) {
                     activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = clipId)
                 } else {
-                    retryAttemptForCurrent = 0
+                    resolvedStreamCache.remove(current.id)
+                    PlaybackDiskManager.invalidateResolvedStream(getApplication(), current.id)
+                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(current.id, state.resolvedStreams?.codecLabel)
+                    retryAttemptForCurrent = 1
                     activeResolveWantsAutoPlay = true
                     _uiState.update { it.copy(isResolvingStream = true, isUsingWebEngine = false, isVideoMode = allowVidRetry) }
                     resolveAndStartTrack(
                         track = current,
-                        attempt = 0,
+                        attempt = 1,
                         forceVideo = allowVidRetry,
                         startAtMs = state.positionMs,
                         autoPlay = true,

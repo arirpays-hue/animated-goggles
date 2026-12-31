@@ -424,6 +424,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var sampleWatchdogJob: Job? = null
     internal var gentleFadeJob: Job? = null
     internal var gentleWakeJob: Job? = null
+    internal var widgetPushJob: Job? = null
+    internal var artworkExtractJob: Job? = null
     internal var lastDataUsageSampleMs = 0L
     internal var lastBedtimeCheckMs = 0L
     @Volatile internal var lastOutroTrimSkipKey: String = "" 
@@ -660,7 +662,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastWidgetPlaying = playing
                 lastWidgetPushMs = System.currentTimeMillis()
                 pushWidgetAsync(trk.title, trk.artist, trk.artworkUrl, playing, isLiked, permille)
-                if (playing && !st.settings.enableTopMediaPill && !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
+                if (playing && !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
                     SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), trk.title, trk.artist)
                 }
             }
@@ -677,7 +679,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         MediaPillBridge.onPrevious = { viewModelScope.launch { skipPrevious() } }
         MediaPillBridge.onToggleLike = { viewModelScope.launch { _uiState.value.currentTrack?.let { toggleLike(it) } } }
         MediaPillBridge.onBitmapReady = { bmp ->
-            _uiState.value.currentTrack?.let { trk -> audioEngine.updateMediaSessionArtwork(trk, bmp) }
+            val stNow = _uiState.value
+            val trk = stNow.currentTrack
+            if (trk != null && stNow.samplesFeed == null && !bmp.isRecycled) {
+                audioEngine.updateMediaSessionArtwork(trk, bmp)
+                val app = getApplication<Application>()
+                WidgetActionBridge.setArtworkBitmap(trk.artworkUrl, bmp, app)
+                val isLiked = stNow.likedTracks.any { it.id == trk.id }
+                val activePlaying = stNow.isPlaying || audioEngine.isPlaybackDesired() || stNow.isResolvingStream
+                pushWidgetAsync(trk.title, trk.artist, trk.artworkUrl, activePlaying, isLiked, 0)
+            }
         }
 
         audioEngine.onProgressUpdate = { rawPos, dur, playing, buffering ->
@@ -1608,11 +1619,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         val app = getApplication<Application>()
         val closedAtMs = SystemClock.elapsedRealtime()
-        SonifyWidgetPlaybackService.markTaskRemovedProtectionWindow()
+        SonifyWidgetPlaybackService.markTaskRemovedProtectionWindow(2_200L)
+        SonifyWidgetPlaybackService.ensureKeepAliveStarted(app, trk.title, trk.artist)
         if (st.settings.enableTopMediaPill) {
             syncTopMediaPill(trk, true, force = true)
-        } else {
-            SonifyWidgetPlaybackService.ensureKeepAliveStarted(app, trk.title, trk.artist)
         }
 
         // If playback depended on MainActivity's Video surface or WebView, switch immediately to headless ExoPlayer audio!
@@ -1684,8 +1694,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (trk != null && st.samplesFeed == null) {
             if (st.settings.enableTopMediaPill) {
                 syncTopMediaPill(trk, playingNow, force = true)
-            } else if (playingNow) {
-                // User disabled Top Media Pill: anchor process with silent mediaPlayback FGS so Recents swipe keeps audio alive
+            }
+            if (playingNow) {
+                // Always anchor process with silent IMPORTANCE_MIN mediaPlayback FGS before Recents swipe!
                 SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), trk.title, trk.artist)
             }
         }
@@ -1732,7 +1743,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun pushWidgetAsync(title: String, artist: String, artworkUrl: String, isPlaying: Boolean, isLiked: Boolean, permille: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        widgetPushJob?.cancel()
+        widgetPushJob = viewModelScope.launch(Dispatchers.IO) {
+            val activeTrk = _uiState.value.currentTrack
+            if (activeTrk != null && activeTrk.title != title && activeTrk.artworkUrl != artworkUrl) return@launch
             WidgetActionBridge.updateWidget(getApplication(), title, artist, artworkUrl, isPlaying, isLiked, permille)
         }
     }
@@ -1800,40 +1814,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         val turbo = LowEndDeviceTurboBooster.ensureLoaded(app)
         val localArtFile = OfflineArtworkStore.getLocalArtworkFile(app, track.id)
-        if (localArtFile == null && track.artworkUrl.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (localArtFile == null && track.artworkUrl.isBlank() && track.id.length != 11) return
+        artworkExtractJob?.cancel()
+        artworkExtractJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val localBmp = localArtFile?.let { f ->
                     runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
                 }
-                val samplePx = turbo.paletteSampleSizePx.coerceIn(64, 192)
+                val samplePx = turbo.paletteSampleSizePx.coerceIn(96, 192)
                 val bmp = localBmp ?: run {
-                    if (track.artworkUrl.isBlank()) return@launch
                     val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
-                    val artUrl = if (legacyNet) {
-                        if (turbo.preferLightYoutubeThumbs) track.artworkUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
-                        else upgradeArtworkUrlGlobal(track.artworkUrl)
-                    } else {
-                        // Only 64..192px is needed for Palette/Notification/Widget -> use compact thumbnail (~12 KB instead of 350 KB!)
-                        lightweightThumbUrl(track.artworkUrl)
+                    val primaryUrl = if (track.artworkUrl.isNotBlank()) {
+                        if (legacyNet) {
+                            if (turbo.preferLightYoutubeThumbs) track.artworkUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                            else upgradeArtworkUrlGlobal(track.artworkUrl)
+                        } else {
+                            lightweightThumbUrl(track.artworkUrl)
+                        }
+                    } else ""
+                    val candidateUrls = buildList {
+                        if (primaryUrl.isNotBlank()) add(primaryUrl)
+                        if (track.artworkUrl.isNotBlank() && track.artworkUrl != primaryUrl) add(track.artworkUrl)
+                        if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+                            add("https://i.ytimg.com/vi/${track.id}/hqdefault.jpg")
+                            add("https://i.ytimg.com/vi/${track.id}/mqdefault.jpg")
+                        }
+                    }.distinct()
+                    var loadedBmp: Bitmap? = null
+                    for (candUrl in candidateUrls) {
+                        if (_uiState.value.currentTrack?.id != track.id) return@launch
+                        val request = ImageRequest.Builder(app)
+                            .data(candUrl)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .allowHardware(false)
+                            .apply { if (turbo.useRgb565Bitmaps) bitmapConfig(Bitmap.Config.RGB_565) }
+                            .size(samplePx)
+                            .build()
+                        val res = runCatching {
+                            ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                        }.getOrNull()
+                        if (res != null && !res.isRecycled) {
+                            loadedBmp = res
+                            break
+                        }
                     }
-                    val request = ImageRequest.Builder(app)
-                        .data(artUrl)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .allowHardware(false)
-                        .apply { if (turbo.useRgb565Bitmaps) bitmapConfig(Bitmap.Config.RGB_565) }
-                        .size(samplePx)
-                        .build()
-                    ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    loadedBmp
                 } ?: return@launch
                 if (_uiState.value.samplesFeed == null && _uiState.value.currentTrack?.id == track.id) {
-                    audioEngine.updateMediaSessionArtwork(track, bmp)
-                    syncTopMediaPill(track, audioEngine.isCurrentlyPlaying(), bmp, force = true)
-                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp, app)
                     val st = _uiState.value
+                    val activePlaying = st.isPlaying || audioEngine.isPlaybackDesired() || st.isResolvingStream
+                    audioEngine.updateMediaSessionArtwork(track, bmp)
+                    syncTopMediaPill(track, activePlaying, bmp, force = true)
+                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp, app)
                     val isLiked = st.likedTracks.any { it.id == track.id }
-                    WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, st.isPlaying, isLiked, 0)
+                    WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, activePlaying, isLiked, 0)
                 }
 
                 val newAccentHex = if (turbo.skipPaletteUseFastAccent) {
@@ -2050,8 +2085,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
         }
 
-        // 1. Last saved playback session (works even if sessionAutoRestore setting is OFF)
+        // Load both the widget's synchronous snapshot AND SessionRestoreStore so we NEVER play
+        // an older song than the one currently shown on the Home-Screen Widget!
         val saved = runCatching { SessionRestoreStore.loadSession(app) }.getOrNull()
+        val widgetSnap = WidgetActionBridge.loadLastTrackSnapshot(app)
+
+        if (widgetSnap != null && isPlayableNow(widgetSnap)) {
+            if (saved != null && saved.queue.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        shuffleEnabled = saved.shuffleEnabled,
+                        repeatMode = saved.repeatMode
+                    )
+                }
+                val savedCur = saved.queue.getOrNull(saved.currentIndex)
+                if (savedCur?.id == widgetSnap.id) {
+                    return Triple(saved.queue, saved.currentIndex, saved.positionMs.coerceAtLeast(0L))
+                }
+                val idxInSaved = saved.queue.indexOfFirst { it.id == widgetSnap.id }
+                if (idxInSaved >= 0) {
+                    return Triple(saved.queue, idxInSaved, 0L)
+                }
+                val mergedQueue = listOf(widgetSnap) + saved.queue.filter { it.id != widgetSnap.id && isPlayableNow(it) }
+                return Triple(mergedQueue, 0, 0L)
+            }
+            val restPool = (st.recentTracks + st.likedTracks + collectAllOfflineTracks(st))
+                .distinctBy { it.id }
+                .filter { it.id != widgetSnap.id && !isTrackHiddenOrSnoozed(it.id) && isPlayableNow(it) }
+                .take(25)
+            return Triple(listOf(widgetSnap) + restPool, 0, 0L)
+        }
+
+        // 2. Last saved playback session fallback (works even if sessionAutoRestore setting is OFF)
         if (saved != null && saved.queue.isNotEmpty()) {
             val savedTarget = saved.queue.getOrNull(saved.currentIndex)
             if (savedTarget != null && isPlayableNow(savedTarget)) {
@@ -2067,16 +2132,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (playableSaved.isNotEmpty()) {
                 return Triple(playableSaved, 0, 0L)
             }
-        }
-
-        // 2. Exact track currently displayed on the widget (saved synchronously on every playTrack)
-        val widgetSnap = WidgetActionBridge.loadLastTrackSnapshot(app)
-        if (widgetSnap != null && isPlayableNow(widgetSnap)) {
-            val restPool = (st.recentTracks + st.likedTracks + collectAllOfflineTracks(st))
-                .distinctBy { it.id }
-                .filter { it.id != widgetSnap.id && !isTrackHiddenOrSnoozed(it.id) && isPlayableNow(it) }
-                .take(25)
-            return Triple(listOf(widgetSnap) + restPool, 0, 0L)
         }
 
         // 3. Smart fallback chain: Recent -> Liked -> Offline -> First non-empty Playlist -> Local Audio

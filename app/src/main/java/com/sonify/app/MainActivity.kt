@@ -115,7 +115,7 @@ class OmniBeatLauncherEntryActivity : ComponentActivity() {
         startActivity(launchMain)
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
-        finish()
+        runCatching { finishAndRemoveTask() }.onFailure { finish() }
     }
 }
 
@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
     private val pendingNavIntentState = mutableStateOf<Intent?>(null)
     private val pendingVoiceSearchState = mutableStateOf<String?>(null)
-    private val showLaunchSplashState = mutableStateOf(true)
+    private val showLaunchSplashState = mutableStateOf(!OmniBeatProcessAppHolder.isInitialized())
     private val appInForegroundState = mutableStateOf(true)
     private var activeVm: AppViewModel? = null
     private var startupPermsRequested = false
@@ -246,7 +246,26 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val am = getSystemService(android.app.ActivityManager::class.java)
             am?.appTasks?.forEach { task ->
-                task.setExcludeFromRecents(false)
+                val info = runCatching { task.taskInfo }.getOrNull()
+                val baseClass = info?.baseIntent?.component?.className.orEmpty()
+                val isTrampolineTask = baseClass.endsWith("OmniBeatLauncherEntryActivity") ||
+                    baseClass.contains("LauncherPlayAlias") ||
+                    baseClass.contains("LauncherPauseAlias") ||
+                    baseClass.contains("LauncherCinemaAlias")
+                if (isTrampolineTask) {
+                    runCatching { task.setExcludeFromRecents(true) }
+                    runCatching { task.finishAndRemoveTask() }
+                } else {
+                    val infoTaskId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        info?.taskId ?: -1
+                    } else {
+                        @Suppress("DEPRECATION")
+                        info?.id ?: -1
+                    }
+                    if (infoTaskId == this.taskId || baseClass.endsWith("MainActivity")) {
+                        task.setExcludeFromRecents(false)
+                    }
+                }
             }
         }
     }

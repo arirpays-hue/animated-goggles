@@ -2435,7 +2435,7 @@ class AudioEngine(private val context: Context) {
         player.playWhenReady = autoPlay
         player.prepare()
         attachAudioEffects()
-        updateMediaSessionPlayback(autoPlay, isBuffering = !isLocalUri, posMs = startPositionMs, force = true)
+        updateMediaSessionPlayback(autoPlay, isBuffering = autoPlay && !isLocalUri, posMs = startPositionMs, force = true)
         if (autoPlay) acquireLocksIfAllowed()
     }
 
@@ -2579,12 +2579,15 @@ class AudioEngine(private val context: Context) {
             resumeWatchdogJob?.cancel()
             resumeWatchdogJob = scope.launch {
                 val startPosCheck = player.currentPosition.coerceAtLeast(0L)
-                delay(1_800L)
-                if (desiredPlayState && !webEngine.isActive() && !player.isPlaying) {
+                val startBufCheck = player.bufferedPosition.coerceAtLeast(0L)
+                delay(2_600L)
+                val bufferProgressed = player.bufferedPosition > startBufCheck + 1_500L
+                if (desiredPlayState && !webEngine.isActive() && !player.isPlaying && !bufferProgressed) {
                     onNeedRetry()
                 } else if (desiredPlayState && !webEngine.isActive() && player.isPlaying &&
                     abs(player.currentPosition - startPosCheck) < 120L &&
-                    player.playbackState != Player.STATE_READY
+                    player.playbackState != Player.STATE_READY &&
+                    !bufferProgressed
                 ) {
                     onNeedRetry()
                 }

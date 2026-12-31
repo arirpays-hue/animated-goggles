@@ -81,6 +81,7 @@ object PlaybackDiskManager {
 
     // O(1) RAM caches so playTrack() NEVER touches SQLite or disk on the Main Thread!
     private val warmedTrackIdsMem = ConcurrentHashMap.newKeySet<String>()
+    private val warmedCacheKeysMem = ConcurrentHashMap.newKeySet<String>()
     private val warmStreamIndex = ConcurrentHashMap<String, WarmStreamEntry>()
 
     private fun safeTrackId(trackId: String): String =
@@ -117,6 +118,7 @@ object PlaybackDiskManager {
                 val cache = getSimpleCache(appCtx)
                 for (k in cache.keys) {
                     if (k.startsWith("sonify_track_") && cache.getCachedBytes(k, 0L, 256L * 1024L) >= 65_536L) {
+                        warmedCacheKeysMem.add(k)
                         val tid = k.removePrefix("sonify_track_").substringBefore("_i")
                         if (tid.isNotBlank()) warmedTrackIdsMem.add(tid)
                     }
@@ -295,32 +297,37 @@ object PlaybackDiskManager {
     /**
      * Ultra-fast O(1) check — NEVER initializes SimpleCache SQLite on the Main Thread!
      */
-    fun isTrackWarmedOnDisk(context: Context, trackId: String): Boolean {
+    fun isTrackWarmedOnDisk(context: Context, trackId: String, audioUrl: String = ""): Boolean {
         if (trackId.isBlank()) return false
         val safeId = safeTrackId(trackId)
-        if (safeId in warmedTrackIdsMem || trackId in warmedTrackIdsMem) return true
-        if (indexWarmed) {
+        if (audioUrl.isNotBlank()) {
+            val exactKey = cacheKeyFor(trackId, audioUrl)
+            if (exactKey in warmedCacheKeysMem) return true
             val existingCache = cacheInstance ?: return false
-            val prefix = "sonify_track_$safeId"
             val hit = runCatching {
-                existingCache.keys.any { k ->
-                    k.startsWith(prefix) && existingCache.getCachedBytes(k, 0L, 256L * 1024L) >= 65_536L
-                }
+                existingCache.getCachedBytes(exactKey, 0L, 256L * 1024L) >= 65_536L
             }.getOrDefault(false)
-            if (hit) warmedTrackIdsMem.add(safeId)
+            if (hit) {
+                warmedCacheKeysMem.add(exactKey)
+                warmedTrackIdsMem.add(safeId)
+            }
             return hit
         }
-        // Before background warmUp finishes: trigger async warmUp & return fast without blocking Main Thread!
-        warmUpIndexAsync(context)
+        if (safeId in warmedTrackIdsMem || trackId in warmedTrackIdsMem) return true
+        if (!indexWarmed) warmUpIndexAsync(context)
         val existingCache = cacheInstance ?: return false
         val prefix = "sonify_track_$safeId"
-        val hit = runCatching {
-            existingCache.keys.any { k ->
+        val matchedKey = runCatching {
+            existingCache.keys.firstOrNull { k ->
                 k.startsWith(prefix) && existingCache.getCachedBytes(k, 0L, 256L * 1024L) >= 65_536L
             }
-        }.getOrDefault(false)
-        if (hit) warmedTrackIdsMem.add(safeId)
-        return hit
+        }.getOrNull()
+        if (matchedKey != null) {
+            warmedCacheKeysMem.add(matchedKey)
+            warmedTrackIdsMem.add(safeId)
+            return true
+        }
+        return false
     }
 
     fun markTrackWarmedInMem(trackId: String) {
@@ -383,7 +390,7 @@ object PlaybackDiskManager {
         maxBytes: Long = MICRO_HEAD_WIFI_BYTES
     ): Boolean {
         if (audioUrl.startsWith("file:") || audioUrl.startsWith("content:") || audioUrl.contains(".m3u8", true)) return false
-        if (isTrackWarmedOnDisk(context, trackId)) return true
+        if (isTrackWarmedOnDisk(context, trackId, audioUrl)) return true
         if (!activePrewarm.compareAndSet(false, true)) return false
         prewarmCancelRequested.set(false)
         val effectiveMaxBytes = maxBytes.coerceIn(192_000L, MAX_PREWARM_CAP_BYTES)
@@ -391,8 +398,13 @@ object PlaybackDiskManager {
             val cache = getSimpleCache(context)
             val key = cacheKeyFor(trackId, audioUrl)
             val dataSource = buildCacheDataSourceFactory(context, userAgent, cookie).createDataSource()
+            // Use YouTube's native &range=0-N query parameter on googlevideo.com to avoid Range-header throttling!
+            val fetchUrl = if (audioUrl.contains("googlevideo.com/videoplayback", true) && !audioUrl.contains("range=", true)) {
+                val sep = if (audioUrl.contains("?")) "&" else "?"
+                "${audioUrl}${sep}range=0-${effectiveMaxBytes - 1L}"
+            } else audioUrl
             val dataSpec = DataSpec.Builder()
-                .setUri(Uri.parse(audioUrl))
+                .setUri(Uri.parse(fetchUrl))
                 .setKey(key)
                 .setPosition(0L)
                 .setLength(effectiveMaxBytes)
@@ -407,6 +419,7 @@ object PlaybackDiskManager {
             enforceQuotaNow(context, getLimitMb(context))
             val ok = cache.getCachedBytes(key, 0L, effectiveMaxBytes) >= 65_536L
             if (ok) {
+                warmedCacheKeysMem.add(key)
                 warmedTrackIdsMem.add(safeTrackId(trackId))
                 if (!warmStreamIndex.containsKey(trackId)) {
                     warmStreamIndex[trackId] = WarmStreamEntry(
@@ -470,6 +483,7 @@ object PlaybackDiskManager {
                 for ((k, _, spansBytes) in lruOrderedKeys) {
                     if (total <= (maxBytes * 9L) / 10L) break
                     runCatching { cache.removeResource(k) }
+                    warmedCacheKeysMem.remove(k)
                     val tid = k.removePrefix("sonify_track_").substringBefore("_i")
                     if (tid.isNotBlank()) warmedTrackIdsMem.remove(tid)
                     total = (total - spansBytes).coerceAtLeast(0L)
@@ -514,6 +528,7 @@ object PlaybackDiskManager {
         indexPersistJob?.cancel()
         cancelActivePrewarm()
         warmedTrackIdsMem.clear()
+        warmedCacheKeysMem.clear()
         warmStreamIndex.clear()
         runCatching { File(context.applicationContext.cacheDir, WARM_INDEX_FILE).delete() }
         runCatching {

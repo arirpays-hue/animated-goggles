@@ -154,7 +154,7 @@ enum class InnerTubeClientProfile(
         originHeader = "",
         sendWebHeaders = false,
         preferHlsPlayback = false,
-        isDirectFastClient = true,
+        isDirectFastClient = false,
         osName = "Android",
         osVersion = "14",
         deviceMake = "Google",
@@ -174,7 +174,7 @@ enum class InnerTubeClientProfile(
         originHeader = "",
         sendWebHeaders = false,
         preferHlsPlayback = false,
-        isDirectFastClient = true,
+        isDirectFastClient = false,
         osName = "Android",
         osVersion = "14",
         deviceMake = "Google",
@@ -209,7 +209,7 @@ enum class InnerTubeClientProfile(
         endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
         originHeader = "https://www.youtube.com",
         sendWebHeaders = true,
-        isDirectFastClient = true
+        isDirectFastClient = false
     ),
     VISION_OS(
         displayName = "visionOS",
@@ -820,7 +820,7 @@ object InnerTubeTurboStreamEngine {
 
         if (result != null) {
             hotCache[cacheKey] = result
-            if (!needVideo && !isHlsUrl(result.audioUrl)) {
+            if (!needVideo && preferredKbps >= 120 && !isHlsUrl(result.audioUrl)) {
                 hotCache["$videoId|160|false"] = result
             }
         }
@@ -901,7 +901,7 @@ object InnerTubeTurboStreamEngine {
                     if (backgroundGeneration.get() != bgGen) break
                     // Yield completely while any foreground song load or download is active!
                     while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
-                        delay(90L)
+                        delay(180L)
                     }
                     if (backgroundGeneration.get() != bgGen) break
                     supervisorScope {
@@ -1421,9 +1421,9 @@ object InnerTubeTurboStreamEngine {
                             raceCalls.toList().forEach { runCatching { it.cancel() } }
                         }
                     } else {
-                        // Keep HLS / Web winner ready; wait max 180ms for ANDROID_VR/TVHTML5 direct stream first
+                        // Keep HLS / Web winner ready; wait max 90ms for ANDROID_VR/TVHTML5 direct stream first
                         fallbackSecondary.compareAndSet(null, res)
-                        delay(180L)
+                        delay(90L)
                         if (winner.complete(res)) {
                             raceCalls.toList().forEach { runCatching { it.cancel() } }
                         }
@@ -1588,10 +1588,16 @@ object InnerTubeTurboStreamEngine {
             val audioCandidates = mutableListOf<JSONObject>()
             val videoCandidates = mutableListOf<JSONObject>()
 
+            fun isBlockedAdUrl(url: String): Boolean {
+                val l = url.lowercase()
+                return l.contains("adformat=") || l.contains("&oad=") || l.contains("?oad=") ||
+                    l.contains("doubleclick.net") || l.contains("googlesyndication.com") || l.contains("dai.google.com")
+            }
+
             for (i in 0 until adaptive.length()) {
                 val f = adaptive.optJSONObject(i) ?: continue
                 val u = f.optString("url").trim()
-                if (u.isBlank()) continue
+                if (u.isBlank() || isBlockedAdUrl(u)) continue
                 val mime = f.optString("mimeType").lowercase()
                 if (mime.startsWith("audio/")) audioCandidates.add(f)
                 else if (mime.startsWith("video/")) videoCandidates.add(f)
@@ -1599,7 +1605,7 @@ object InnerTubeTurboStreamEngine {
             for (i in 0 until muxed.length()) {
                 val f = muxed.optJSONObject(i) ?: continue
                 val u = f.optString("url").trim()
-                if (u.isBlank()) continue
+                if (u.isBlank() || isBlockedAdUrl(u)) continue
                 if (audioCandidates.isEmpty()) audioCandidates.add(f)
                 videoCandidates.add(f)
             }
@@ -1662,7 +1668,9 @@ object InnerTubeTurboStreamEngine {
                         else -> 60_000
                     }
                 }
-                kotlin.math.abs(bps - targetBps) + codecPenalty
+                val audioTrackObj = f.optJSONObject("audioTrack")
+                val dubPenalty = if (audioTrackObj != null && !audioTrackObj.optBoolean("audioIsDefault", true)) 500_000 else 0
+                kotlin.math.abs(bps - targetBps) + codecPenalty + dubPenalty
             }
 
             // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip probe for instant 1-RTT start.
