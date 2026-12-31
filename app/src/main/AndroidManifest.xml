@@ -209,6 +209,14 @@
             android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Headless Cold-Start Widget Playback Service (allows widget Play/Next/Prev when app is closed) -->
+        <service
+            android:name=".SonifyWidgetPlaybackService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"
