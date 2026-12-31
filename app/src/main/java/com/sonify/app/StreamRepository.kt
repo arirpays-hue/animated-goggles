@@ -164,19 +164,56 @@ class StreamRepository(private val context: Context) {
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.adminforge.de",
         "https://api.piped.private.coffee",
-        "https://pipedapi.leptons.xyz"
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.drgns.space",
+        "https://pipedapi.ducks.party",
+        "https://piped-api.garudalinux.org",
+        "https://api.piped.yt",
+        "https://pipedapi.ngn.tf"
     )
 
     private val invidiousInstances = listOf(
         "https://inv.nadeko.net",
         "https://invidious.nerdvpn.de",
-        "https://yewtu.be"
+        "https://yewtu.be",
+        "https://inv.tux.pizza",
+        "https://invidious.perennialte.ch",
+        "https://invidious.privacyredirect.com",
+        "https://yt.artemislena.eu",
+        "https://iv.datura.network"
     )
 
     private val cobaltInstances = listOf(
         "https://api.cobalt.tools",
-        "https://cobalt-api.kwiatekmiki.com"
+        "https://cobalt-api.kwiatekmiki.com",
+        "https://cobalt.canine.tools",
+        "https://api.cobalt.best",
+        "https://cobalt-backend.canine.tools"
     )
+
+    // Real-time proxy server health & latency tracker (skips dead mirrors for 3 min, prioritizes fastest!)
+    private val proxyServerCooldownUntil = ConcurrentHashMap<String, Long>()
+    private val proxyServerLatencyMs = ConcurrentHashMap<String, Long>()
+
+    private fun healthiestServers(servers: List<String>, maxCount: Int): List<String> {
+        val now = System.currentTimeMillis()
+        return servers
+            .sortedWith(
+                compareBy<String> { s -> if ((proxyServerCooldownUntil[s] ?: 0L) > now) 1 else 0 }
+                    .thenBy { s -> proxyServerLatencyMs[s] ?: 600L }
+            )
+            .take(maxCount)
+    }
+
+    private fun markProxySuccess(baseUrl: String, latencyMs: Long) {
+        proxyServerCooldownUntil.remove(baseUrl)
+        val prev = proxyServerLatencyMs[baseUrl]
+        proxyServerLatencyMs[baseUrl] = if (prev == null) latencyMs else ((prev * 7L + latencyMs * 3L) / 10L)
+    }
+
+    private fun markProxyFailure(baseUrl: String) {
+        proxyServerCooldownUntil[baseUrl] = System.currentTimeMillis() + 3L * 60_000L
+    }
 
     // ---------- Delegated Offline & Network Utilities ----------
     suspend fun prewarmYtDlp() = downloadEngine.prewarmYtDlp()
@@ -3933,9 +3970,18 @@ class StreamRepository(private val context: Context) {
             aacFallback.get()?.let { return it }
         }
 
+        // Ultra-Fast Parallel Proxy Race (3 Piped + 2 Invidious + 2 Cobalt servers simultaneously, 3.5s cap!)
+        val parallelProxyHit = runCatching {
+            raceParallelFallbackServers(videoId, quality, strictAudioOnly)
+        }.getOrNull()
+        if (parallelProxyHit != null) return parallelProxyHit
+
+        // Final heavy fallback: yt-dlp direct stream extraction
+        val ytDlpRes = runCatching { fetchYtDlpDirectStream(videoId, quality) }.getOrNull()
+        if (ytDlpRes != null) return ytDlpRes
+
         val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
-        // Skip duplicate InnerTube strategies (0..3) when InnerTubeTurboStreamEngine already raced all clients!
-        val fallbackStart = if (turboAttempted) 4 else if (startAttempt == 0) 3 else startAttempt
+        val fallbackStart = if (turboAttempted) 5 else if (startAttempt == 0) 3 else startAttempt
         for (i in fallbackStart until strategies.size) {
             val res = runCatching { strategies[i]() }.getOrNull()
             if (res != null) return res
@@ -4184,13 +4230,137 @@ class StreamRepository(private val context: Context) {
         }
     }
 
+    private suspend fun raceParallelFallbackServers(
+        videoId: String,
+        quality: AudioQuality,
+        strictAudioOnly: Boolean
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val pipedTop = healthiestServers(pipedInstances, 3)
+        val invTop = healthiestServers(invidiousInstances, 2)
+        val cobTop = healthiestServers(cobaltInstances, 2)
+        val total = pipedTop.size + invTop.size + cobTop.size
+        if (total == 0) return@withContext null
+
+        val winner = CompletableDeferred<ResolvedStreams?>()
+        val doneFlag = AtomicBoolean(false)
+        val remaining = AtomicInteger(total)
+
+        fun launchProbe(block: () -> ResolvedStreams?) {
+            raceScope.launch {
+                val res = if (!doneFlag.get()) runCatching { block() }.getOrNull() else null
+                if (res != null && doneFlag.compareAndSet(false, true)) {
+                    winner.complete(res)
+                } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                    winner.complete(null)
+                }
+            }
+        }
+
+        pipedTop.forEach { base -> launchProbe { fetchSinglePipedInstance(base, videoId, quality, strictAudioOnly) } }
+        invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, strictAudioOnly) } }
+        cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId) } }
+
+        val best = withTimeoutOrNull(3_600L) { winner.await() }
+        doneFlag.set(true)
+        best
+    }
+
+    private fun fetchSingleCobaltInstance(base: String, videoId: String): ResolvedStreams? {
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+        val body = JSONObject().apply {
+            put("url", "https://www.youtube.com/watch?v=$videoId")
+            put("downloadMode", "audio"); put("audioFormat", "mp3")
+        }.toString()
+        val t0 = System.currentTimeMillis()
+        val hit = runCatching {
+            val req = Request.Builder().url("$base/").post(body.toRequestBody("application/json".toMediaType()))
+                .header("Accept", "application/json").header("User-Agent", ua).build()
+            fastProxyClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val u = JSONObject(resp.body?.string() ?: return@use null).optString("url")
+                if (u.startsWith("http") && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) {
+                    ResolvedStreams(u, userAgent = ua, codecLabel = "Cobalt MP3")
+                } else null
+            }
+        }.getOrNull()
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0) else markProxyFailure(base)
+        return hit
+    }
+
+    private fun fetchSinglePipedInstance(base: String, videoId: String, quality: AudioQuality, strictAudioOnly: Boolean): ResolvedStreams? {
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+        val t0 = System.currentTimeMillis()
+        val hit = runCatching {
+            fastProxyClient.newCall(Request.Builder().url("$base/streams/$videoId").header("User-Agent", ua).build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string() ?: return@use null)
+                val audioStreams = mutableListOf<AudioCandidate>()
+                json.optJSONArray("audioStreams")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val a = arr.optJSONObject(i) ?: continue
+                        val u = a.optString("url")
+                        val mime = a.optString("mimeType").lowercase()
+                        val codec = a.optString("codec").lowercase()
+                        if (u.startsWith("http") && !mime.startsWith("video/")) {
+                            val kbps = (a.optInt("bitrate", 128000) / 1000).coerceAtLeast(16)
+                            val isOpus = mime.contains("opus") || mime.contains("webm") || codec.contains("opus")
+                            val isAac = mime.contains("mp4") || mime.contains("m4a") || codec.contains("mp4a")
+                            audioStreams.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = u))
+                        }
+                    }
+                }
+                val hls = if (strictAudioOnly) null else json.optString("hls").takeIf { it.startsWith("http") }
+                val rankedPiped = rankAudioCandidates(audioStreams, quality).map { it.url }
+                val validAudio = (rankedPiped.take(2) + listOfNotNull(hls)).distinct()
+                    .firstOrNull { verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly) } ?: return@use null
+                var muxedVideo: String? = hls; var videoOnly: String? = null
+                if (!strictAudioOnly) {
+                    json.optJSONArray("videoStreams")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optJSONObject(i) ?: continue
+                            val u = v.optString("url")
+                            if (!u.startsWith("http")) continue
+                            if (!v.optBoolean("videoOnly", true)) { muxedVideo = u; break } else if (videoOnly == null) videoOnly = u
+                        }
+                    }
+                }
+                val pickedPiped = audioStreams.firstOrNull { it.url == validAudio }
+                val pipedLabel = when {
+                    pickedPiped?.isOpus == true -> "${pickedPiped.kbps}kbps Piped Opus"
+                    pickedPiped?.isAac == true -> "${pickedPiped.kbps}kbps Piped AAC"
+                    else -> "Piped Audio"
+                }
+                ResolvedStreams(validAudio, if (strictAudioOnly) null else muxedVideo, videoOnly, ua, codecLabel = pipedLabel)
+            }
+        }.getOrNull()
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0) else markProxyFailure(base)
+        return hit
+    }
+
+    private fun fetchSingleInvidiousInstance(base: String, videoId: String, strictAudioOnly: Boolean): ResolvedStreams? {
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+        val t0 = System.currentTimeMillis()
+        val audioProxy = "$base/latest_version?id=$videoId&itag=140&local=true"
+        val videoProxy = "$base/latest_version?id=$videoId&itag=18&local=true"
+        if (verifyMediaStreamDeep(audioProxy, ua, strictAudioOnly = strictAudioOnly)) {
+            markProxySuccess(base, System.currentTimeMillis() - t0)
+            return ResolvedStreams(audioProxy, if (strictAudioOnly) null else videoProxy, userAgent = ua, codecLabel = "Invidious AAC")
+        }
+        if (!strictAudioOnly && verifyMediaStreamDeep(videoProxy, ua)) {
+            markProxySuccess(base, System.currentTimeMillis() - t0)
+            return ResolvedStreams(videoProxy, videoProxy, userAgent = ua, codecLabel = "Invidious MP4")
+        }
+        markProxyFailure(base)
+        return null
+    }
+
     private fun fetchCobaltAudio(videoId: String): ResolvedStreams? {
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
         val body = JSONObject().apply {
             put("url", "https://www.youtube.com/watch?v=$videoId")
             put("downloadMode", "audio"); put("audioFormat", "mp3")
         }.toString()
-        for (base in cobaltInstances) {
+        for (base in healthiestServers(cobaltInstances, 4)) {
             val res = runCatching {
                 val req = Request.Builder().url("$base/").post(body.toRequestBody("application/json".toMediaType()))
                     .header("Accept", "application/json").header("User-Agent", ua).build()
@@ -4207,7 +4377,7 @@ class StreamRepository(private val context: Context) {
 
     private fun fetchPipedStream(videoId: String, quality: AudioQuality, strictAudioOnly: Boolean = false): ResolvedStreams? {
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
-        for (base in pipedInstances) {
+        for (base in healthiestServers(pipedInstances, 5)) {
             val res = runCatching {
                 fastProxyClient.newCall(Request.Builder().url("$base/streams/$videoId").header("User-Agent", ua).build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
@@ -4258,7 +4428,7 @@ class StreamRepository(private val context: Context) {
 
     private fun fetchInvidiousProxiedStream(videoId: String, strictAudioOnly: Boolean = false): ResolvedStreams? {
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
-        for (base in invidiousInstances) {
+        for (base in healthiestServers(invidiousInstances, 4)) {
             val audioProxy = "$base/latest_version?id=$videoId&itag=140&local=true"
             val videoProxy = "$base/latest_version?id=$videoId&itag=18&local=true"
             if (verifyMediaStreamDeep(audioProxy, ua, strictAudioOnly = strictAudioOnly)) {

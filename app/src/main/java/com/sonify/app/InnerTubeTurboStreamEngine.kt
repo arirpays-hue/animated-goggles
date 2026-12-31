@@ -93,6 +93,7 @@ enum class InnerTubeClientProfile(
     val originHeader: String,
     val sendWebHeaders: Boolean = false,
     val preferHlsPlayback: Boolean = false,
+    val isDirectFastClient: Boolean = false,
     val osName: String? = null,
     val osVersion: String? = null,
     val deviceMake: String? = null,
@@ -113,11 +114,102 @@ enum class InnerTubeClientProfile(
         originHeader = "",
         sendWebHeaders = false,
         preferHlsPlayback = false,
+        isDirectFastClient = true,
         osName = "Android",
         osVersion = "12L",
         deviceMake = "Oculus",
         deviceModel = "Quest 3",
         androidSdkVersion = 32
+    ),
+    ANDROID_VR_LEGACY(
+        displayName = "Android VR 1.62",
+        category = InnerTubeClientCategory.NATIVE,
+        descHe = "שרת Android VR משני • עוקף עומס וחסימות A/B במהירות מלאה",
+        descEn = "Secondary Android VR node. Bypasses A/B rate limits at full speed.",
+        apiClientName = "ANDROID_VR",
+        apiClientVersion = "1.62.27",
+        clientHeaderId = "28",
+        userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 11; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = false,
+        isDirectFastClient = true,
+        osName = "Android",
+        osVersion = "11",
+        deviceMake = "Oculus",
+        deviceModel = "Quest 2",
+        androidSdkVersion = 30
+    ),
+    ANDROID_MUSIC(
+        displayName = "Android Music",
+        category = InnerTubeClientCategory.NATIVE,
+        descHe = "שרת YouTube Music Android • כיסוי שירים רחב וזרמי אודיו ישירים",
+        descEn = "Native Android YouTube Music client. Wide music catalog & fast direct audio.",
+        apiClientName = "ANDROID_MUSIC",
+        apiClientVersion = "8.10.52",
+        clientHeaderId = "21",
+        userAgent = "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14) gzip",
+        endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = false,
+        isDirectFastClient = true,
+        osName = "Android",
+        osVersion = "14",
+        deviceMake = "Google",
+        deviceModel = "Pixel 8",
+        androidSdkVersion = 34
+    ),
+    ANDROID_EMBEDDED(
+        displayName = "Android Embed",
+        category = InnerTubeClientCategory.NATIVE,
+        descHe = "נגן Android מוטמע קל במיוחד • תגובה מהירה במינימום נתונים",
+        descEn = "Ultra-light Android Embedded player. Minimal latency & payload.",
+        apiClientName = "ANDROID_EMBEDDED_PLAYER",
+        apiClientVersion = "20.10.38",
+        clientHeaderId = "55",
+        userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = false,
+        isDirectFastClient = true,
+        osName = "Android",
+        osVersion = "14",
+        deviceMake = "Google",
+        deviceModel = "Pixel 8",
+        androidSdkVersion = 34,
+        requiresEmbedThirdParty = true
+    ),
+    TVHTML5(
+        displayName = "TVHTML5 Embed",
+        category = InnerTubeClientCategory.WEB,
+        descHe = "לקוח טלוויזיה חכמה מוטמע • גיבוי אמין ומהיר ללא חסימות",
+        descEn = "Embedded TV client. Reliable unthrottled fallback.",
+        apiClientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        apiClientVersion = "2.0",
+        clientHeaderId = "85",
+        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "https://www.youtube.com",
+        sendWebHeaders = true,
+        isDirectFastClient = true,
+        requiresEmbedThirdParty = true
+    ),
+    TV_CLIENT(
+        displayName = "Smart TV",
+        category = InnerTubeClientCategory.WEB,
+        descHe = "שרת Smart TV מלא (Cobalt) • פותח גם שירים שמוגבלים להטמעה",
+        descEn = "Full Smart TV (Cobalt) client. Works even on embed-restricted tracks.",
+        apiClientName = "TVHTML5",
+        apiClientVersion = "7.20250319.10.00",
+        clientHeaderId = "7",
+        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "https://www.youtube.com",
+        sendWebHeaders = true,
+        isDirectFastClient = true
     ),
     VISION_OS(
         displayName = "visionOS",
@@ -137,19 +229,23 @@ enum class InnerTubeClientProfile(
         deviceMake = "Apple",
         deviceModel = "iPhone16,2"
     ),
-    TVHTML5(
-        displayName = "TVHTML5",
-        category = InnerTubeClientCategory.WEB,
-        descHe = "לקוח טלוויזיה חכמה • גיבוי אמין ומהיר ללא חסימות",
-        descEn = "TV client. Reliable unthrottled fallback.",
-        apiClientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-        apiClientVersion = "2.0",
-        clientHeaderId = "85",
-        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://www.youtube.com",
-        sendWebHeaders = true,
-        requiresEmbedThirdParty = true
+    IOS_MUSIC(
+        displayName = "iOS Music",
+        category = InnerTubeClientCategory.NATIVE,
+        descHe = "Apple YouTube Music • הזרמת HLS מהירה ישירות משרתי המוזיקה",
+        descEn = "Native iOS YouTube Music client. High-speed music HLS streams.",
+        apiClientName = "IOS_MUSIC",
+        apiClientVersion = "8.10.3",
+        clientHeaderId = "26",
+        userAgent = "com.google.ios.youtubemusic/8.10.3 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
+        endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = true,
+        osName = "iPhone",
+        osVersion = "18.4.0.22E240",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2"
     ),
     WEB_REMIX(
         displayName = "WEB_REMIX",
@@ -184,8 +280,13 @@ enum class InnerTubeClientProfile(
 data class InnerTubeStreamSettings(
     val streamOrder: List<InnerTubeClientProfile> = listOf(
         InnerTubeClientProfile.ANDROID_VR,
+        InnerTubeClientProfile.ANDROID_MUSIC,
         InnerTubeClientProfile.TVHTML5,
+        InnerTubeClientProfile.ANDROID_VR_LEGACY,
+        InnerTubeClientProfile.ANDROID_EMBEDDED,
+        InnerTubeClientProfile.TV_CLIENT,
         InnerTubeClientProfile.VISION_OS,
+        InnerTubeClientProfile.IOS_MUSIC,
         InnerTubeClientProfile.WEB_REMIX,
         InnerTubeClientProfile.WEB_CREATOR
     ),
@@ -228,18 +329,30 @@ object InnerTubeStreamPrefsStore {
                 parsed
             }.getOrDefault(InnerTubeStreamSettings().streamOrder)
 
+            val newV3Clients = setOf(
+                InnerTubeClientProfile.ANDROID_VR_LEGACY,
+                InnerTubeClientProfile.ANDROID_MUSIC,
+                InnerTubeClientProfile.ANDROID_EMBEDDED,
+                InnerTubeClientProfile.TV_CLIENT,
+                InnerTubeClientProfile.IOS_MUSIC
+            )
+            val needsV3Migration = !p.getBoolean("migrated_10_servers_v3", false)
             val savedEnabled = runCatching {
                 val raw = p.getString("enabled_clients", null)
                 if (raw == null) InnerTubeClientProfile.entries.toSet()
                 else {
                     val arr = JSONArray(raw)
-                    buildSet {
+                    val base = buildSet {
                         for (i in 0 until arr.length()) {
                             runCatching { InnerTubeClientProfile.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
                         }
                     }.ifEmpty { setOf(InnerTubeClientProfile.ANDROID_VR, InnerTubeClientProfile.VISION_OS) }
+                    if (needsV3Migration) base + newV3Clients else base
                 }
             }.getOrDefault(InnerTubeClientProfile.entries.toSet())
+            if (needsV3Migration) {
+                p.edit().putBoolean("migrated_10_servers_v3", true).apply()
+            }
 
             val threads = p.getInt("download_threads", 6).let { if (it in listOf(4, 6, 8)) it else 6 }
             val loadedCfg = InnerTubeStreamSettings(
@@ -292,6 +405,17 @@ object InnerTubeStreamPrefsStore {
             list.removeAt(idx)
             list.add(target, client)
             s.copy(streamOrder = list)
+        }
+    }
+
+    fun applyAutoSortedOrder(context: Context, results: Map<InnerTubeClientProfile, InnerTubeClientProbeResult>) {
+        if (results.isEmpty()) return
+        update(context) { s ->
+            val sorted = s.streamOrder.sortedWith(
+                compareBy<InnerTubeClientProfile> { c -> if (results[c]?.ok == true) 0 else 1 }
+                    .thenBy { c -> if (results[c]?.ok == true) (results[c]?.latencyMs ?: Long.MAX_VALUE) else Long.MAX_VALUE }
+            )
+            s.copy(streamOrder = sorted)
         }
     }
 
@@ -372,8 +496,8 @@ object InnerTubeTurboStreamEngine {
 
     // Dedicated API dispatcher: foreground song loads & search suggestions are NEVER queued behind downloads!
     private val apiDispatcher = Dispatcher().apply {
-        maxRequests = 48
-        maxRequestsPerHost = 12
+        maxRequests = 64
+        maxRequestsPerHost = 20
     }
 
     // Dedicated Download dispatcher: high-throughput parallel chunk transfers
@@ -439,6 +563,34 @@ object InnerTubeTurboStreamEngine {
     private val hotCache = ConcurrentHashMap<String, InnerTubeResolvedStream>()
     private val failCooldownUntil = ConcurrentHashMap<InnerTubeClientProfile, Long>()
     private val consecutiveClientFails = ConcurrentHashMap<InnerTubeClientProfile, AtomicInteger>()
+    // Live Exponential Moving Average latency (ms) per server so the empirically fastest server wins Wave 1!
+    private val clientAvgLatencyMs = ConcurrentHashMap<InnerTubeClientProfile, Long>()
+    private val connectionWarmed = AtomicBoolean(false)
+
+    /**
+     * Pre-warms DNS + TLS/HTTP2 sockets to YouTube & YouTube Music on app startup
+     * so the very first song skips the 150–300ms TLS handshake!
+     */
+    fun warmUpConnectionsAsync() {
+        if (!connectionWarmed.compareAndSet(false, true)) return
+        bgPrewarmScope.launch {
+            listOf(
+                "https://www.youtube.com/generate_204",
+                "https://music.youtube.com/generate_204"
+            ).map { url ->
+                async {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(url)
+                            .head()
+                            .header("User-Agent", InnerTubeClientProfile.ANDROID_VR.userAgent)
+                            .build()
+                        apiHttpClient.newCall(req).execute().close()
+                    }
+                }
+            }.awaitAll()
+        }
+    }
 
     private val _lastProbeResults = MutableStateFlow<Map<InnerTubeClientProfile, InnerTubeClientProbeResult>>(emptyMap())
     val lastProbeResults: StateFlow<Map<InnerTubeClientProfile, InnerTubeClientProbeResult>> = _lastProbeResults.asStateFlow()
@@ -588,17 +740,31 @@ object InnerTubeTurboStreamEngine {
         val now = System.currentTimeMillis()
         val ordered = cfg.orderedEnabledClients()
         // For downloads, prioritize direct non-HLS clients (ANDROID_VR, TVHTML5, etc.) ahead of HLS-preferring VISION_OS
+        val userRank = ordered.withIndex().associate { it.value to it.index }
         val prioritized = ordered.sortedWith(
             compareBy<InnerTubeClientProfile> { c ->
                 val until = failCooldownUntil[c] ?: 0L
                 if (until > now) 1 else 0
             }.thenBy { c ->
                 if (forDownload && c.preferHlsPlayback) 1 else 0
+            }.thenBy { c ->
+                // Adaptive latency boost: proven fast servers (<650ms) bubble up; proven sluggish (>1400ms) drop behind
+                val ema = clientAvgLatencyMs[c]
+                when {
+                    ema != null && ema <= 650L -> 0
+                    ema == null -> 1
+                    ema <= 1_400L -> 2
+                    else -> 3
+                }
+            }.thenBy { c ->
+                clientAvgLatencyMs[c]?.let { it / 150L } ?: ((userRank[c] ?: 99).toLong())
+            }.thenBy { c ->
+                userRank[c] ?: 99
             }
         )
 
-        // Background pre-warming NEVER races 2 clients (avoids flooding YouTube & IP throttling);
-        // it quietly uses the single fastest direct client (ANDROID_VR -> TVHTML5).
+        // Background pre-warming NEVER races multiple clients (saves data & prevents rate limits);
+        // it quietly uses the single fastest healthy direct client.
         val result: InnerTubeResolvedStream? = if (isBackground) {
             val bgCandidates = prioritized.filter { !it.preferHlsPlayback }.ifEmpty { prioritized }.take(2)
             var bgHit: InnerTubeResolvedStream? = null
@@ -613,22 +779,32 @@ object InnerTubeTurboStreamEngine {
             }
             bgHit
         } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
-            // Phase 1: Parallel race of top 3 clients (1.65s cap — direct ANDROID_VR/TVHTML5 get priority lead!)
-            val firstWave = prioritized.take(3)
-            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_650L)
-            if (raced != null) {
-                raced
-            } else {
-                // Phase 2: Parallel race of remaining clients (1.45s cap)
-                val rest = prioritized.drop(3)
-                if (rest.size >= 2) {
-                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_450L)
+            // Wave 1: 4-way parallel race of fastest healthy servers (1.45s cap — losers cancelled immediately!)
+            val wave1 = prioritized.take(4)
+            var raced = raceClients(wave1, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_450L)
+            if (raced == null && prioritized.size > 4) {
+                // Wave 2: Next 4 servers in parallel (1.30s cap)
+                val wave2 = prioritized.drop(4).take(4)
+                raced = if (wave2.size >= 2) {
+                    raceClients(wave2, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_300L)
                 } else {
-                    rest.firstOrNull()?.let { c ->
+                    wave2.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
                     }
                 }
             }
+            if (raced == null && prioritized.size > 8) {
+                // Wave 3: Remaining fallback clients (1.20s cap)
+                val wave3 = prioritized.drop(8)
+                raced = if (wave3.size >= 2) {
+                    raceClients(wave3, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_200L)
+                } else {
+                    wave3.firstOrNull()?.let { c ->
+                        querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
+                    }
+                }
+            }
+            raced
         } else {
             var seqHit: InnerTubeResolvedStream? = null
             for (c in prioritized) {
@@ -1233,15 +1409,13 @@ object InnerTubeTurboStreamEngine {
     ): InnerTubeResolvedStream? = supervisorScope {
         val winner = CompletableDeferred<InnerTubeResolvedStream?>()
         val raceCalls = ConcurrentHashMap.newKeySet<Call>()
-        val hasDirectFast = clients.any {
-            it == InnerTubeClientProfile.ANDROID_VR || it == InnerTubeClientProfile.TVHTML5
-        }
+        val hasDirectFast = clients.any { it.isDirectFastClient }
         val fallbackSecondary = AtomicReference<InnerTubeResolvedStream?>(null)
         val jobs = clients.map { client ->
             launch {
                 val res = querySingleClient(client, videoId, preferredKbps, needVideo, isBackground, bgGen, raceCalls, forDownload)
                 if (res != null && !winner.isCompleted) {
-                    val isDirectPreferred = (client == InnerTubeClientProfile.ANDROID_VR || client == InnerTubeClientProfile.TVHTML5) && !isHlsUrl(res.audioUrl)
+                    val isDirectPreferred = client.isDirectFastClient && !isHlsUrl(res.audioUrl)
                     if (isDirectPreferred || !hasDirectFast) {
                         if (winner.complete(res)) {
                             raceCalls.toList().forEach { runCatching { it.cancel() } }
@@ -1444,7 +1618,7 @@ object InnerTubeTurboStreamEngine {
             // For visionOS / IOS playback, ALWAYS prefer unthrottled HLS manifest (direct IOS adaptive URLs get PO-Token throttled/403!)
             if (!forDownload && client.preferHlsPlayback && !hlsUrl.isNullOrBlank()) {
                 if (verifyStreamUnthrottled(hlsUrl, client.userAgent, 0, isBackground, bgGen, raceCalls)) {
-                    markClientSuccess(client)
+                    markClientSuccess(client, (System.currentTimeMillis() - t0).coerceAtLeast(1L))
                     return InnerTubeResolvedStream(
                         videoId = videoId,
                         audioUrl = hlsUrl,
@@ -1493,9 +1667,7 @@ object InnerTubeTurboStreamEngine {
 
             // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip probe for instant 1-RTT start.
             // VISION_OS / WEB_REMIX / WEB_CREATOR MUST pass the fast 8KB throughput probe so throttled URLs never win!
-            val skipProbe = forDownload ||
-                (client == InnerTubeClientProfile.ANDROID_VR) ||
-                (client == InnerTubeClientProfile.TVHTML5)
+            val skipProbe = forDownload || client.isDirectFastClient
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
@@ -1530,7 +1702,7 @@ object InnerTubeTurboStreamEngine {
                 return null
             }
 
-            markClientSuccess(client)
+            markClientSuccess(client, (System.currentTimeMillis() - t0).coerceAtLeast(1L))
             val audioUrl = verifiedAudioObj.optString("url").trim()
             val bps = verifiedAudioObj.optInt("averageBitrate", verifiedAudioObj.optInt("bitrate", 128_000))
             val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull()
@@ -1559,9 +1731,14 @@ object InnerTubeTurboStreamEngine {
         }
     }
 
-    private fun markClientSuccess(client: InnerTubeClientProfile) {
+    private fun markClientSuccess(client: InnerTubeClientProfile, latencyMs: Long = 0L) {
         consecutiveClientFails[client]?.set(0)
         failCooldownUntil.remove(client)
+        if (latencyMs > 0L) {
+            val prev = clientAvgLatencyMs[client]
+            val nextEma = if (prev == null) latencyMs else ((prev * 7L + latencyMs * 3L) / 10L)
+            clientAvgLatencyMs[client] = nextEma.coerceIn(20L, 6_000L)
+        }
     }
 
     private fun markClientFail(client: InnerTubeClientProfile) {
@@ -1619,8 +1796,8 @@ fun InnerTubeStreamSourcesCard(
                     )
                     Text(
                         str.t(
-                            "visionOS • Android VR • WEB_REMIX • TVHTML5 • WEB_CREATOR",
-                            "visionOS • Android VR • WEB_REMIX • TVHTML5 • WEB_CREATOR"
+                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + 22 שרתי גיבוי מהירים במרוץ מקבילי",
+                            "${InnerTubeClientProfile.entries.size} InnerTube servers + 22 parallel fallback mirrors"
                         ),
                         color = SpotifySubtle,
                         fontSize = 11.sp,
@@ -1700,7 +1877,7 @@ fun InnerTubeStreamSourcesCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                str.t("פונה במקביל ל-2 השרתים הראשונים ומפעיל את המהיר ביותר", "Queries top 2 clients simultaneously — fastest wins"),
+                                str.t("פונה במקביל ל-4 השרתים המהירים ביותר ומפעיל מיד את המנצח", "Races top 4 fastest servers in parallel — fastest wins immediately"),
                                 color = SpotifySubtle,
                                 fontSize = 11.sp
                             )
@@ -1963,11 +2140,12 @@ fun InnerTubeStreamSourcesCard(
                             isProbing = false
                             val working = res.values.filter { it.ok }.sortedBy { it.latencyMs }
                             if (working.isNotEmpty()) {
+                                InnerTubeStreamPrefsStore.applyAutoSortedOrder(context, res)
                                 val best = working.first()
                                 vm.notifyStatus(
                                     str.t(
-                                        "${working.size}/${res.size} שרתים פעילים • המהיר ביותר: ${best.client.displayName} (${best.latencyMs}ms)",
-                                        "${working.size}/${res.size} clients live • Fastest: ${best.client.displayName} (${best.latencyMs}ms)"
+                                        "${working.size}/${res.size} שרתים פעילים (מוינו אוטומטית) • המהיר ביותר: ${best.client.displayName} (${best.latencyMs}ms)",
+                                        "${working.size}/${res.size} servers live (auto-sorted) • Fastest: ${best.client.displayName} (${best.latencyMs}ms)"
                                     )
                                 )
                             } else {
@@ -1983,11 +2161,11 @@ fun InnerTubeStreamSourcesCard(
                 if (isProbing) {
                     CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(str.t("בודק מהירות של 5 שרתי InnerTube...", "Testing all 5 InnerTube clients..."), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Text(str.t("בודק מהירות של ${InnerTubeClientProfile.entries.size} שרתי InnerTube...", "Testing all ${InnerTubeClientProfile.entries.size} InnerTube servers..."), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 } else {
                     Icon(Icons.Rounded.Speed, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(str.t("בדוק מהירות שרתים עכשיו (Live Speed Test)", "Run Live Client Speed Test"), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Text(str.t("בדוק ודרג אוטומטית ${InnerTubeClientProfile.entries.size} שרתים (Speed Test)", "Benchmark & Auto-Sort ${InnerTubeClientProfile.entries.size} Servers"), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

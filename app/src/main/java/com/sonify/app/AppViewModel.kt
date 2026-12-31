@@ -515,6 +515,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         LowEndDeviceTurboBooster.initOnAppStart(getApplication())
         PlaybackDiskManager.warmUpIndexAsync(getApplication())
+        InnerTubeTurboStreamEngine.warmUpConnectionsAsync()
         SonifyAudioLabStore.ensureLoaded(getApplication())
         SonifyStabilityStore.ensureLoaded(getApplication())
         PersonalTasteAiEngine.ensureLoaded(getApplication())
