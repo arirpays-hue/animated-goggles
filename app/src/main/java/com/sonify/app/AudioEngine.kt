@@ -1282,6 +1282,7 @@ class AudioEngine(private val context: Context) {
     private var pauseFadeJob: Job? = null
     private var bgRecoveryJob: Job? = null
     private var prewarmDiskJob: Job? = null
+    private var resumeWatchdogJob: Job? = null
 
     private val localMediaSourceFactory: DefaultMediaSourceFactory by lazy {
         DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
@@ -1453,9 +1454,12 @@ class AudioEngine(private val context: Context) {
                         if (player.isPlaying && (activeExpectedMediaId.isBlank() || curMid == activeExpectedMediaId)) {
                             hasAudioStartedForCurrentItem = true
                             lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
+                            resumeWatchdogJob?.cancel()
+                            if (curMid.isNotBlank()) PlaybackDiskManager.markTrackWarmedInMem(curMid)
                         }
-                        val playingNow = player.isPlaying || player.playWhenReady
-                        updateMediaSessionPlayback(playingNow, false, lastFrozenPosMs, force = true)
+                        val realPlaying = player.isPlaying && !isFadingOutToPause
+                        val waitingPlay = !realPlaying && player.playWhenReady && !isFadingOutToPause
+                        updateMediaSessionPlayback(realPlaying, waitingPlay, lastFrozenPosMs, force = true)
                     }
                     else -> {}
                 }
@@ -1479,6 +1483,8 @@ class AudioEngine(private val context: Context) {
                     hasAudioStartedForCurrentItem = true
                     lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
                     desiredPlayGraceUntilMs = 0L
+                    resumeWatchdogJob?.cancel()
+                    if (curMid.isNotBlank()) PlaybackDiskManager.markTrackWarmedInMem(curMid)
                     acquireLocksIfAllowed()
                     runCatching { mediaSession?.isActive = true }
                 } else if (!player.playWhenReady && !isInternalResetting) {
@@ -1515,6 +1521,8 @@ class AudioEngine(private val context: Context) {
     fun stopImmediately() {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        resumeWatchdogJob?.cancel()
+        resumeWatchdogJob = null
         fadeInJob?.cancel()
         pauseFadeJob?.cancel()
         pauseFadeJob = null
@@ -1544,6 +1552,8 @@ class AudioEngine(private val context: Context) {
     fun pauseForTrackSwitch() {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        resumeWatchdogJob?.cancel()
+        resumeWatchdogJob = null
         fadeInJob?.cancel()
         runCatching {
             player.playWhenReady = false
@@ -1552,6 +1562,19 @@ class AudioEngine(private val context: Context) {
     }
 
     fun isPlaybackDesired(): Boolean = desiredPlayState
+
+    /**
+     * Strictly true ONLY when audio frames are genuinely rendering & advancing (never true during
+     * STATE_BUFFERING, audio-focus suppression, or grace windows). Used by Stall Watchdogs & MediaSession speed!
+     */
+    fun isActuallyPlaying(): Boolean {
+        if (isFadingOutToPause) return false
+        return if (webEngine.isActive()) {
+            webEngine.isPlaying()
+        } else {
+            player.isPlaying && player.playbackState == Player.STATE_READY
+        }
+    }
 
     fun isCurrentlyPlaying(): Boolean {
         if (isFadingOutToPause) return false
@@ -1638,17 +1661,17 @@ class AudioEngine(private val context: Context) {
      * - Generous 2,400ms rebuffer runway & 30s–90s buffer window so HD video clips stay butter-smooth!
      */
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        val minBuf = profile.minMs.coerceIn(28_000, 60_000)
-        val maxBuf = profile.maxMs.coerceIn(minBuf + 30_000, 140_000)
+        val minBuf = profile.minMs.coerceIn(15_000, 28_000)
+        val maxBuf = profile.maxMs.coerceIn(minBuf + 14_000, 40_000)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 300,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_200
+                /* bufferForPlaybackMs = */ 160,
+                /* bufferForPlaybackAfterRebufferMs = */ 900
             )
-            .setBackBuffer(18_000, true)
+            .setBackBuffer(12_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val trackSelector = DefaultTrackSelector(
@@ -1862,9 +1885,10 @@ class AudioEngine(private val context: Context) {
                 PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
                 PlaybackState.ACTION_PLAY_FROM_SEARCH or
                 PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
+            val actuallyAdvancing = isPlaying && !isBuffering && isActuallyPlaying()
             val stateCode = when {
-                isPlaying -> PlaybackState.STATE_PLAYING
-                isBuffering -> PlaybackState.STATE_BUFFERING
+                actuallyAdvancing -> PlaybackState.STATE_PLAYING
+                isBuffering || isPlaying -> PlaybackState.STATE_BUFFERING
                 else -> PlaybackState.STATE_PAUSED
             }
             val pbBuilder = PlaybackState.Builder()
@@ -1872,7 +1896,7 @@ class AudioEngine(private val context: Context) {
                 .setState(
                     stateCode,
                     posMs.coerceAtLeast(0L),
-                    if (isPlaying && !isBuffering) currentSettings.playbackSpeed else 0f,
+                    if (actuallyAdvancing) currentSettings.playbackSpeed else 0f,
                     SystemClock.elapsedRealtime()
                 )
             val aaPrefs = SonifyAndroidAutoStore.ensureLoaded(context)
@@ -1964,11 +1988,13 @@ class AudioEngine(private val context: Context) {
                 if (!webEngine.isActive()) {
                     val pbState = player.playbackState
                     val rawPlaying = player.isPlaying && !isFadingOutToPause
-                    val buffering = !isFadingOutToPause && (pbState == Player.STATE_BUFFERING ||
-                        (player.playWhenReady && pbState == Player.STATE_IDLE && player.mediaItemCount > 0))
-                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                     val now = System.currentTimeMillis()
-                    val playing = if (isFadingOutToPause) false else if (!rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs) true else rawPlaying
+                    val inGraceWait = !rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs
+                    val buffering = !isFadingOutToPause && (pbState == Player.STATE_BUFFERING ||
+                        (player.playWhenReady && pbState == Player.STATE_IDLE && player.mediaItemCount > 0) ||
+                        inGraceWait)
+                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    val playing = if (isFadingOutToPause) false else if (inGraceWait) true else rawPlaying
                     activeLoop = rawPlaying || buffering || playing
 
                     val currentMid = player.currentMediaItem?.mediaId.orEmpty()
@@ -2071,6 +2097,8 @@ class AudioEngine(private val context: Context) {
         bgRecoveryJob?.cancel()
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        resumeWatchdogJob?.cancel()
+        resumeWatchdogJob = null
         fadeInJob?.cancel()
         pauseFadeJob?.cancel()
         pauseFadeJob = null
@@ -2171,16 +2199,19 @@ class AudioEngine(private val context: Context) {
         val key = "$userAgent|${cookie.orEmpty()}"
         val existing = cachedDirectAudioMediaSourceFactory
         if (existing != null && cachedDirectAudioFactoryKey == key) return existing
-        val created = DefaultMediaSourceFactory(
-            YouTubeOkHttpVideoDataSource.Factory(
-                httpClient = audioStreamHttpClient,
-                userAgent = userAgent,
-                cookie = cookie,
-                firstChunkBytes = 393_216L,
-                chunkSizeBytes = 1_572_864L,
-                maxRetries = 1
-            )
-        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
+        val fastUpstream = YouTubeOkHttpVideoDataSource.Factory(
+            httpClient = audioStreamHttpClient,
+            userAgent = userAgent,
+            cookie = cookie,
+            firstChunkBytes = 262_144L,
+            chunkSizeBytes = 1_048_576L,
+            maxRetries = 1
+        )
+        // Wrap fast chunked upstream inside SimpleCache so prewarmed micro-heads play in ~1ms from local disk
+        // with ZERO duplicate network downloads!
+        val cachedFactory = PlaybackDiskManager.wrapWithDiskCache(context, fastUpstream)
+        val created = DefaultMediaSourceFactory(cachedFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
         cachedDirectAudioFactoryKey = key
         cachedDirectAudioMediaSourceFactory = created
         return created
@@ -2264,6 +2295,8 @@ class AudioEngine(private val context: Context) {
     ) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        resumeWatchdogJob?.cancel()
+        resumeWatchdogJob = null
         fadeInJob?.cancel()
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
@@ -2380,7 +2413,7 @@ class AudioEngine(private val context: Context) {
                 .setUri(resolved.audioUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
-            if (!isLocalUri && !isDirectFastAudio && !isDirectPodcastAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
+            if (!isLocalUri && !isDirectPodcastAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
             mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
@@ -2413,6 +2446,8 @@ class AudioEngine(private val context: Context) {
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false, autoPlay: Boolean = true) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        resumeWatchdogJob?.cancel()
+        resumeWatchdogJob = null
         bgRecoveryJob?.cancel()
         runCatching {
             player.playWhenReady = false
@@ -2455,6 +2490,7 @@ class AudioEngine(private val context: Context) {
         userPausedAtMs = if (playing) 0L else System.currentTimeMillis()
         desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_800L else 0L
         bgRecoveryJob?.cancel()
+        resumeWatchdogJob?.cancel()
         if (!playing) fadeInJob?.cancel()
         pauseFadeJob?.cancel()
         pauseFadeJob = null
@@ -2506,6 +2542,10 @@ class AudioEngine(private val context: Context) {
                         lastFrozenPosMs = rewound
                         player.seekTo(rewound)
                     }
+                    // If ExoPlayer was suppressed (e.g. lost transient AudioFocus), reset playWhenReady so it re-acquires focus cleanly
+                    if (player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        player.playWhenReady = false
+                    }
                     player.playWhenReady = true
                     player.play()
                 }
@@ -2532,7 +2572,23 @@ class AudioEngine(private val context: Context) {
             }
             attachAudioEffects()
             acquireLocksIfAllowed()
-            updateMediaSessionPlayback(true, false, if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs, force = true)
+            val livePosSnap = if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs
+            updateMediaSessionPlayback(player.isPlaying, !player.isPlaying, livePosSnap, force = true)
+            // Resume-Health Watchdog: if an already-loaded track's stream expired while paused (e.g. tapped widget later),
+            // auto-recover by calling onNeedRetry() after 1.8s so music NEVER gets stuck frozen at 00:10!
+            resumeWatchdogJob?.cancel()
+            resumeWatchdogJob = scope.launch {
+                val startPosCheck = player.currentPosition.coerceAtLeast(0L)
+                delay(1_800L)
+                if (desiredPlayState && !webEngine.isActive() && !player.isPlaying) {
+                    onNeedRetry()
+                } else if (desiredPlayState && !webEngine.isActive() && player.isPlaying &&
+                    abs(player.currentPosition - startPosCheck) < 120L &&
+                    player.playbackState != Player.STATE_READY
+                ) {
+                    onNeedRetry()
+                }
+            }
         } else {
             val posSnap = if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs
             if (useSmoothFade && player.isPlaying) {

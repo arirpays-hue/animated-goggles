@@ -385,10 +385,10 @@ object InnerTubeTurboStreamEngine {
     private val apiHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
         .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-        .connectTimeout(2200, TimeUnit.MILLISECONDS)
-        .readTimeout(2800, TimeUnit.MILLISECONDS)
-        .writeTimeout(2200, TimeUnit.MILLISECONDS)
-        .callTimeout(3500, TimeUnit.MILLISECONDS)
+        .connectTimeout(1800, TimeUnit.MILLISECONDS)
+        .readTimeout(2400, TimeUnit.MILLISECONDS)
+        .writeTimeout(1800, TimeUnit.MILLISECONDS)
+        .callTimeout(3000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -725,7 +725,7 @@ object InnerTubeTurboStreamEngine {
                     if (backgroundGeneration.get() != bgGen) break
                     // Yield completely while any foreground song load or download is active!
                     while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
-                        delay(180L)
+                        delay(90L)
                     }
                     if (backgroundGeneration.get() != bgGen) break
                     supervisorScope {
@@ -1464,18 +1464,29 @@ object InnerTubeTurboStreamEngine {
                 return null
             }
 
-            // Rank audio candidates: prefer fast-start M4A (itag 140/139 has moov+sidx at byte 0 -> 1-shot start & seek!)
-            // over WebM/Opus (which puts Cues at EOF requiring 2-3 round-trips on 4G+!)
+            // Rank audio candidates:
+            // - Data-Saver / Low quality (<= 80 kbps): prefer ultra-efficient 48-64k M4A/Opus (itag 139/249/250 -> ~60% less data!)
+            // - Normal / High quality: prefer fast-start M4A (itag 140 has moov+sidx at byte 0 -> 1-shot start & seek!)
             val targetBps = preferredKbps.coerceIn(48, 320) * 1000
+            val dataSavingMode = preferredKbps <= 80
             val rankedAudios = audioCandidates.sortedBy { f ->
                 val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
                 val mime = f.optString("mimeType").lowercase()
                 val itag = f.optInt("itag", 0)
-                val codecPenalty = when {
-                    itag == 140 || itag == 139 -> 0
-                    mime.contains("mp4a") || mime.contains("mp4") -> 6_000
-                    mime.contains("opus") -> 28_000
-                    else -> 60_000
+                val codecPenalty = if (dataSavingMode) {
+                    when {
+                        itag == 139 || itag == 249 || itag == 250 -> 0
+                        mime.contains("opus") && bps <= 85_000 -> 4_000
+                        mime.contains("mp4a") && bps <= 85_000 -> 6_000
+                        else -> 45_000
+                    }
+                } else {
+                    when {
+                        itag == 140 || itag == 139 -> 0
+                        mime.contains("mp4a") || mime.contains("mp4") -> 6_000
+                        mime.contains("opus") -> 22_000
+                        else -> 60_000
+                    }
                 }
                 kotlin.math.abs(bps - targetBps) + codecPenalty
             }

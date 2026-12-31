@@ -659,7 +659,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastWidgetPlaying = playing
                 lastWidgetPushMs = System.currentTimeMillis()
                 pushWidgetAsync(trk.title, trk.artist, trk.artworkUrl, playing, isLiked, permille)
-                if (playing && !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
+                if (playing && !st.settings.enableTopMediaPill && !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
                     SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), trk.title, trk.artist)
                 }
             }
@@ -1608,7 +1608,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         val closedAtMs = SystemClock.elapsedRealtime()
         SonifyWidgetPlaybackService.markTaskRemovedProtectionWindow()
-        SonifyWidgetPlaybackService.ensureKeepAliveStarted(app, trk.title, trk.artist)
+        if (st.settings.enableTopMediaPill) {
+            syncTopMediaPill(trk, true, force = true)
+        } else {
+            SonifyWidgetPlaybackService.ensureKeepAliveStarted(app, trk.title, trk.artist)
+        }
 
         // If playback depended on MainActivity's Video surface or WebView, switch immediately to headless ExoPlayer audio!
         if (st.isVideoMode || st.isUsingWebEngine) {
@@ -1630,7 +1634,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val curSt = _uiState.value
                 val curTrk = curSt.currentTrack ?: return@launch
                 if (curSt.samplesFeed != null) return@launch
-                val isAlive = audioEngine.isCurrentlyPlaying() || curSt.isResolvingStream
+                val isAlive = audioEngine.isActuallyPlaying() || curSt.isResolvingStream
                 if (!isAlive) {
                     if (curSt.isVideoMode || curSt.isUsingWebEngine) {
                         playTrack(
@@ -1679,9 +1683,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (trk != null && st.samplesFeed == null) {
             if (st.settings.enableTopMediaPill) {
                 syncTopMediaPill(trk, playingNow, force = true)
-            }
-            if (playingNow) {
-                // Anchor process with mediaPlayback FGS BEFORE the user can swipe the app from Recents!
+            } else if (playingNow) {
+                // User disabled Top Media Pill: anchor process with silent mediaPlayback FGS so Recents swipe keeps audio alive
                 SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), trk.title, trk.artist)
             }
         }
@@ -1826,7 +1829,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (_uiState.value.samplesFeed == null && _uiState.value.currentTrack?.id == track.id) {
                     audioEngine.updateMediaSessionArtwork(track, bmp)
                     syncTopMediaPill(track, audioEngine.isCurrentlyPlaying(), bmp, force = true)
-                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp)
+                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp, app)
                     val st = _uiState.value
                     val isLiked = st.likedTracks.any { it.id == track.id }
                     WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, st.isPlaying, isLiked, 0)
@@ -2128,7 +2131,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 if (isColdStart) {
-                    if (!audioEngine.isCurrentlyPlaying()) {
+                    if (!audioEngine.isActuallyPlaying()) {
                         if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
                             playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
                         } else if (st.isResolvingStream && !audioEngine.isPlaybackDesired()) {
@@ -2138,11 +2141,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } else {
-                    val currentlyActive = audioEngine.isCurrentlyPlaying() || st.isResolvingStream || st.isFindingVideoClip
-                    if (!currentlyActive && headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
+                    val currentlyActive = audioEngine.isActuallyPlaying() ||
+                        audioEngine.isPlaybackDesired() ||
+                        st.isResolvingStream ||
+                        st.isFindingVideoClip
+                    if (currentlyActive) {
+                        setPlayingExplicit(false)
+                    } else if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
                         playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
                     } else {
-                        togglePlayPause()
+                        setPlayingExplicit(true)
                     }
                 }
             }

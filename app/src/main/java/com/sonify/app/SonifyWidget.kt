@@ -294,9 +294,42 @@ object WidgetActionBridge {
         )
     }
 
-    fun setArtworkBitmap(url: String, bitmap: Bitmap) {
+    private fun persistCurrentArtworkToDisk(context: Context, url: String, bitmap: Bitmap) {
+        if (url.isBlank() || bitmap.isRecycled) return
+        runCatching {
+            val appCtx = context.applicationContext
+            val dir = File(appCtx.cacheDir, "widget_tiles").apply { if (!exists()) mkdirs() }
+            FileOutputStream(File(dir, "current_art.png")).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 88, out)
+            }
+            appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("current_art_disk_url", url)
+                .apply()
+        }
+    }
+
+    private fun loadCurrentArtworkFromDisk(context: Context, expectedUrl: String): Bitmap? {
+        if (expectedUrl.isBlank()) return null
+        return runCatching {
+            val appCtx = context.applicationContext
+            val savedUrl = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString("current_art_disk_url", "")
+            if (savedUrl != expectedUrl) return@runCatching null
+            val f = File(File(appCtx.cacheDir, "widget_tiles"), "current_art.png")
+            if (f.exists() && f.length() > 100L) BitmapFactory.decodeFile(f.absolutePath) else null
+        }.getOrNull()
+    }
+
+    fun currentTitleAndArtist(context: Context): Pair<String, String> {
+        ensureStateLoaded(context)
+        return lastTitle.ifBlank { "OmniBeat" } to lastArtist.ifBlank { "OmniBeat" }
+    }
+
+    fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null) {
         if (url.isBlank() || bitmap.isRecycled) return
         artCache.put(url, bitmap)
+        if (context != null) persistCurrentArtworkToDisk(context, url, bitmap)
         runCatching {
             val colors = extractSongColors(bitmap)
             songPaletteCache.put(url, colors)
@@ -359,6 +392,9 @@ object WidgetActionBridge {
         lastLiked = isLiked
         lastRenderedSignature = sig
         prefsLoaded = true
+        if (cachedArt != null && artworkUrl.isNotBlank()) {
+            persistCurrentArtworkToDisk(context, artworkUrl, cachedArt)
+        }
         persistLightweightState(context)
         refreshAllWidgets(context)
     }
@@ -452,7 +488,10 @@ object WidgetActionBridge {
 
         val views = RemoteViews(context.packageName, R.layout.sonify_widget)
 
-        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { u ->
+            artCache.get(u)?.takeIf { !it.isRecycled }
+                ?: loadCurrentArtworkFromDisk(context, u)?.also { artCache.put(u, it) }
+        }
         val activeColors = if (artRaw != null || hasSongPalette) {
             SongWidgetColors(
                 cardStart = lastCardStartColor,
@@ -629,16 +668,16 @@ object WidgetActionBridge {
     }
 
     private fun broadcastPi(context: Context, reqCode: Int, action: String): PendingIntent {
-        val intent = Intent(context, SonifyWidget::class.java).apply {
+        val intent = Intent(context, SonifyWidgetPlaybackService::class.java).apply {
             this.action = action
             setPackage(context.packageName)
         }
-        return PendingIntent.getBroadcast(
-            context,
-            reqCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(context, reqCode, intent, flags)
+        } else {
+            PendingIntent.getService(context, reqCode, intent, flags)
+        }
     }
 
     private fun blendColors(c1: Int, c2: Int, ratio: Float): Int {
@@ -1064,11 +1103,10 @@ class SonifyWidget : AppWidgetProvider() {
 
     private fun dispatchWidgetAction(context: Context, action: String) {
         val appCtx = context.applicationContext
-        val isProcessAlive = OmniBeatProcessAppHolder.isInitialized()
-        val isForeground = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
 
-        // Fast path when app is currently open in foreground: execute directly on live ViewModel
-        if (isProcessAlive && isForeground) {
+        // If the app process is ALREADY alive (foreground OR background), run directly on the live ViewModel!
+        // Zero extra ForegroundService starts, zero duplicate notifications, zero HyperIsland glitches!
+        if (OmniBeatProcessAppHolder.isInitialized()) {
             val handled = when (action) {
                 ACTION_PREV -> WidgetActionBridge.onPrev?.let { it(); true } ?: false
                 ACTION_PLAY_PAUSE -> WidgetActionBridge.onPlayPause?.let { it(); true } ?: false
@@ -1079,8 +1117,7 @@ class SonifyWidget : AppWidgetProvider() {
             if (handled) return
         }
 
-        // Background or Cold-Start path: promote/start SonifyWidgetPlaybackService as Foreground mediaPlayback
-        // so Android/MIUI/HyperOS allows headless playback and will NOT kill the process!
+        // Complete Cold-Start fallback for legacy broadcast PendingIntents:
         val svcIntent = Intent(appCtx, SonifyWidgetPlaybackService::class.java).apply {
             this.action = action
             putExtra(SonifyWidgetPlaybackService.EXTRA_ALREADY_DEBOUNCED, true)
@@ -1091,7 +1128,6 @@ class SonifyWidget : AppWidgetProvider() {
         }.getOrDefault(false)
 
         if (!startedFgs) {
-            // Strict OEM fallback: boot shared AppViewModel directly inside goAsync() so music STILL starts!
             val app = appCtx as? Application ?: return
             val pending = runCatching { goAsync() }.getOrNull()
             Handler(Looper.getMainLooper()).post {
@@ -1134,11 +1170,13 @@ class SonifyWidget : AppWidgetProvider() {
 }
 
 /**
- * Persistent Background Playback Anchor & Cold-Start Widget Foreground Service (mediaPlayback).
- * 1. Keeps music playing uninterrupted even when the user swipes OmniBeat away from Recents
- *    (stopWithTask="false" + protected onTaskRemoved() + spurious-pause shield).
- * 2. Allows tapping Play / Next / Prev on the Home-Screen Widget when the app is completely closed
- *    to wake the shared AppViewModel headlessly and play immediately via native ExoPlayer.
+ * Clean, Zero-Conflict Widget Cold-Start & Fallback Playback Service (mediaPlayback).
+ * - Triggered directly via PendingIntent.getForegroundService() so Android 12–15 & Xiaomi HyperOS
+ *   ALWAYS allow cold-start music playback from the Home-Screen Widget when the app is closed!
+ * - Executes commands immediately on Main Thread and hands off cleanly to MediaPillService within ~900ms
+ *   (or stops immediately on Pause) so TWO mediaPlayback services NEVER fight over HyperIsland!
+ * - When the user disabled Top Media Pill (enableTopMediaPill == false), stays alive silently
+ *   as the sole background anchor so closing the app from Recents never kills the music.
  */
 class SonifyWidgetPlaybackService : Service() {
 
@@ -1154,7 +1192,7 @@ class SonifyWidgetPlaybackService : Service() {
         @Volatile private var serviceRunning: Boolean = false
         @Volatile private var taskRemovedGuardUntilElapsedMs: Long = 0L
 
-        fun markTaskRemovedProtectionWindow(durationMs: Long = 2_400L) {
+        fun markTaskRemovedProtectionWindow(durationMs: Long = 1_500L) {
             taskRemovedGuardUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
         }
 
@@ -1216,7 +1254,7 @@ class SonifyWidgetPlaybackService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(title.ifBlank { "OmniBeat" })
-            .setContentText(subtitle.ifBlank { "מוזיקה פעילה ברקע" })
+            .setContentText(subtitle.ifBlank { "OmniBeat" })
             .setContentIntent(openPi)
             .setOngoing(true)
             .setSilent(true)
@@ -1226,10 +1264,10 @@ class SonifyWidgetPlaybackService : Service() {
             .build()
     }
 
-    private fun enterForegroundNow(title: String = "OmniBeat", subtitle: String = "מוזיקה פעילה ברקע") {
+    private fun enterForegroundNow(title: String, subtitle: String) {
         serviceRunning = true
         val cleanTitle = title.ifBlank { "OmniBeat" }
-        val cleanSub = subtitle.ifBlank { "מוזיקה פעילה ברקע" }
+        val cleanSub = subtitle.ifBlank { "OmniBeat" }
         lastNotifSig = "$cleanTitle|$cleanSub"
         val notif = buildNotification(cleanTitle, cleanSub)
         runCatching {
@@ -1245,7 +1283,7 @@ class SonifyWidgetPlaybackService : Service() {
 
     private fun refreshNotificationIfChanged(title: String, subtitle: String) {
         val cleanTitle = title.ifBlank { "OmniBeat" }
-        val cleanSub = subtitle.ifBlank { "מוזיקה פעילה ברקע" }
+        val cleanSub = subtitle.ifBlank { "OmniBeat" }
         val sig = "$cleanTitle|$cleanSub"
         if (sig == lastNotifSig) return
         lastNotifSig = sig
@@ -1269,7 +1307,7 @@ class SonifyWidgetPlaybackService : Service() {
         stopSelf()
     }
 
-    private fun startPlaybackMonitor(vm: AppViewModel, initialAction: String) {
+    private fun scheduleLifecycleHandoff(vm: AppViewModel, initialAction: String) {
         monitorRunnable?.let { mainHandler.removeCallbacks(it) }
         lastCommandElapsedMs = SystemClock.elapsedRealtime()
         lastIdleSinceElapsedMs = 0L
@@ -1279,54 +1317,60 @@ class SonifyWidgetPlaybackService : Service() {
                 val now = SystemClock.elapsedRealtime()
                 val elapsed = now - lastCommandElapsedMs
                 val st = vm.uiState.value
-                val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
-                val activePlayback = st.isPlaying || vm.audioEngine.isCurrentlyPlaying()
+                val realPlaying = vm.audioEngine.isActuallyPlaying()
                 val resolving = st.isResolvingStream || st.isFindingVideoClip || st.isPlayerBuffering
-                val playbackWanted = activePlayback || resolving || vm.audioEngine.isPlaybackDesired()
+                val playbackWanted = realPlaying || resolving || vm.audioEngine.isPlaybackDesired()
 
-                if (initialAction == SonifyWidget.ACTION_LIKE) {
-                    stopServiceCleanly()
-                    return
-                }
-
-                // If user returned to the app AND Top Media Pill is enabled, let MainActivity + MediaPill handle UI cleanly
-                if (inFg && st.settings.enableTopMediaPill && elapsed >= 1_500L) {
-                    stopServiceCleanly()
-                    return
-                }
-
-                if (playbackWanted) {
-                    lastIdleSinceElapsedMs = 0L
-                    st.currentTrack?.let { trk ->
-                        refreshNotificationIfChanged(trk.title, trk.artist)
+                // Action was Like or user just paused -> release this helper service immediately!
+                if (initialAction == SonifyWidget.ACTION_LIKE || !playbackWanted) {
+                    if (elapsed >= 250L && !isWithinTaskRemovedProtectionWindow()) {
+                        stopServiceCleanly()
+                        return
                     }
-                    // Keep this mediaPlayback ForegroundService alive for the ENTIRE duration of background playback!
-                    // This prevents Android / MIUI / HyperOS from killing playback when app is swiped from Recents.
-                    if (!activePlayback && resolving && elapsed >= 28_000L) {
+                    mainHandler.postDelayed(this, 300L)
+                    return
+                }
+
+                // When Top Media Pill (MediaPillService) is enabled, MediaPillService already owns the
+                // foreground mediaPlayback notification & HyperIsland — hand off fast so 2 services NEVER fight!
+                if (st.settings.enableTopMediaPill) {
+                    if (realPlaying && elapsed >= 900L) {
+                        stopServiceCleanly()
+                        return
+                    }
+                    if (elapsed >= 8_000L) {
+                        stopServiceCleanly()
+                        return
+                    }
+                    mainHandler.postDelayed(this, 450L)
+                    return
+                }
+
+                // Top Media Pill is OFF: keep this silent anchor alive ONLY while music plays
+                st.currentTrack?.let { trk ->
+                    refreshNotificationIfChanged(trk.title, trk.artist)
+                }
+                if (!realPlaying && !resolving) {
+                    if (lastIdleSinceElapsedMs == 0L) lastIdleSinceElapsedMs = now
+                    if (now - lastIdleSinceElapsedMs >= 2_000L) {
                         stopServiceCleanly()
                         return
                     }
                 } else {
-                    // Never stop during the task-removed protection window or right after a cold-start tap
-                    if (!isWithinTaskRemovedProtectionWindow() && elapsed >= 3_500L) {
-                        if (lastIdleSinceElapsedMs == 0L) lastIdleSinceElapsedMs = now
-                        if (now - lastIdleSinceElapsedMs >= 4_000L) {
-                            stopServiceCleanly()
-                            return
-                        }
-                    }
+                    lastIdleSinceElapsedMs = 0L
                 }
                 mainHandler.postDelayed(this, 1_500L)
             }
         }
         monitorRunnable = checker
-        mainHandler.postDelayed(checker, 1_200L)
+        mainHandler.postDelayed(checker, 350L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val initTitle = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "OmniBeat" }
-        val initArtist = intent?.getStringExtra(EXTRA_ARTIST).orEmpty().ifBlank { "מוזיקה פעילה ברקע" }
-        // CRITICAL: Always enter foreground immediately on every startForegroundService call!
+        val (savedTitle, savedArtist) = WidgetActionBridge.currentTitleAndArtist(applicationContext)
+        val initTitle = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { savedTitle }
+        val initArtist = intent?.getStringExtra(EXTRA_ARTIST).orEmpty().ifBlank { savedArtist }
+        // Android 8+ contract: enter foreground synchronously on every startForegroundService call!
         enterForegroundNow(initTitle, initArtist)
 
         val action = intent?.action.orEmpty()
@@ -1337,9 +1381,10 @@ class SonifyWidgetPlaybackService : Service() {
 
         val alreadyDebounced = intent?.getBooleanExtra(EXTRA_ALREADY_DEBOUNCED, false) == true
         if (!alreadyDebounced && action == SonifyWidget.ACTION_PLAY_PAUSE && !WidgetActionBridge.shouldAllowToggleBroadcast()) {
-            if (!OmniBeatProcessAppHolder.isInitialized()) {
-                stopServiceCleanly()
-            }
+            // Avoid double-toggle; still stop cleanly if idle
+            mainHandler.postDelayed({
+                if (!OmniBeatProcessAppHolder.isInitialized()) stopServiceCleanly()
+            }, 250L)
             return START_NOT_STICKY
         }
 
@@ -1347,31 +1392,30 @@ class SonifyWidgetPlaybackService : Service() {
             OmniBeatDynamicAppIcon.onExternalWidgetMusicAction()
         }
 
-        mainHandler.post {
-            val app = application
-            val wasColdStart = !OmniBeatProcessAppHolder.isInitialized()
-            if (wasColdStart && action != ACTION_KEEP_ALIVE_PLAYBACK) {
-                OmniBeatProcessAppHolder.pendingColdStartWidgetAction = action
-            }
-            val vm = runCatching { OmniBeatProcessAppHolder.getOrCreateViewModel(app) }.getOrNull()
-            OmniBeatProcessAppHolder.pendingColdStartWidgetAction = null
-            if (vm == null) {
-                stopServiceCleanly()
-                return@post
-            }
-            if (action != ACTION_KEEP_ALIVE_PLAYBACK) {
-                runCatching { vm.handleWidgetCommand(action, isColdStart = wasColdStart) }
-            }
-            vm.uiState.value.currentTrack?.let { trk ->
-                refreshNotificationIfChanged(trk.title, trk.artist)
-            }
-            startPlaybackMonitor(vm, action)
+        // Execute directly on Main Thread (onStartCommand already runs on Main!) for 0ms latency!
+        val app = application
+        val wasColdStart = !OmniBeatProcessAppHolder.isInitialized()
+        if (wasColdStart && action != ACTION_KEEP_ALIVE_PLAYBACK) {
+            OmniBeatProcessAppHolder.pendingColdStartWidgetAction = action
         }
+        val vm = runCatching { OmniBeatProcessAppHolder.getOrCreateViewModel(app) }.getOrNull()
+        OmniBeatProcessAppHolder.pendingColdStartWidgetAction = null
+        if (vm == null) {
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+        if (action != ACTION_KEEP_ALIVE_PLAYBACK) {
+            runCatching { vm.handleWidgetCommand(action, isColdStart = wasColdStart) }
+        }
+        vm.uiState.value.currentTrack?.let { trk ->
+            refreshNotificationIfChanged(trk.title, trk.artist)
+        }
+        scheduleLifecycleHandoff(vm, action)
         return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // CRITICAL: Do NOT stop playback when the user swipes OmniBeat away from Recents!
+        // NEVER kill music when the user swipes OmniBeat away from Recents!
         val app = application
         if (!OmniBeatProcessAppHolder.isInitialized()) {
             stopServiceCleanly()
@@ -1384,15 +1428,18 @@ class SonifyWidgetPlaybackService : Service() {
         }
         vm.savePlaybackStateForWidgetColdStart()
         val st = vm.uiState.value
-        val wasPlaying = st.isPlaying ||
-            vm.audioEngine.isCurrentlyPlaying() ||
+        val wasPlaying = vm.audioEngine.isActuallyPlaying() ||
             st.isResolvingStream ||
             vm.audioEngine.isPlaybackDesired()
         if (wasPlaying && st.currentTrack != null && st.samplesFeed == null) {
             markTaskRemovedProtectionWindow()
-            enterForegroundNow(st.currentTrack.title, st.currentTrack.artist)
             vm.ensurePlaybackSurvivesAppClose()
-            startPlaybackMonitor(vm, ACTION_KEEP_ALIVE_PLAYBACK)
+            if (!st.settings.enableTopMediaPill) {
+                enterForegroundNow(st.currentTrack.title, st.currentTrack.artist)
+                scheduleLifecycleHandoff(vm, ACTION_KEEP_ALIVE_PLAYBACK)
+            } else {
+                stopServiceCleanly()
+            }
         } else {
             stopServiceCleanly()
         }

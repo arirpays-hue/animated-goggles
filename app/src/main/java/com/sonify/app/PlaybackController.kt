@@ -1125,6 +1125,9 @@ fun AppViewModel.playTrack(
         syncTopMediaPill(track, autoPlay, force = true)
         refreshAiAudioProfileForTrack(track)
         if (needsAudioHeadStart) {
+            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
+                pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+            }
             val headStartMs = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).artworkHeadStartDelayMs
             activeArtworkHeadStartJob = viewModelScope.launch {
                 delay(headStartMs)
@@ -1160,7 +1163,7 @@ fun AppViewModel.playTrack(
                     !st.isVideoMode &&
                     st.samplesFeed == null &&
                     !st.isResolvingStream &&
-                    !audioEngine.isCurrentlyPlaying() &&
+                    !audioEngine.isActuallyPlaying() &&
                     kotlin.math.abs(st.positionMs - expectedPos) < 400L
                 if (stillStuck) {
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, cachedStream.codecLabel)
@@ -1409,7 +1412,7 @@ internal fun AppViewModel.resolveAndStartTrack(
                     !st.isVideoMode &&
                     st.samplesFeed == null &&
                     !st.isResolvingStream &&
-                    !audioEngine.isCurrentlyPlaying() &&
+                    !audioEngine.isActuallyPlaying() &&
                     kotlin.math.abs(st.positionMs - expectedPos) < 400L
                 if (stillStuck) {
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, resolved.codecLabel)
@@ -1817,6 +1820,13 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
     audioEngine.forceRefreshMediaSessionState(playingOverride = willPlay)
     if (current != null && state.samplesFeed == null) {
         syncTopMediaPill(current, willPlay, force = true)
+        val isLiked = state.likedTracks.any { it.id == current.id }
+        val dur = state.durationMs.coerceAtLeast(current.durationMs)
+        val permille = if (dur > 0L) ((state.positionMs * 1000L) / dur).toInt() else 0
+        lastWidgetTrackId = current.id
+        lastWidgetPlaying = willPlay
+        lastWidgetPushMs = System.currentTimeMillis()
+        pushWidgetAsync(current.title, current.artist, current.artworkUrl, willPlay, isLiked, permille)
     }
     if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
         publishJamState(if (willPlay) "PLAY" else "PAUSE", playingOverride = willPlay)
@@ -1833,7 +1843,7 @@ fun AppViewModel.togglePlayPause() {
         setPlayingExplicit(true)
         return
     }
-    val currentlyActive = audioEngine.isCurrentlyPlaying() || st.isResolvingStream || st.isFindingVideoClip
+    val currentlyActive = audioEngine.isActuallyPlaying() || audioEngine.isPlaybackDesired() || st.isResolvingStream || st.isFindingVideoClip
     setPlayingExplicit(!currentlyActive)
 }
 

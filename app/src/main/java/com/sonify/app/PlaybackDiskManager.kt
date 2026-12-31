@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -47,7 +48,7 @@ object PlaybackDiskManager {
     private const val PREFS_NAME = "sonify_prefs"
     private const val KEY_LIMIT_MB = "playback_disk_limit_mb"
     private const val WARM_INDEX_FILE = "warm_stream_index_v1.json"
-    private const val STREAM_URL_TTL_MS = 4L * 60L * 60L * 1000L // 4 hours (safely inside YouTube's ~6h CDN TTL)
+    private const val STREAM_URL_TTL_MS = 25L * 60L * 1000L // 25 min fresh URL window (prevents stale/IP-bound 403 on cold start!)
     private const val MAX_WARM_INDEX_ENTRIES = 120
 
     const val DEFAULT_LIMIT_MB = 500
@@ -322,6 +323,26 @@ object PlaybackDiskManager {
         return hit
     }
 
+    fun markTrackWarmedInMem(trackId: String) {
+        if (trackId.isNotBlank()) warmedTrackIdsMem.add(safeTrackId(trackId))
+    }
+
+    /**
+     * Wraps ANY fast upstream DataSource.Factory (such as AudioEngine's unthrottled HTTP/1.1
+     * chunked YouTubeOkHttpVideoDataSource) inside ExoPlayer's SimpleCache so:
+     * - Pre-warmed 220-320KB micro-heads start in ~1-5ms directly from local disk!
+     * - Every streamed byte is cached once with ZERO duplicate downloads!
+     */
+    fun wrapWithDiskCache(
+        context: Context,
+        upstreamFactory: DataSource.Factory
+    ): CacheDataSource.Factory {
+        return CacheDataSource.Factory()
+            .setCache(getSimpleCache(context))
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
     fun buildCacheDataSourceFactory(
         context: Context,
         userAgent: String,
@@ -332,14 +353,11 @@ object PlaybackDiskManager {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(5_000)
-            .setReadTimeoutMs(9_000)
+            .setConnectTimeoutMs(4_500)
+            .setReadTimeoutMs(8_000)
             .setDefaultRequestProperties(headers)
         val upstream = DefaultDataSource.Factory(context.applicationContext, httpFactory)
-        return CacheDataSource.Factory()
-            .setCache(getSimpleCache(context))
-            .setUpstreamDataSourceFactory(upstream)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return wrapWithDiskCache(context, upstream)
     }
 
     fun cancelActivePrewarm() {
