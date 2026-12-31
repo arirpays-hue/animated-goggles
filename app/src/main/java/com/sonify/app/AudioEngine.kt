@@ -1661,8 +1661,9 @@ class AudioEngine(private val context: Context) {
      * - Generous 2,400ms rebuffer runway & 30s–90s buffer window so HD video clips stay butter-smooth!
      */
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        val minBuf = profile.minMs.coerceIn(15_000, 28_000)
-        val maxBuf = profile.maxMs.coerceIn(minBuf + 14_000, 40_000)
+        val minBuf = profile.minMs.coerceIn(15_000, 26_000)
+        val minAllowedMaxBuf = minBuf + 12_000
+        val maxBuf = profile.maxMs.coerceIn(minAllowedMaxBuf, maxOf(minAllowedMaxBuf, 48_000))
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
