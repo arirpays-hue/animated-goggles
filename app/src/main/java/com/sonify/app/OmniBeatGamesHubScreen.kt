@@ -1,4 +1,4 @@
-// OmniBeat Games Hub & Fullscreen Web Player (v2.13 — Strict Offline-Download Whitelist + Catalog Zip Verification + External Stream-Only Lock)
+// OmniBeat Games Hub & Fullscreen Web Player (v2.14 — Filter & Sort Downloadable vs Streamed Games + Strict Offline Whitelist)
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
 
 package com.sonify.app
@@ -551,11 +551,25 @@ private object OmniBeatMultiCatalogFetcher {
 
 private enum class GamesHubTab(val labelHe: String, val labelEn: String) {
     ALL("הכל", "All"),
-    CLOUD("בענן", "Cloud"),
-    OFFLINE("אופליין", "Offline"),
+    DOWNLOADABLE("ניתנים להורדה", "Downloadable"),
+    STREAM_ONLY("מוזרמים", "Streamed"),
+    OFFLINE("הורדו", "Offline"),
     LIKED("אהובים", "Favorites");
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+}
+
+private enum class GamesSortMode(val labelHe: String, val labelEn: String) {
+    DEFAULT("ברירת מחדל", "Default"),
+    DOWNLOADABLE_FIRST("ניתנים להורדה קודם", "Downloadable First"),
+    STREAM_FIRST("מוזרמים קודם", "Streamed First"),
+    TITLE_AZ("לפי שם (א-ת)", "A-Z");
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+    fun next(): GamesSortMode {
+        val all = values()
+        return all[(ordinal + 1) % all.size]
+    }
 }
 
 @Composable
@@ -634,6 +648,7 @@ fun OmniBeatGamesHubScreen(
     }
 
     var activeTab by remember { mutableStateOf(GamesHubTab.ALL) }
+    var sortMode by remember { mutableStateOf(GamesSortMode.DEFAULT) }
     var selectedCategory by remember { mutableStateOf("הכל") }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -830,13 +845,31 @@ fun OmniBeatGamesHubScreen(
         listOf("הכל") + combinedGames.map { it.category }.filter { it.isNotBlank() }.distinct()
     }
 
-    val filteredGames = remember(combinedGames, activeTab, selectedCategory, searchQuery, offlineGames, likedIds) {
+    val downloadableIds = remember(combinedGames, sources, streamOnlyGameIds, offlineCapableGameIds, catalogScanLoaded, offlineGames) {
+        val offIds = offlineGames.map { it.game.id }.toSet()
+        combinedGames
+            .filter { g ->
+                g.id in offIds || OmniBeatMultiCatalogFetcher.supportsOfflineDownload(
+                    game = g,
+                    sources = sources,
+                    streamOnlyIds = streamOnlyGameIds,
+                    offlineCapableIds = offlineCapableGameIds,
+                    catalogScanLoaded = catalogScanLoaded
+                )
+            }
+            .map { it.id }
+            .toSet()
+    }
+
+    val filteredGames = remember(combinedGames, activeTab, sortMode, selectedCategory, searchQuery, offlineGames, likedIds, downloadableIds, isEn) {
         val offlineIds = offlineGames.map { it.game.id }.toSet()
         val q = searchQuery.trim().lowercase()
-        combinedGames.filter { g ->
+        val baseList = combinedGames.filter { g ->
+            val isDownloadable = g.id in downloadableIds
             val tabOk = when (activeTab) {
                 GamesHubTab.ALL -> true
-                GamesHubTab.CLOUD -> g.id !in offlineIds || g.playUrl.isNotBlank()
+                GamesHubTab.DOWNLOADABLE -> isDownloadable
+                GamesHubTab.STREAM_ONLY -> !isDownloadable
                 GamesHubTab.OFFLINE -> g.id in offlineIds
                 GamesHubTab.LIKED -> g.id in likedIds
             }
@@ -847,6 +880,20 @@ fun OmniBeatGamesHubScreen(
                 g.description.lowercase().contains(q) ||
                 g.category.lowercase().contains(q)
             tabOk && catOk && qOk
+        }
+        when (sortMode) {
+            GamesSortMode.DEFAULT -> baseList
+            GamesSortMode.DOWNLOADABLE_FIRST -> baseList.sortedByDescending { g ->
+                when {
+                    g.id in offlineIds -> 2
+                    g.id in downloadableIds -> 1
+                    else -> 0
+                }
+            }
+            GamesSortMode.STREAM_FIRST -> baseList.sortedByDescending { g ->
+                if (g.id !in downloadableIds) 1 else 0
+            }
+            GamesSortMode.TITLE_AZ -> baseList.sortedBy { it.displayTitle(isEn).lowercase() }
         }
     }
 
@@ -929,14 +976,16 @@ fun OmniBeatGamesHubScreen(
                 items(tabs, key = { it.name }) { tab ->
                     val sel = activeTab == tab
                     val count = when (tab) {
+                        GamesHubTab.ALL -> combinedGames.size
+                        GamesHubTab.DOWNLOADABLE -> combinedGames.count { it.id in downloadableIds }
+                        GamesHubTab.STREAM_ONLY -> combinedGames.count { it.id !in downloadableIds }
                         GamesHubTab.OFFLINE -> offlineGames.size + activeDownloads.size
-                        GamesHubTab.CLOUD -> combinedGames.count { it.playUrl.isNotBlank() }
                         GamesHubTab.LIKED -> likedIds.count { id -> combinedGames.any { it.id == id } }
-                        else -> 0
                     }
                     val icon = when (tab) {
                         GamesHubTab.ALL -> Icons.Rounded.SportsEsports
-                        GamesHubTab.CLOUD -> Icons.Rounded.Cloud
+                        GamesHubTab.DOWNLOADABLE -> Icons.Rounded.Download
+                        GamesHubTab.STREAM_ONLY -> Icons.Rounded.Cloud
                         GamesHubTab.OFFLINE -> Icons.Rounded.DownloadDone
                         GamesHubTab.LIKED -> Icons.Rounded.Favorite
                     }
@@ -995,12 +1044,47 @@ fun OmniBeatGamesHubScreen(
                 )
             }
 
-            // Category Pills
-            if (categories.size > 1) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            // Sort Mode Pill + Category Pills
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "games_sort_pill") {
+                    val sortActive = sortMode != GamesSortMode.DEFAULT
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sortActive)
+                                else Modifier
+                                    .background(if (sortActive) accent.copy(alpha = 0.22f) else SpotifyCard)
+                                    .border(
+                                        1.dp,
+                                        if (sortActive) accent else Color.White.copy(alpha = 0.14f),
+                                        RoundedCornerShape(50)
+                                    )
+                            )
+                            .clickable { sortMode = sortMode.next() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Sort,
+                            contentDescription = "Sort",
+                            tint = if (sortActive) accent else SpotifySubtle,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isEn) "Sort: ${sortMode.label(true)}" else "מיון: ${sortMode.label(false)}",
+                            color = SpotifyWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (sortActive) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (categories.size > 1) {
                     items(categories, key = { "gcat_$it" }) { cat ->
                         val sel = selectedCategory == cat
                         Box(
@@ -1179,8 +1263,9 @@ fun OmniBeatGamesHubScreen(
                             Icon(Icons.Rounded.SportsEsports, null, tint = SpotifySubtle, modifier = Modifier.size(46.dp))
                             Text(
                                 text = when (activeTab) {
+                                    GamesHubTab.DOWNLOADABLE -> if (isEn) "No downloadable games available right now." else "אין משחקים הניתנים להורדה בקטגוריה זו."
+                                    GamesHubTab.STREAM_ONLY -> if (isEn) "No streamed-only games available right now." else "אין משחקים מוזרמים בלבד בקטגוריה זו."
                                     GamesHubTab.OFFLINE -> if (isEn) "No downloaded offline games yet." else "עדיין לא הורדת משחקים לאופליין."
-                                    GamesHubTab.CLOUD -> if (isEn) "No cloud games available right now." else "אין משחקי ענן זמינים כרגע."
                                     GamesHubTab.LIKED -> if (isEn) "No favorite games yet." else "עדיין לא סימנת משחקים אהובים."
                                     else -> if (isEn) "No games found yet. Upload games in your admin panel." else "אין עדיין משחקים להצגה. העלה משחקים בפאנל הניהול שלך."
                                 },
@@ -1209,6 +1294,7 @@ fun OmniBeatGamesHubScreen(
                                     game = game,
                                     isLiked = isLiked,
                                     isOfflineInstalled = offRec != null,
+                                    isDownloadable = game.id in downloadableIds,
                                     hasUpdate = hasUpdate,
                                     isDownloading = isDownloading,
                                     bestScore = bestScore,
@@ -1530,6 +1616,7 @@ private fun GameCatalogCard(
     game: CloudGameItem,
     isLiked: Boolean,
     isOfflineInstalled: Boolean,
+    isDownloadable: Boolean,
     hasUpdate: Boolean,
     isDownloading: Boolean,
     bestScore: Int,
@@ -1572,8 +1659,9 @@ private fun GameCatalogCard(
                     .background(
                         when {
                             hasUpdate -> Color(0xFFFFB74D)
-                            isOfflineInstalled -> accent.copy(alpha = 0.90f)
-                            else -> Color.Black.copy(alpha = 0.70f)
+                            isOfflineInstalled -> accent.copy(alpha = 0.92f)
+                            isDownloadable -> Color(0xCC1B2B44)
+                            else -> Color.Black.copy(alpha = 0.72f)
                         }
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1582,9 +1670,14 @@ private fun GameCatalogCard(
                     text = when {
                         hasUpdate -> if (isEn) "UPDATE" else "עדכון"
                         isOfflineInstalled -> if (isEn) "OFFLINE" else "אופליין"
+                        isDownloadable -> if (isEn) "DOWNLOAD" else "להורדה"
                         else -> if (isEn) "STREAM" else "הזרמה"
                     },
-                    color = if (isOfflineInstalled || hasUpdate) onAccent else Color.White,
+                    color = when {
+                        isOfflineInstalled || hasUpdate -> onAccent
+                        isDownloadable -> accent
+                        else -> Color.White
+                    },
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Black
                 )
