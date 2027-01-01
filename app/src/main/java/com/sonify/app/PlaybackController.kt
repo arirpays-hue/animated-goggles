@@ -1524,19 +1524,25 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
         }
         if (retryAttemptForCurrent < maxRetries) {
             retryAttemptForCurrent++
+            activeResolveWantsAutoPlay = true
             val resumePos = state.positionMs
             val backoffMs = if (isNetworkErr) 900L else 220L
+            InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, state.resolvedStreams?.codecLabel)
+            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()) {
+                SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), track.title, track.artist)
+            }
             SonifyStabilityEventLog.record("RETRY", "${track.title} ($code) try #$retryAttemptForCurrent")
             _uiState.update { it.copy(isResolvingStream = true, isWeakNetworkActive = repo.isWeakNetwork()) }
             activeErrorRetryJob?.cancel()
             activeErrorRetryJob = viewModelScope.launch {
                 delay(backoffMs)
-                if (_uiState.value.currentTrack?.id == track.id) {
+                if (_uiState.value.currentTrack?.id == track.id && userExplicitlyPausedAtMs == 0L) {
                     resolveAndStartTrack(
                         track = track,
                         attempt = retryAttemptForCurrent,
-                        forceVideo = state.isVideoMode,
+                        forceVideo = state.isVideoMode && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground(),
                         startAtMs = resumePos,
+                        autoPlay = true,
                         videoIdOverride = if (state.isVideoMode) clipId else null
                     )
                 }
@@ -1802,12 +1808,15 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                     resolvedStreamCache.remove(current.id)
                     PlaybackDiskManager.invalidateResolvedStream(getApplication(), current.id)
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(current.id, state.resolvedStreams?.codecLabel)
-                    retryAttemptForCurrent = 1
+                    retryAttemptForCurrent = 0
                     activeResolveWantsAutoPlay = true
+                    if (!inFg) {
+                        SonifyWidgetPlaybackService.ensureKeepAliveStarted(getApplication(), current.title, current.artist)
+                    }
                     _uiState.update { it.copy(isResolvingStream = true, isUsingWebEngine = false, isVideoMode = allowVidRetry) }
                     resolveAndStartTrack(
                         track = current,
-                        attempt = 1,
+                        attempt = 0,
                         forceVideo = allowVidRetry,
                         startAtMs = state.positionMs,
                         autoPlay = true,
@@ -1851,7 +1860,9 @@ fun AppViewModel.togglePlayPause() {
         setPlayingExplicit(true)
         return
     }
-    val currentlyActive = audioEngine.isActuallyPlaying() || audioEngine.isPlaybackDesired() || st.isResolvingStream || st.isFindingVideoClip
+    val brokenOrIdle = audioEngine.hasFatalPlaybackErrorOrIdle()
+    val resolvingLive = st.isResolvingStream && (activeResolveTrackJob?.isActive == true || activeErrorRetryJob?.isActive == true)
+    val currentlyActive = !brokenOrIdle && (audioEngine.isActuallyPlaying() || audioEngine.isPlaybackDesired() || resolvingLive || st.isFindingVideoClip)
     setPlayingExplicit(!currentlyActive)
 }
 
@@ -2201,7 +2212,17 @@ internal fun AppViewModel.handleFinalUnplayableTrack(track: Track, code: String)
         }
         skipNext()
     } else {
-        _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+        activeResolveWantsAutoPlay = false
+        _uiState.update { it.copy(isPlaying = false, isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+        if (st.samplesFeed == null) {
+            val isLiked = st.likedTracks.any { it.id == track.id }
+            val dur = st.durationMs.coerceAtLeast(track.durationMs)
+            val permille = if (dur > 0L) ((st.positionMs * 1000L) / dur).toInt() else 0
+            lastWidgetTrackId = track.id
+            lastWidgetPlaying = false
+            lastWidgetPushMs = System.currentTimeMillis()
+            pushWidgetAsync(track.title, track.artist, track.artworkUrl, false, isLiked, permille)
+        }
     }
 }
 

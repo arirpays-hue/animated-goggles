@@ -2187,25 +2187,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return
                 }
+                val playerDeadOrIdle = audioEngine.hasFatalPlaybackErrorOrIdle()
+                val activelyResolvingNow = st.isResolvingStream &&
+                    (activeResolveTrackJob?.isActive == true || activeErrorRetryJob?.isActive == true)
                 if (isColdStart) {
                     if (!audioEngine.isActuallyPlaying()) {
                         if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
                             playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
-                        } else if (st.isResolvingStream && !audioEngine.isPlaybackDesired()) {
+                        } else if (playerDeadOrIdle || (st.isResolvingStream && !audioEngine.isPlaybackDesired())) {
+                            resolvedStreamCache.remove(cur.id)
+                            PlaybackDiskManager.invalidateResolvedStream(getApplication(), cur.id)
+                            InnerTubeTurboStreamEngine.markStreamSlowAndEvict(cur.id, st.resolvedStreams?.codecLabel)
                             playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = headlessAudioOnly)
                         } else {
                             setPlayingExplicit(true)
                         }
                     }
                 } else {
-                    val currentlyActive = audioEngine.isActuallyPlaying() ||
-                        audioEngine.isPlaybackDesired() ||
-                        st.isResolvingStream ||
-                        st.isFindingVideoClip
+                    val currentlyActive = !playerDeadOrIdle && (
+                        audioEngine.isActuallyPlaying() ||
+                            audioEngine.isPlaybackDesired() ||
+                            activelyResolvingNow ||
+                            st.isFindingVideoClip
+                        )
                     if (currentlyActive) {
                         setPlayingExplicit(false)
-                    } else if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
-                        playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
+                    } else if (playerDeadOrIdle || (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine))) {
+                        resolvedStreamCache.remove(cur.id)
+                        PlaybackDiskManager.invalidateResolvedStream(getApplication(), cur.id)
+                        InnerTubeTurboStreamEngine.markStreamSlowAndEvict(cur.id, st.resolvedStreams?.codecLabel)
+                        playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = headlessAudioOnly)
                     } else {
                         setPlayingExplicit(true)
                     }

@@ -1296,9 +1296,9 @@ class AudioEngine(private val context: Context) {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(5000, TimeUnit.MILLISECONDS)
-            .callTimeout(11, TimeUnit.SECONDS)
+            .connectTimeout(6000, TimeUnit.MILLISECONDS)
+            .readTimeout(10000, TimeUnit.MILLISECONDS)
+            .callTimeout(24, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -1508,6 +1508,8 @@ class AudioEngine(private val context: Context) {
                 if (webEngine.isActive()) return
                 pendingExoSeekMs = -1L
                 desiredPlayGraceUntilMs = 0L
+                desiredPlayState = false
+                resumeWatchdogJob?.cancel()
                 onPlaybackError?.invoke(error.errorCodeName)
             }
         })
@@ -1562,6 +1564,13 @@ class AudioEngine(private val context: Context) {
     }
 
     fun isPlaybackDesired(): Boolean = desiredPlayState
+
+    fun hasFatalPlaybackErrorOrIdle(): Boolean {
+        if (webEngine.isActive()) return false
+        return player.playerError != null ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_IDLE
+    }
 
     /**
      * Strictly true ONLY when audio frames are genuinely rendering & advancing (never true during
@@ -1991,8 +2000,8 @@ class AudioEngine(private val context: Context) {
                     val rawPlaying = player.isPlaying && !isFadingOutToPause
                     val now = System.currentTimeMillis()
                     val inGraceWait = !rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs
-                    val buffering = !isFadingOutToPause && (pbState == Player.STATE_BUFFERING ||
-                        (player.playWhenReady && pbState == Player.STATE_IDLE && player.mediaItemCount > 0) ||
+                    val buffering = !isFadingOutToPause && player.playerError == null && (pbState == Player.STATE_BUFFERING ||
+                        (player.playWhenReady && pbState == Player.STATE_IDLE && player.mediaItemCount > 0 && desiredPlayState) ||
                         inGraceWait)
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                     val playing = if (isFadingOutToPause) false else if (inGraceWait) true else rawPlaying
@@ -2206,13 +2215,13 @@ class AudioEngine(private val context: Context) {
             cookie = cookie,
             firstChunkBytes = 262_144L,
             chunkSizeBytes = 1_048_576L,
-            maxRetries = 1
+            maxRetries = 2
         )
         // Wrap fast chunked upstream inside SimpleCache so prewarmed micro-heads play in ~1ms from local disk
         // with ZERO duplicate network downloads!
         val cachedFactory = PlaybackDiskManager.wrapWithDiskCache(context, fastUpstream)
         val created = DefaultMediaSourceFactory(cachedFactory)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
         cachedDirectAudioFactoryKey = key
         cachedDirectAudioMediaSourceFactory = created
         return created
@@ -2526,14 +2535,10 @@ class AudioEngine(private val context: Context) {
         if (playing) {
             runCatching { mediaSession?.isActive = true }
             when {
-                player.mediaItemCount == 0 -> {
+                player.mediaItemCount == 0 || player.playerError != null || player.playbackState == Player.STATE_IDLE -> {
+                    // Dead/errored/idle player (e.g. expired stream or background network drop) -> resolve fresh stream at current position!
                     onNeedRetry()
                     return
-                }
-                player.playbackState == Player.STATE_IDLE -> {
-                    player.prepare()
-                    player.playWhenReady = true
-                    player.play()
                 }
                 player.playbackState == Player.STATE_ENDED -> {
                     lastFrozenPosMs = 0L

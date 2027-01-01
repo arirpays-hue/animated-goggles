@@ -561,7 +561,7 @@ object WidgetActionBridge {
         val bgHeightPx = (heightDp * pxPerDp).toInt().coerceAtLeast(64)
         val cornerDp = resolveWidgetCornerRadiusDp(context)
         val maxSafeCornerPx = minOf(bgWidthPx, bgHeightPx) * 0.32f
-        val cornerPx = (cornerDp * pxPerDp).coerceIn(12f, maxSafeCornerPx)
+        val cornerPx = (cornerDp * pxPerDp).coerceIn(8f, maxSafeCornerPx.coerceAtLeast(8f))
         val shelfHeightPx = if (isExpanded) (SHELF_HEIGHT_DP * pxPerDp) else 0f
         val rimStrokePx = (1.35f * pxPerDp).coerceIn(1.5f, 3.0f)
 
@@ -786,7 +786,7 @@ object WidgetActionBridge {
 
         // 3. Harmonized translucent bottom quick-shortcuts shelf aligned exactly to widget_shelf height
         if (shelfHeightPx > 0f) {
-            val shelfTop = (h - shelfHeightPx).coerceIn(h * 0.42f, h - 8f)
+            val shelfTop = (h - shelfHeightPx).coerceIn(h * 0.42f, (h - 8f).coerceAtLeast(h * 0.42f))
             val shelfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = withAlpha(blendColors(colors.cardMid, Color.BLACK, 0.72f), 112)
             }
@@ -1367,32 +1367,35 @@ class SonifyWidgetPlaybackService : Service() {
                 val resolving = st.isResolvingStream || st.isFindingVideoClip || st.isPlayerBuffering
                 val playbackWanted = realPlaying || resolving || vm.audioEngine.isPlaybackDesired()
 
-                // Action was Like or user just paused -> release this helper service immediately!
-                if (initialAction == SonifyWidget.ACTION_LIKE || !playbackWanted) {
-                    if (elapsed >= 250L && !isWithinTaskRemovedProtectionWindow()) {
+                // Action was Like or user explicitly paused -> release this helper service promptly!
+                if (initialAction == SonifyWidget.ACTION_LIKE || (!playbackWanted && !resolving)) {
+                    val minGrace = if (initialAction == SonifyWidget.ACTION_LIKE) 250L else 1_200L
+                    if (elapsed >= minGrace && !isWithinTaskRemovedProtectionWindow()) {
                         stopServiceCleanly()
                         return
                     }
-                    mainHandler.postDelayed(this, 300L)
+                    mainHandler.postDelayed(this, 350L)
                     return
                 }
 
                 val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
                 // When user is inside the foreground app AND Top Media Pill is active, release helper cleanly
-                if (inFg && st.settings.enableTopMediaPill && elapsed >= 1_000L) {
+                if (inFg && st.settings.enableTopMediaPill && elapsed >= 1_200L) {
                     stopServiceCleanly()
                     return
                 }
 
-                // While playing in background (including after swiping OmniBeat from Recents), keep this silent
-                // IMPORTANCE_MIN mediaPlayback anchor alive so HyperOS/Android NEVER kills background audio!
-                // (No MediaSession is attached here, so it NEVER fights or duplicates HyperIsland!)
+                // While playing in background (including cold-start from Widget or after swiping Recents),
+                // keep this silent IMPORTANCE_MIN mediaPlayback anchor alive across mid-song rebuffering & retries
+                // so Android/HyperOS NEVER revokes background network access mid-track!
                 st.currentTrack?.let { trk ->
                     refreshNotificationIfChanged(trk.title, trk.artist)
                 }
                 if (!realPlaying && !resolving) {
                     if (lastIdleSinceElapsedMs == 0L) lastIdleSinceElapsedMs = now
-                    if (now - lastIdleSinceElapsedMs >= 2_000L) {
+                    // Keep anchor alive up to 15s while playback is still desired (covers retry backoff & cellular wake)
+                    val idleCutOffMs = if (vm.audioEngine.isPlaybackDesired() || elapsed < 4_000L) 15_000L else 3_000L
+                    if (now - lastIdleSinceElapsedMs >= idleCutOffMs) {
                         stopServiceCleanly()
                         return
                     }
