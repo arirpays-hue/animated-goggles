@@ -59,6 +59,7 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -2213,15 +2214,26 @@ class AudioEngine(private val context: Context) {
             httpClient = audioStreamHttpClient,
             userAgent = userAgent,
             cookie = cookie,
-            firstChunkBytes = 262_144L,
-            chunkSizeBytes = 1_048_576L,
+            firstChunkBytes = 524_288L,
+            chunkSizeBytes = 1_572_864L,
             maxRetries = 2
         )
+        // Fail immediately on HTTP 403/410 so PlaybackController switches to a healthy server in <200ms
+        // instead of stalling 10+ seconds retrying a PO-token-blocked chunk!
+        val fastFailPolicy = object : DefaultLoadErrorHandlingPolicy(3) {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val msg = loadErrorInfo.exception.message.orEmpty()
+                if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410") || msg.contains("Invalid stream")) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
         // Wrap fast chunked upstream inside SimpleCache so prewarmed micro-heads play in ~1ms from local disk
         // with ZERO duplicate network downloads!
         val cachedFactory = PlaybackDiskManager.wrapWithDiskCache(context, fastUpstream)
         val created = DefaultMediaSourceFactory(cachedFactory)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
+            .setLoadErrorHandlingPolicy(fastFailPolicy)
         cachedDirectAudioFactoryKey = key
         cachedDirectAudioMediaSourceFactory = created
         return created

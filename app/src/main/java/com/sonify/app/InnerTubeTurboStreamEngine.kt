@@ -114,7 +114,7 @@ enum class InnerTubeClientProfile(
         originHeader = "",
         sendWebHeaders = false,
         preferHlsPlayback = false,
-        isDirectFastClient = true,
+        isDirectFastClient = false,
         osName = "Android",
         osVersion = "12L",
         deviceMake = "Oculus",
@@ -134,7 +134,7 @@ enum class InnerTubeClientProfile(
         originHeader = "",
         sendWebHeaders = false,
         preferHlsPlayback = false,
-        isDirectFastClient = true,
+        isDirectFastClient = false,
         osName = "Android",
         osVersion = "11",
         deviceMake = "Oculus",
@@ -347,13 +347,13 @@ enum class InnerTubeClientProfile(
 
 data class InnerTubeStreamSettings(
     val streamOrder: List<InnerTubeClientProfile> = listOf(
+        InnerTubeClientProfile.TVHTML5,
+        InnerTubeClientProfile.VISION_OS,
+        InnerTubeClientProfile.TV_CLIENT,
         InnerTubeClientProfile.ANDROID_VR,
         InnerTubeClientProfile.ANDROID_MUSIC,
-        InnerTubeClientProfile.TVHTML5,
         InnerTubeClientProfile.ANDROID_VR_LEGACY,
         InnerTubeClientProfile.ANDROID_EMBEDDED,
-        InnerTubeClientProfile.TV_CLIENT,
-        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.IOS_MUSIC,
         InnerTubeClientProfile.IOS_PRODUCER,
         InnerTubeClientProfile.ANDROID_CREATOR,
@@ -1542,13 +1542,49 @@ object InnerTubeTurboStreamEngine {
         best
     }
 
+    private fun probeSingleByteWindow(
+        reqUrl: String,
+        userAgent: String,
+        rangeHeader: String?,
+        isBackground: Boolean,
+        bgGen: Long,
+        raceCalls: MutableSet<Call>?,
+        minBytes: Int = 4_096
+    ): Boolean {
+        val reqBuilder = Request.Builder().url(reqUrl).header("User-Agent", userAgent)
+        if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
+        val call = newTrackedCall(streamProbeClient, reqBuilder.build(), isBackground, bgGen, raceCalls) ?: return false
+        val tStart = System.currentTimeMillis()
+        return try {
+            call.execute().use { resp ->
+                if (resp.code !in listOf(200, 206)) return false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return false
+                val input = resp.body?.byteStream() ?: return false
+                val buf = ByteArray(4 * 1024)
+                var totalRead = 0
+                while (totalRead < 8_192) {
+                    if (isBackground && backgroundGeneration.get() != bgGen) return false
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    totalRead += n
+                    if (System.currentTimeMillis() - tStart > 1_100L) return false
+                }
+                totalRead >= minBytes
+            }
+        } finally {
+            releaseTrackedCall(call, isBackground, raceCalls)
+        }
+    }
+
     private fun verifyStreamUnthrottled(
         url: String,
         userAgent: String,
         depth: Int = 0,
         isBackground: Boolean = false,
         bgGen: Long = 0L,
-        raceCalls: MutableSet<Call>? = null
+        raceCalls: MutableSet<Call>? = null,
+        fromHlsManifest: Boolean = false
     ): Boolean {
         if (depth > 2) return false
         if (isBackground && backgroundGeneration.get() != bgGen) return false
@@ -1567,41 +1603,43 @@ object InnerTubeTurboStreamEngine {
                 val sub = Regex("TYPE=AUDIO.*?URI=\"(https?://[^\"]+)\"").find(text)?.groupValues?.get(1)
                     ?: text.lines().map { it.trim() }.firstOrNull { it.startsWith("http") }
                     ?: return false
-                return verifyStreamUnthrottled(sub, userAgent, depth + 1, isBackground, bgGen, raceCalls)
+                return verifyStreamUnthrottled(sub, userAgent, depth + 1, isBackground, bgGen, raceCalls, fromHlsManifest = true)
             }
 
-            // Ultra-fast 2KB probe using native &range= on googlevideo.com (avoids HTTP Range header throttling!)
+            // HLS segments reject Range headers on many YouTube edge servers -> plain GET first 4KB and close!
+            if (fromHlsManifest) {
+                return probeSingleByteWindow(url, userAgent, rangeHeader = null, isBackground = isBackground, bgGen = bgGen, raceCalls = raceCalls, minBytes = 2_048)
+            }
+
             val isGvs = url.contains("googlevideo.com", ignoreCase = true) && !url.contains("range=", ignoreCase = true)
-            val reqBuilder = Request.Builder().header("User-Agent", userAgent)
             if (isGvs) {
                 val sep = if (url.contains("?")) "&" else "?"
-                reqBuilder.url("${url}${sep}range=0-8191")
-            } else {
-                reqBuilder.url(url).header("Range", "bytes=0-8191")
-            }
-            val req = reqBuilder.build()
-            val call = newTrackedCall(streamProbeClient, req, isBackground, bgGen, raceCalls) ?: return false
-            val tStart = System.currentTimeMillis()
-            try {
-                call.execute().use { resp ->
-                    if (resp.code !in listOf(200, 206)) return false
-                    val ct = resp.header("Content-Type").orEmpty().lowercase()
-                    if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return false
-                    val input = resp.body?.byteStream() ?: return false
-                    val buf = ByteArray(4 * 1024)
-                    var totalRead = 0
-                    while (totalRead < 8_192) {
-                        if (isBackground && backgroundGeneration.get() != bgGen) return false
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        totalRead += n
-                        if (System.currentTimeMillis() - tStart > 950L) return false
-                    }
-                    totalRead >= 4_096
+                val clen = Regex("[?&]clen=(\\d+)").find(url)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+                // PO-Token 15-Second Freeze Guard:
+                // YouTube's PO-Token-gated IOS/ANDROID_VR URLs allow bytes 0..256KB (~15s) then throw HTTP 403!
+                // Probe byte 320KB FIRST (past the 15s cutoff) so any 403-gated stream is rejected in <300ms BEFORE playing!
+                if (clen > 360_000L) {
+                    val midOk = probeSingleByteWindow(
+                        reqUrl = "${url}${sep}range=327680-335871",
+                        userAgent = userAgent,
+                        rangeHeader = null,
+                        isBackground = isBackground,
+                        bgGen = bgGen,
+                        raceCalls = raceCalls
+                    )
+                    if (!midOk) return false
                 }
-            } finally {
-                releaseTrackedCall(call, isBackground, raceCalls)
+                return probeSingleByteWindow(
+                    reqUrl = "${url}${sep}range=0-8191",
+                    userAgent = userAgent,
+                    rangeHeader = null,
+                    isBackground = isBackground,
+                    bgGen = bgGen,
+                    raceCalls = raceCalls
+                )
             }
+
+            probeSingleByteWindow(url, userAgent, rangeHeader = "bytes=0-8191", isBackground = isBackground, bgGen = bgGen, raceCalls = raceCalls)
         }.getOrDefault(false)
     }
 

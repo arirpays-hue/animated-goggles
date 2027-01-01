@@ -285,7 +285,9 @@ class StreamRepository(private val context: Context) {
 
     // Curated non-malicious 320kbps open-source JioSaavn API mirrors (returns official aac.saavncdn.com 320kbps AAC)
     private val jiosaavn320ApiMirrors = listOf(
-        "https://saavn.sumit.co"
+        "https://saavn.dev",
+        "https://saavn.sumit.co",
+        "https://jiosaavn-api-privatecvc2.vercel.app"
     )
 
     // Live thread-safe instance pools (seeded with vetted defaults + refreshed safely from official registries)
@@ -4845,7 +4847,7 @@ class StreamRepository(private val context: Context) {
 
         if (track.durationMs > 20_000L && candDurationSec > 20L) {
             val diffSec = abs((track.durationMs / 1000L) - candDurationSec)
-            if (diffSec > 18L) return false
+            if (diffSec > 28L) return false
         }
         return true
     }
@@ -4989,8 +4991,13 @@ class StreamRepository(private val context: Context) {
         if (useSaavn) jiosaavn320ApiMirrors.forEach { mirrorBase ->
             submitProbe(isNativeCatalog = true) {
                 if (!isSafePublicHttpsHost(mirrorBase)) return@submitProbe null
+                val searchPath = if (mirrorBase.contains("privatecvc2")) {
+                    "$mirrorBase/search/songs?query=$encQ&limit=6"
+                } else {
+                    "$mirrorBase/api/search/songs?query=$encQ&limit=6"
+                }
                 val req = Request.Builder()
-                    .url("$mirrorBase/api/search/songs?query=$encQ&limit=6")
+                    .url(searchPath)
                     .header("User-Agent", ua)
                     .header("Accept", "application/json")
                     .build()
@@ -5088,7 +5095,7 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        val timeoutMs = if (forDownload) 4_800L else 3_800L
+        val timeoutMs = if (forDownload) 5_500L else 4_500L
         val best = withTimeoutOrNull(timeoutMs) { winner.await() } ?: cobaltFallback.get()
         doneFlag.set(true)
         cancelLosers()
