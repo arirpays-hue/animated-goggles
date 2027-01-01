@@ -22,7 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-private var activeResolveTrackJob: Job? = null
+internal var activeResolveTrackJob: Job? = null
 @Volatile private var activeResolveWantsAutoPlay: Boolean = false
 private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
@@ -103,7 +103,7 @@ internal object PlaylistAdSkipShield {
 
 private var activeAdSkipFetchJob: Job? = null
 
-private var activeErrorRetryJob: Job? = null
+internal var activeErrorRetryJob: Job? = null
 
 /**
  * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
