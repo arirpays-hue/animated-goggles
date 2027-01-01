@@ -1065,6 +1065,7 @@ fun AppViewModel.playTrack(
     }
     val isHeadlessBg = forceAudioOnly || !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
     val useWebDirect = !isHeadlessBg &&
+        !want320 &&
         track.source == StreamSource.YOUTUBE &&
         !isEduDirectTrack &&
         cachedStream == null &&
@@ -1189,7 +1190,13 @@ fun AppViewModel.playTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(if (isEduDirectTrack) 10_000L else 2_200L)
+                delay(
+                    when {
+                        isEduDirectTrack -> 10_000L
+                        cachedStream.isVerified320KbpsStream() -> 7_500L
+                        else -> 2_200L
+                    }
+                )
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1438,7 +1445,13 @@ internal fun AppViewModel.resolveAndStartTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
             val expectedPos = startAtMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(if (isEduDirect) 10_000L else 2_400L)
+                delay(
+                    when {
+                        isEduDirect -> 10_000L
+                        resolved.isVerified320KbpsStream() -> 7_500L
+                        else -> 2_400L
+                    }
+                )
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1642,7 +1655,7 @@ fun AppViewModel.toggleVideoClipMode() {
             return
         }
 
-        if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
+        if (!want320Audio && track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
             (state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
         ) {
             _uiState.update { it.copy(isVideoMode = false, activeVideoClipId = null, isFindingVideoClip = false, isResolvingStream = false) }
@@ -1827,7 +1840,10 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                 val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
                 val allowVidRetry = state.isVideoMode && inFg
                 val clipId = if (allowVidRetry) (state.activeVideoClipId ?: current.id) else null
+                val want320Retry = !allowVidRetry && !current.isPodcastOrAudiobook && !state.settings.offlineMode &&
+                    repo.is320KbpsRequested(state.settings, forDownload = false)
                 val preferWebDirectOnly = inFg &&
+                    !want320Retry &&
                     current.source == StreamSource.YOUTUBE &&
                     !SonifyEducationalHub.isDirectEducationalTrack(current) &&
                     !SonifyWorkoutHub.isDirectWorkoutTrack(current) &&

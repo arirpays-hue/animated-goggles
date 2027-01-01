@@ -1841,9 +1841,14 @@ fun NowPlayingScreen(
     val scrollState = rememberScrollState()
     val isScrollAtTop by remember { derivedStateOf { scrollState.value == 0 } }
     LaunchedEffect(isScrollAtTop) { onScrollAtTopChanged?.invoke(isScrollAtTop) }
+    val is320TargetActive = !isPodcast && !state.settings.offlineMode &&
+        track.source == StreamSource.YOUTUBE &&
+        vm.repo.is320KbpsRequested(state.settings, forDownload = false)
+    val is320ActiveStream = state.resolvedStreams?.codecLabel?.contains("320", ignoreCase = true) == true
     val qualityLabel = when {
-        state.isUsingWebEngine -> "YouTube Stream"
+        state.isUsingWebEngine -> "YouTube WebView"
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
+        state.isResolvingStream && is320TargetActive -> str.t("מחפש שרת 320kbps...", "Connecting 320kbps...")
         else -> state.settings.streamSource.label(str.isEn).substringBefore(" (")
     }
     val canSwitchVideo = track.source == StreamSource.YOUTUBE && !state.settings.offlineMode && !(isPodcast && state.settings.audioOnlyPodcasts)
@@ -2082,7 +2087,7 @@ fun NowPlayingScreen(
                             state.isWeakNetworkActive -> "$qualityLabel • ${str.t("הגנת רשת חלשה", "Weak-Net Shield")}"
                             else -> qualityLabel
                         },
-                        color = if (!isPodcast && (state.settings.offlineMode || state.resolvedStreams?.isLossless == true || state.resolvedStreams?.codecLabel == "DISK CACHE")) lgAccent() else SpotifyWhite,
+                        color = if (!isPodcast && (state.settings.offlineMode || is320ActiveStream || state.resolvedStreams?.isLossless == true || state.resolvedStreams?.codecLabel == "DISK CACHE")) lgAccent() else SpotifyWhite,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
