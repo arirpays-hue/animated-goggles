@@ -495,7 +495,6 @@ object WidgetActionBridge {
 
         val shouldRender: Boolean
         synchronized(stateLock) {
-            // Sync song-specific palette strictly to THIS track/artwork (never let a previous song's color stick!)
             if (cacheKey.isNotBlank()) {
                 if (extractedIfNeeded != null) {
                     applyPalette(extractedIfNeeded, isFromSong = true)
@@ -525,7 +524,6 @@ object WidgetActionBridge {
             }
         }
 
-        // Sync dynamic home-screen app icon safely (deferred while app is in foreground so it NEVER kills MainActivity!)
         OmniBeatDynamicAppIcon.syncPlaybackState(appCtx, isPlaying)
 
         if (!shouldRender) return
@@ -1306,7 +1304,6 @@ class SonifyWidget : AppWidgetProvider() {
             if (liveTrack != null && liveVm != null) {
                 val livePlaying = liveVm.audioEngine.isCurrentlyPlaying() || liveSt.isResolvingStream
                 val liveLiked = liveSt.likedTracks.any { it.id == liveTrack.id }
-                // forceRender = true guarantees newly placed or launcher-restarted widgets NEVER stay blank!
                 WidgetActionBridge.updateWidget(
                     context = appCtx,
                     title = liveTrack.title,

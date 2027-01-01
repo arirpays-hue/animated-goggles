@@ -1762,22 +1762,30 @@ object InnerTubeTurboStreamEngine {
                     ?: videoCandidates.firstOrNull()?.optString("url")?.takeIf { it.isNotBlank() }
             } else null
 
-            // For visionOS / IOS playback, ALWAYS prefer unthrottled HLS manifest (direct IOS adaptive URLs get PO-Token throttled/403!)
-            if (!forDownload && client.preferHlsPlayback && !hlsUrl.isNullOrBlank()) {
-                if (verifyStreamUnthrottled(hlsUrl, client.userAgent, 0, isBackground, bgGen, raceCalls)) {
-                    markClientSuccess(client, (System.currentTimeMillis() - t0).coerceAtLeast(1L))
-                    return InnerTubeResolvedStream(
-                        videoId = videoId,
-                        audioUrl = hlsUrl,
-                        videoUrl = if (needVideo) (bestVideoUrl ?: hlsUrl) else null,
-                        audioMimeType = "application/x-mpegURL",
-                        audioBitrateKbps = 128,
-                        contentLengthBytes = -1L,
-                        durationMs = durMs,
-                        sourceClient = client,
-                        latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                    )
+            // For visionOS / IOS / IOS_MUSIC / IOS_PRODUCER playback, ONLY use unthrottled HLS manifest!
+            // Direct iOS adaptiveFormats URLs without a PO Token pass the 8KB probe and then return HTTP 403 at ~12-15s!
+            if (client.preferHlsPlayback) {
+                if (!forDownload && !hlsUrl.isNullOrBlank()) {
+                    if (verifyStreamUnthrottled(hlsUrl, client.userAgent, 0, isBackground, bgGen, raceCalls)) {
+                        markClientSuccess(client, (System.currentTimeMillis() - t0).coerceAtLeast(1L))
+                        return InnerTubeResolvedStream(
+                            videoId = videoId,
+                            audioUrl = hlsUrl,
+                            videoUrl = if (needVideo) (bestVideoUrl ?: hlsUrl) else null,
+                            audioMimeType = "application/x-mpegURL",
+                            audioBitrateKbps = 128,
+                            contentLengthBytes = -1L,
+                            durationMs = durMs,
+                            sourceClient = client,
+                            latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    }
                 }
+                // Reject falling through to PO-token-gated iOS progressive URLs so ANDROID_VR / TVHTML5 win cleanly!
+                if (!(isBackground && backgroundGeneration.get() != bgGen)) {
+                    markClientFail(client)
+                }
+                return null
             }
 
             if (audioCandidates.isEmpty()) {

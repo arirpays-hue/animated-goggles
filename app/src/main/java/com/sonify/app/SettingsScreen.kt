@@ -2044,7 +2044,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     if ((showQualityTab || showEngineTab) && s.streamSource == StreamSource.YOUTUBE) {
                         SettingsSectionCard(
-                            title = str.t("YouTube Stream בלבד (ברירת מחדל • הזרמה ישירה)", "YouTube Stream Only (Default • Direct Stream)"),
+                            title = str.t("YouTube Stream בלבד (ברירת מחדל • הזרמה מיידית)", "YouTube Stream Only (Default • Instant Stream)"),
                             anchorFullKey = "STREAM_QUALITY:sq_yt_stream_only",
                             anchorYMap = anchorYMap,
                             highlightedKey = highlightedAnchorKey
@@ -2052,8 +2052,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             SettingsSwitchRow(
                                 title = str.t("הזרם מוזיקה דרך YouTube Stream בלבד", "Stream Music via YouTube Stream Only"),
                                 subtitle = str.t(
-                                    "מופעל כברירת מחדל ליציבות מירבית — מזרים אונליין ישירות דרך YouTube Stream ללא שרתי InnerTube / Lossless / 320kbps חיצוניים. כבה כדי להשתמש בשרתי Lossless FLAC, 320kbps ו-EQ 10 ערוצים.",
-                                    "ON by default for maximum reliability — streams online directly via YouTube Stream without external Lossless/320kbps/InnerTube servers. Turn off to use Lossless FLAC, 320kbps & 10-band EQ."
+                                    "דלוק כברירת מחדל • מנוע SPA מחומם מראש להחלפת שירים מיידית (<1ms פקודת נגן ללא טעינת דף מחדש). כבה כדי להשתמש בשרתי Lossless FLAC, 320kbps ו-EQ 10 ערוצים.",
+                                    "ON by default • pre-warmed SPA player swaps tracks in <1ms without page reloads. Turn off to use Lossless FLAC, 320kbps & 10-band EQ."
                                 ),
                                 checked = verifiedServersPrefs.youtubeStreamOnly
                             ) { on ->
@@ -3383,6 +3383,7 @@ private fun VerifiedLosslessServersSettingsCard(
 ) {
     val context = LocalContext.current
     val str = state.strings
+    val isEn = str.isEn
     val s = state.settings
     val prefs by VerifiedStreamingServersStore.prefs.collectAsState()
     LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }

@@ -519,6 +519,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         LowEndDeviceTurboBooster.initOnAppStart(getApplication())
         PlaybackDiskManager.warmUpIndexAsync(getApplication())
         InnerTubeTurboStreamEngine.warmUpConnectionsAsync()
+        if (!loadedSettings.offlineMode && VerifiedStreamingServersStore.ensureLoaded(app).youtubeStreamOnly) {
+            val seedId = loadedRecent.firstOrNull { it.source == StreamSource.YOUTUBE && it.id.length == 11 }?.id
+                ?: loadedLiked.firstOrNull { it.source == StreamSource.YOUTUBE && it.id.length == 11 }?.id
+                ?: "jfKfPfyJRdk"
+            audioEngine.webEngine.prewarmForInstantStream(seedId)
+        }
         repo.refreshVerifiedBackupServersAsync()
         SonifyAudioLabStore.ensureLoaded(getApplication())
         SonifyStabilityStore.ensureLoaded(getApplication())

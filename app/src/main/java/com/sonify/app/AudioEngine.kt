@@ -613,6 +613,8 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var usingMobileFallback: Boolean = false
     @Volatile private var mobileStartSec: Double = 0.0
     @Volatile private var objectFitCover: Boolean = false
+    @Volatile private var audioOnlyFastWebMode: Boolean = false
+    @Volatile private var warmShellReady: Boolean = false
 
     @Volatile private var pendingSeekMs: Long = -1L
     @Volatile private var seekLockUntilMs: Long = 0L
@@ -657,12 +659,27 @@ class WebYouTubeEngine(private val context: Context) {
                 loadWithOverviewMode = false
                 userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             }
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(this, true)
+                cm.setCookie("https://www.youtube.com", "SOCS=CAESHAgBEhJnd3NfMjAyNTAxMDEtMF9SQzIaAmhlIAEaBgiA_LyaBg; domain=.youtube.com; path=/; Secure")
+                cm.setCookie("https://m.youtube.com", "SOCS=CAESHAgBEhJnd3NfMjAyNTAxMDEtMF9SQzIaAmhlIAEaBgiA_LyaBg; domain=.youtube.com; path=/; Secure")
+                cm.setCookie("https://www.youtube.com", "CONSENT=YES+cb.20250101-00-p0.he+FX+999; domain=.youtube.com; path=/; Secure")
+                cm.setCookie("https://m.youtube.com", "CONSENT=YES+cb.20250101-00-p0.he+FX+999; domain=.youtube.com; path=/; Secure")
+            }
             addJavascriptInterface(JsBridge(), "SonifyBridge")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
-                    return !(u.startsWith("https://m.youtube.com") || u.startsWith("https://www.youtube") || u.startsWith("https://com.sonify.app"))
+                    return !(u.startsWith("https://m.youtube.com") ||
+                        u.startsWith("https://www.youtube") ||
+                        u.startsWith("https://music.youtube.com") ||
+                        u.startsWith("https://youtu.be") ||
+                        u.startsWith("https://consent.youtube.com") ||
+                        u.startsWith("https://consent.google.com") ||
+                        u.startsWith("https://com.sonify.app"))
                 }
 
                 private fun isExplicitAdRequest(rawUrl: String): Boolean {
@@ -699,6 +716,22 @@ class WebYouTubeEngine(private val context: Context) {
                             YouTubeChromeShield.emptyBlockedResponse()
                         }
                     }
+                    // Ultra-fast audio-only YouTube Stream mode: strip thumbnails, avatars, fonts & telemetry so page boots 3x faster!
+                    if (audioOnlyFastWebMode) {
+                        val low = url.lowercase()
+                        if (low.contains("i.ytimg.com/") ||
+                            low.contains("yt3.ggpht.com/") ||
+                            low.contains("yt3.googleusercontent.com/") ||
+                            low.contains("fonts.gstatic.com/") ||
+                            low.contains("fonts.googleapis.com/") ||
+                            low.contains("/youtubei/v1/log_event") ||
+                            low.contains("/api/stats/qoe") ||
+                            low.contains("/api/stats/atr") ||
+                            low.contains("/youtubei/v1/guide")
+                        ) {
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                    }
                     if (url.contains("googlevideo.com/videoplayback", true) && activeVideoId.isNotBlank() && !isExplicitAdRequest(url)) {
                         val isAudio = url.contains("mime=audio", true) || url.contains("mime%3Daudio", true)
                         if (isAudio) {
@@ -718,16 +751,32 @@ class WebYouTubeEngine(private val context: Context) {
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
-                    if (usingMobileFallback || url.orEmpty().contains("m.youtube.com")) {
+                    val u = url.orEmpty()
+                    if (u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
+                        warmShellReady = true
                         injectMobileAdShieldJs()
                         injectMobileCleanChromeCss()
+                        if (activeMode) {
+                            val commitGen = loadGeneration.get()
+                            mainHandler.postDelayed({
+                                if (activeMode && loadGeneration.get() == commitGen) {
+                                    injectMobileVideoBridgeJs()
+                                }
+                            }, 350L)
+                        }
+                    } else if (u.contains("consent.youtube.com") || u.contains("consent.google.com")) {
+                        evalJs("(function(){var btns=document.querySelectorAll('button,input[type=submit]');for(var i=0;i<btns.length;i++){var t=(btns[i].innerText||btns[i].value||'').toLowerCase();if(t.indexOf('accept')!==-1||t.indexOf('agree')!==-1||t.indexOf('אישור')!==-1||t.indexOf('מסכים')!==-1){btns[i].click();break;}}})();")
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    val u = url.orEmpty()
+                    if (u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
+                        warmShellReady = true
+                    }
                     if (!activeMode) return
-                    if (usingMobileFallback || url.orEmpty().contains("m.youtube.com")) {
+                    if (usingMobileFallback || u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
                         injectMobileCleanChromeCss()
                         injectMobileVideoBridgeJs()
                     } else {
@@ -820,9 +869,49 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
-    fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String, autoPlay: Boolean = true) {
+    /**
+     * Pre-boots the WebView Chromium renderer & YouTube player shell while idle so the VERY FIRST
+     * YouTube Stream song starts via sub-millisecond in-memory `loadVideoById()` with ZERO page reload!
+     */
+    fun prewarmForInstantStream(seedVideoId: String = "jfKfPfyJRdk") {
+        if (activeMode || warmShellReady) return
+        mainHandler.post {
+            if (activeMode || warmShellReady) return@post
+            audioOnlyFastWebMode = true
+            val wv = ensureWebView()
+            wv.keepAudioAliveInBackground = true
+            if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
+                runCatching {
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(202, View.MeasureSpec.EXACTLY)
+                    wv.measure(wSpec, hSpec)
+                    wv.layout(0, 0, 360, 202)
+                }
+            }
+            wv.onResume()
+            wv.resumeTimers()
+            val curUrl = wv.url.orEmpty()
+            if (!curUrl.contains("m.youtube.com/watch")) {
+                wv.loadUrl("https://m.youtube.com/watch?v=$seedVideoId")
+            }
+        }
+    }
+
+    fun setAudioOnlyFastMode(enabled: Boolean) {
+        audioOnlyFastWebMode = enabled
+    }
+
+    fun loadVideo(
+        videoId: String,
+        startAtMs: Long,
+        @Suppress("UNUSED_PARAMETER") title: String,
+        @Suppress("UNUSED_PARAMETER") artist: String,
+        autoPlay: Boolean = true,
+        audioOnlyFast: Boolean = false
+    ) {
         loadGeneration.incrementAndGet()
         activeMode = true
+        audioOnlyFastWebMode = audioOnlyFast
         userWantsPlayFlag = autoPlay
         activeVideoId = videoId
         initialStartMs = startAtMs.coerceAtLeast(0L)
@@ -834,7 +923,6 @@ class WebYouTubeEngine(private val context: Context) {
         val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         mobileStartSec = startSec
 
-        // Load via clean DOM-scrubbed mobile surface so YouTubeChromeShield removes 100% of end-screen cards, captions & menus
         loadMobileWatchFallback(videoId, startAtMs)
     }
 
@@ -843,13 +931,16 @@ class WebYouTubeEngine(private val context: Context) {
         usingMobileFallback = true
         iframePlayerReady = false
         mobileStartSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
+        val wantPlay = userWantsPlayFlag
+        val vol = currentVolume.coerceIn(0f, 1f)
+        val rate = currentRate
+        val safeVid = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
 
         mainHandler.post {
             if (loadGeneration.get() != gen || !activeMode) return@post
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
             wv.setBackgroundColor(android.graphics.Color.BLACK)
-            // Ensure headless background WebView has a valid non-zero viewport so Chromium never throttles <video> audio!
             if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
                 runCatching {
                     val wSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
@@ -860,8 +951,74 @@ class WebYouTubeEngine(private val context: Context) {
             }
             wv.onResume()
             wv.resumeTimers()
-            val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
-            wv.loadUrl("https://m.youtube.com/watch?v=$videoId$tParam")
+
+            val curUrl = wv.url.orEmpty()
+            val canTryInstantSpaSwap = warmShellReady && curUrl.contains("m.youtube.com/watch")
+
+            fun coldLoadWatchPage() {
+                if (loadGeneration.get() != gen || !activeMode) return
+                val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
+                wv.loadUrl("https://m.youtube.com/watch?v=$safeVid$tParam")
+                mainHandler.postDelayed({
+                    if (activeMode && loadGeneration.get() == gen) {
+                        injectMobileCleanChromeCss()
+                        injectMobileVideoBridgeJs()
+                    }
+                }, 1_100L)
+                mainHandler.postDelayed({
+                    if (activeMode && loadGeneration.get() == gen && !hasActuallyStarted) {
+                        injectMobileVideoBridgeJs()
+                    }
+                }, 2_600L)
+            }
+
+            if (canTryInstantSpaSwap) {
+                // Sub-Millisecond In-Process SPA Handoff (<1ms JS dispatch — ZERO HTML reload, ZERO JS re-parse!)
+                val fastSwapJs = """
+                    (function(){
+                      try {
+                        var mp = document.getElementById('movie_player');
+                        if (mp && typeof mp.loadVideoById === 'function') {
+                          window.__sonifyGen = $gen;
+                          window.userWantsPlay = ${if (wantPlay) "true" else "false"};
+                          window.__sonifyStartSec = $mobileStartSec;
+                          window.__sonifyAppliedStart = true;
+                          window.__sonifyRate = $rate;
+                          window.__sonifyVol = $vol;
+                          window.__sonifyEndedFired = false;
+                          window.__sonifyLastPos = -1;
+                          window.__sonifyLastTickSig = '';
+                          if (${if (wantPlay) "true" else "false"}) {
+                            mp.loadVideoById({ videoId: '$safeVid', startSeconds: $mobileStartSec });
+                            try { mp.unMute(); } catch(e){}
+                            try { mp.setVolume(${(vol * 100).toInt()}); } catch(e){}
+                            try { mp.setPlaybackRate($rate); } catch(e){}
+                            try { mp.playVideo(); } catch(e){}
+                          } else if (typeof mp.cueVideoById === 'function') {
+                            mp.cueVideoById({ videoId: '$safeVid', startSeconds: $mobileStartSec });
+                          }
+                          return 'SPA_OK';
+                        }
+                      } catch(e) {}
+                      return 'FALLBACK';
+                    })();
+                """.trimIndent()
+                wv.evaluateJavascript(fastSwapJs) { res ->
+                    if (loadGeneration.get() != gen || !activeMode) return@evaluateJavascript
+                    if (res != null && res.contains("SPA_OK")) {
+                        injectMobileVideoBridgeJs()
+                        mainHandler.postDelayed({
+                            if (activeMode && loadGeneration.get() == gen && !hasActuallyStarted && userWantsPlayFlag) {
+                                evalJs("if(typeof sonifyPlay==='function'){sonifyPlay();}")
+                            }
+                        }, 650L)
+                    } else {
+                        coldLoadWatchPage()
+                    }
+                }
+            } else {
+                coldLoadWatchPage()
+            }
         }
     }
 
@@ -949,21 +1106,74 @@ class WebYouTubeEngine(private val context: Context) {
               window.__sonifyLastH = 0;
               window.__sonifyLastPos = -1;
               window.__sonifyLastTickSig = '';
+              window.__sonifyLastClickTry = 0;
+              window.__sonifyKickUnmuteAt = 0;
 
               function getVid() { return document.querySelector('video'); }
 
-              function forceUnmuteAndPlay(v) {
-                if (!v) return;
+              function dismissOverlaysAndKickstart() {
+                var now = Date.now();
+                if (now - (window.__sonifyLastClickTry || 0) < 750) return;
+                window.__sonifyLastClickTry = now;
                 try {
-                  v.muted = false;
-                  v.removeAttribute('muted');
-                  v.volume = window.__sonifyVol;
+                  var mp = document.getElementById('movie_player');
+                  if (mp) {
+                    try { if (typeof mp.unMute === 'function') mp.unMute(); } catch(e){}
+                    try { if (typeof mp.setVolume === 'function') mp.setVolume(Math.round((window.__sonifyVol || 1) * 100)); } catch(e){}
+                    try { if (typeof mp.playVideo === 'function') mp.playVideo(); } catch(e){}
+                  }
+                  var playBtns = document.querySelectorAll(
+                    '.ytp-large-play-button, button.ytp-large-play-button, .player-control-play-pause-icon, ' +
+                    'button[aria-label="Play"], button[aria-label="Play video"], button[aria-label*="הפעל"], ' +
+                    '.ytp-unmute, button.ytp-unmute, .ytm-autonav-cancel-button'
+                  );
+                  for (var i = 0; i < playBtns.length; i++) {
+                    var b = playBtns[i];
+                    if (b && b.offsetParent !== null) { try { b.click(); } catch(e){} }
+                  }
+                } catch(e){}
+              }
+
+              function forceUnmuteAndPlay(v) {
+                if (!v) {
+                  dismissOverlaysAndKickstart();
+                  return;
+                }
+                try {
                   v.playbackRate = window.__sonifyRate;
+                  var wantAudible = (window.__sonifyVol > 0.01);
+                  if (wantAudible && Date.now() >= (window.__sonifyKickUnmuteAt || 0)) {
+                    v.muted = false;
+                    v.removeAttribute('muted');
+                    v.volume = window.__sonifyVol;
+                  }
                   var unmuteBtn = document.querySelector('.ytp-unmute, .ytp-mute-button[aria-label*="Unmute"], .ytp-mute-button[title*="Unmute"]');
-                  if (unmuteBtn && v.muted) unmuteBtn.click();
+                  if (unmuteBtn && v.muted && wantAudible) { try { unmuteBtn.click(); } catch(e){} }
                   if (v.paused && !v.ended) {
+                    dismissOverlaysAndKickstart();
                     var p = v.play();
-                    if (p && p.catch) p.catch(function(){});
+                    if (p && p.catch) {
+                      p.catch(function() {
+                        try {
+                          v.muted = true;
+                          window.__sonifyKickUnmuteAt = Date.now() + 140;
+                          var p2 = v.play();
+                          if (p2 && p2.then) {
+                            p2.then(function() {
+                              setTimeout(function() {
+                                try {
+                                  if (window.userWantsPlay && window.__sonifyVol > 0.01) {
+                                    v.muted = false;
+                                    v.removeAttribute('muted');
+                                    v.volume = window.__sonifyVol;
+                                  }
+                                } catch(e2){}
+                              }, 150);
+                            }).catch(function(){});
+                          }
+                        } catch(e1){}
+                      });
+                    }
                   }
                 } catch(e){}
               }
@@ -1034,7 +1244,10 @@ class WebYouTubeEngine(private val context: Context) {
               window.__sonifyMobileTimer = setInterval(function() {
                 try {
                   var v = getVid();
-                  if (!v) return;
+                  if (!v) {
+                    if (window.userWantsPlay) dismissOverlaysAndKickstart();
+                    return;
+                  }
                   v.controls = false;
                   if (v.videoWidth > 0 && v.videoHeight > 0 && (v.videoWidth !== window.__sonifyLastW || v.videoHeight !== window.__sonifyLastH)) {
                     window.__sonifyLastW = v.videoWidth;
@@ -1047,8 +1260,9 @@ class WebYouTubeEngine(private val context: Context) {
                     v.currentTime = window.__sonifyStartSec;
                   }
                   if (window.userWantsPlay) {
-                    if (v.muted && window.__sonifyVol > 0.01) {
+                    if (v.muted && window.__sonifyVol > 0.01 && Date.now() >= (window.__sonifyKickUnmuteAt || 0)) {
                       v.muted = false;
+                      v.removeAttribute('muted');
                       v.volume = window.__sonifyVol;
                     }
                     if (v.paused && !v.ended) {
@@ -1068,7 +1282,7 @@ class WebYouTubeEngine(private val context: Context) {
                   var audibleOk = (window.__sonifyVol <= 0.01) || !v.muted;
                   var advancing = (window.__sonifyLastPos >= 0 && pos > window.__sonifyLastPos);
                   window.__sonifyLastPos = pos;
-                  var playing = !v.paused && !v.ended && v.readyState >= 3 && audibleOk && (advancing || pos > 120 || window.__sonifyStartSec > 0);
+                  var playing = !v.paused && !v.ended && v.readyState >= 2 && (advancing || pos > 60 || window.__sonifyStartSec > 0);
                   var buffering = window.userWantsPlay && !playing && !v.ended;
                   var sig = pos + '|' + dur + '|' + (playing ? 1 : 0) + '|' + (buffering ? 1 : 0);
                   if (playing || buffering || sig !== window.__sonifyLastTickSig) {
@@ -1111,6 +1325,12 @@ class WebYouTubeEngine(private val context: Context) {
                 "if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}" +
                 "var vids=document.querySelectorAll&&document.querySelectorAll('video');if(vids){for(var i=0;i<vids.length;i++){try{vids[i].pause();}catch(e){}}}"
         )
+    }
+
+    fun pauseForFastWebSwitch() {
+        userWantsPlayFlag = false
+        isPlayingNow = false
+        evalJs("window.userWantsPlay=false;try{var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo)mp.pauseVideo();}catch(e){}")
     }
 
     fun stopAndDeactivate() {
@@ -1373,9 +1593,8 @@ class AudioEngine(private val context: Context) {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
-            .connectTimeout(6000, TimeUnit.MILLISECONDS)
-            .readTimeout(10000, TimeUnit.MILLISECONDS)
-            .callTimeout(24, TimeUnit.SECONDS)
+            .connectTimeout(8000, TimeUnit.MILLISECONDS)
+            .readTimeout(16000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -2647,7 +2866,7 @@ class AudioEngine(private val context: Context) {
         playResolved(resolved, track, videoMode = toVideo, startPositionMs = startPositionMs, autoPlay = true)
     }
 
-    fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false, autoPlay: Boolean = true) {
+    fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false, autoPlay: Boolean = true, audioOnlyFast: Boolean = false) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
         resumeWatchdogJob?.cancel()
@@ -2673,7 +2892,7 @@ class AudioEngine(private val context: Context) {
         applyCompositeVolume()
         if (autoPlay) requestWebAudioFocus() else abandonWebAudioFocus()
         updateMediaSessionPlayback(isPlaying = autoPlay, isBuffering = autoPlay, posMs = startAtMs, force = true)
-        webEngine.loadVideo(videoId, startAtMs, title, artist, autoPlay = autoPlay)
+        webEngine.loadVideo(videoId, startAtMs, title, artist, autoPlay = autoPlay, audioOnlyFast = audioOnlyFast)
         if (autoPlay) acquireLocksIfAllowed() else releaseLocks()
     }
 

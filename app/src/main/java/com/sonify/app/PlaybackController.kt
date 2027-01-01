@@ -961,7 +961,10 @@ fun AppViewModel.playTrack(
         // Zero-teardown Audio -> Audio switching: only full-stop when exiting WebView or Video Mode!
         // For cold Audio -> Audio switches, pause cleanly without destroying AudioTrack/decoder/WifiLock!
         if (prevTrack != null && prevTrack.id != track.id) {
-            if (state.isUsingWebEngine || state.isVideoMode) {
+            val stayingInWebStream = state.isUsingWebEngine && ytStreamOnlyMode && cachedStream == null && !isOfflineReady && !state.isVideoMode
+            if (stayingInWebStream) {
+                audioEngine.webEngine.pauseForFastWebSwitch()
+            } else if (state.isUsingWebEngine || state.isVideoMode) {
                 audioEngine.stopImmediately()
             } else if (cachedStream == null) {
                 audioEngine.pauseForTrackSwitch()
@@ -1233,7 +1236,38 @@ fun AppViewModel.playTrack(
         // Go straight to clip's own video+audio stream without starting a conflicting audio-only stream first
         toggleVideoClipMode()
     } else if (useWebDirect) {
-        audioEngine.playViaWebEngine(track.id, effectiveStartMs, track.title, track.artist, objectFitCover = isSamplePreview, autoPlay = autoPlay)
+        audioEngine.playViaWebEngine(
+            videoId = track.id,
+            startAtMs = effectiveStartMs,
+            title = track.title,
+            artist = track.artist,
+            objectFitCover = isSamplePreview,
+            autoPlay = autoPlay,
+            audioOnlyFast = !isSamplePreview && !shouldAutoVideo
+        )
+        if (autoPlay && !isSamplePreview && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+            val expectedPos = effectiveStartMs
+            activeStartupStallWatchdogJob = viewModelScope.launch {
+                delay(2_200L)
+                val st1 = _uiState.value
+                if (st1.currentTrack?.id == track.id && st1.isUsingWebEngine && audioEngine.isPlaybackDesired() && !audioEngine.isActuallyPlaying()) {
+                    audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
+                    audioEngine.webEngine.play()
+                }
+                delay(3_300L)
+                val st2 = _uiState.value
+                val webStillFrozen = st2.currentTrack?.id == track.id &&
+                    st2.isUsingWebEngine &&
+                    !st2.isVideoMode &&
+                    audioEngine.isPlaybackDesired() &&
+                    !audioEngine.isActuallyPlaying() &&
+                    kotlin.math.abs(st2.positionMs - expectedPos) < 500L
+                if (webStillFrozen) {
+                    _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
+                    resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true)
+                }
+            }
+        }
     } else if (cachedStream != null) {
         audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = effectiveStartMs, autoPlay = autoPlay)
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
@@ -1247,7 +1281,6 @@ fun AppViewModel.playTrack(
                     else -> 4_500L
                 }
                 delay(baseWaitMs)
-                // If bytes are actively downloading into the buffer, grant one extra grace window instead of killing a healthy high-quality stream!
                 if (!audioEngine.isActuallyPlaying() &&
                     (audioEngine.getCurrentBufferedPositionMs() > startBufMs + 1_000L || audioEngine.getBufferedAheadMs() >= 1_200L)
                 ) {
@@ -1521,7 +1554,6 @@ internal fun AppViewModel.resolveAndStartTrack(
                     else -> 4_500L
                 }
                 delay(baseWaitMs)
-                // Never kill a healthy high-quality / Lossless stream while it is actively filling its initial buffer!
                 if (!audioEngine.isActuallyPlaying() &&
                     (audioEngine.getCurrentBufferedPositionMs() > startBufMs + 1_000L || audioEngine.getBufferedAheadMs() >= 1_200L)
                 ) {
