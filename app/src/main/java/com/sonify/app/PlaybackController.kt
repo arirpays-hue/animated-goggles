@@ -1248,13 +1248,13 @@ fun AppViewModel.playTrack(
         if (autoPlay && !isSamplePreview && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(2_200L)
+                delay(2_000L)
                 val st1 = _uiState.value
                 if (st1.currentTrack?.id == track.id && st1.isUsingWebEngine && audioEngine.isPlaybackDesired() && !audioEngine.isActuallyPlaying()) {
                     audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
                     audioEngine.webEngine.play()
                 }
-                delay(3_300L)
+                delay(2_800L)
                 val st2 = _uiState.value
                 val webStillFrozen = st2.currentTrack?.id == track.id &&
                     st2.isUsingWebEngine &&
@@ -1263,6 +1263,7 @@ fun AppViewModel.playTrack(
                     !audioEngine.isActuallyPlaying() &&
                     kotlin.math.abs(st2.positionMs - expectedPos) < 500L
                 if (webStillFrozen) {
+                    audioEngine.webEngine.stopAndDeactivate()
                     _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
                     resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true, skipWebFallback = true)
                 }

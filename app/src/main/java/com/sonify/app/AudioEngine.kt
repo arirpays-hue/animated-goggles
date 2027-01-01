@@ -11,8 +11,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
 import android.media.AudioDeviceInfo
-import android.media.AudioAttributes as PlatformAudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaDescription
 import android.media.MediaMetadata as PlatformMediaMetadata
@@ -614,10 +612,7 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var mobileStartSec: Double = 0.0
     @Volatile private var objectFitCover: Boolean = false
     @Volatile private var audioOnlyFastWebMode: Boolean = false
-    @Volatile private var iframeShellLoaded: Boolean = false
-    @Volatile private var pendingIframeVideoId: String? = null
-    @Volatile private var pendingIframeStartSec: Double = 0.0
-    @Volatile private var pendingIframeAutoPlay: Boolean = true
+    @Volatile private var rendererPrewarmed: Boolean = false
 
     @Volatile private var pendingSeekMs: Long = -1L
     @Volatile private var seekLockUntilMs: Long = 0L
@@ -719,18 +714,14 @@ class WebYouTubeEngine(private val context: Context) {
                             YouTubeChromeShield.emptyBlockedResponse()
                         }
                     }
-                    // Ultra-fast audio-only YouTube Stream mode: strip thumbnails, avatars, fonts & telemetry so page boots 3x faster!
+                    // Fast audio-only YouTube Stream mode: skip heavy thumbnails, avatars & webfonts without touching API JSON!
                     if (audioOnlyFastWebMode) {
                         val low = url.lowercase()
                         if (low.contains("i.ytimg.com/") ||
                             low.contains("yt3.ggpht.com/") ||
                             low.contains("yt3.googleusercontent.com/") ||
                             low.contains("fonts.gstatic.com/") ||
-                            low.contains("fonts.googleapis.com/") ||
-                            low.contains("/youtubei/v1/log_event") ||
-                            low.contains("/api/stats/qoe") ||
-                            low.contains("/api/stats/atr") ||
-                            low.contains("/youtubei/v1/guide")
+                            low.contains("fonts.googleapis.com/")
                         ) {
                             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         }
@@ -868,176 +859,15 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
-    private fun buildInstantIframeShellHtml(): String = """
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-          <style>
-            html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}
-          </style>
-        </head>
-        <body>
-          <div id="player"></div>
-          <script>
-            try {
-              Object.defineProperty(document,'hidden',{configurable:true,get:function(){return false;}});
-              Object.defineProperty(document,'webkitHidden',{configurable:true,get:function(){return false;}});
-              Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});
-              document.hasFocus = function(){ return true; };
-              document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);
-            } catch(e){}
-            window.ytPlayer = null;
-            window.__sonifyIframeReady = false;
-            window.__sonifyPendingCmd = null;
-            window.userWantsPlay = false;
-            window.__sonifyRate = 1.0;
-            window.__sonifyVol = 1.0;
-            window.__sonifyEndedFired = false;
-
-            window.sonifyIframeLoad = function(vid, startSec, autoPlay, rate, vol) {
-              window.userWantsPlay = !!autoPlay;
-              window.__sonifyRate = rate || 1.0;
-              window.__sonifyVol = (typeof vol === 'number') ? vol : 1.0;
-              window.__sonifyEndedFired = false;
-              if (!window.__sonifyIframeReady || !window.ytPlayer) {
-                window.__sonifyPendingCmd = { vid: vid, startSec: startSec || 0, autoPlay: !!autoPlay };
-                return;
-              }
-              try {
-                if (autoPlay) {
-                  window.ytPlayer.loadVideoById({ videoId: vid, startSeconds: startSec || 0, suggestedQuality: 'small' });
-                  window.ytPlayer.unMute();
-                  window.ytPlayer.setVolume(Math.round(window.__sonifyVol * 100));
-                  window.ytPlayer.setPlaybackRate(window.__sonifyRate);
-                  window.ytPlayer.playVideo();
-                } else {
-                  window.ytPlayer.cueVideoById({ videoId: vid, startSeconds: startSec || 0 });
-                }
-              } catch(e) {
-                SonifyBridge.onPlayerError(999);
-              }
-            };
-
-            window.sonifyPlay = function() {
-              window.userWantsPlay = true;
-              if (window.ytPlayer && window.ytPlayer.playVideo) {
-                try {
-                  window.ytPlayer.unMute();
-                  window.ytPlayer.setVolume(Math.round((window.__sonifyVol || 1) * 100));
-                  window.ytPlayer.playVideo();
-                } catch(e){}
-              }
-            };
-            window.sonifyPause = function() {
-              window.userWantsPlay = false;
-              if (window.ytPlayer && window.ytPlayer.pauseVideo) {
-                try { window.ytPlayer.pauseVideo(); } catch(e){}
-              }
-            };
-            window.sonifySeek = function(sec) {
-              if (window.ytPlayer && window.ytPlayer.seekTo) {
-                try { window.ytPlayer.seekTo(Math.max(0, sec), true); } catch(e){}
-              }
-            };
-            window.sonifySetRate = function(r) {
-              window.__sonifyRate = r;
-              if (window.ytPlayer && window.ytPlayer.setPlaybackRate) {
-                try { window.ytPlayer.setPlaybackRate(r); } catch(e){}
-              }
-            };
-            window.sonifySetVol = function(v) {
-              window.__sonifyVol = v;
-              if (window.ytPlayer && window.ytPlayer.setVolume) {
-                try {
-                  if (v <= 0.001) window.ytPlayer.mute();
-                  else { window.ytPlayer.unMute(); window.ytPlayer.setVolume(Math.round(v * 100)); }
-                } catch(e){}
-              }
-            };
-
-            function startIframeTicker() {
-              if (window.__sonifyIframeTick) clearInterval(window.__sonifyIframeTick);
-              window.__sonifyIframeTick = setInterval(function() {
-                try {
-                  if (!window.ytPlayer || typeof window.ytPlayer.getPlayerState !== 'function') return;
-                  var st = window.ytPlayer.getPlayerState();
-                  var pos = Math.floor((window.ytPlayer.getCurrentTime() || 0) * 1000);
-                  var dur = Math.floor((window.ytPlayer.getDuration() || 0) * 1000);
-                  var playing = (st === 1);
-                  var buffering = (st === 3) || (window.userWantsPlay && st !== 1 && st !== 0 && st !== 2);
-                  if (window.userWantsPlay && (st === 2 || st === 5 || st === -1)) {
-                    try { window.ytPlayer.unMute(); window.ytPlayer.playVideo(); } catch(e){}
-                  }
-                  if (st === 0 && !window.__sonifyEndedFired) {
-                    window.__sonifyEndedFired = true;
-                    SonifyBridge.onTrackEnded();
-                  } else if (st !== 0) {
-                    window.__sonifyEndedFired = false;
-                  }
-                  SonifyBridge.onTick(pos, dur, playing, buffering);
-                } catch(e){}
-              }, 200);
-            }
-
-            function onYouTubeIframeAPIReady() {
-              try {
-                window.ytPlayer = new YT.Player('player', {
-                  width: '100%',
-                  height: '100%',
-                  playerVars: {
-                    autoplay: 1,
-                    controls: 0,
-                    disablekb: 1,
-                    fs: 0,
-                    modestbranding: 1,
-                    playsinline: 1,
-                    rel: 0,
-                    origin: 'https://www.youtube.com'
-                  },
-                  events: {
-                    onReady: function() {
-                      window.__sonifyIframeReady = true;
-                      SonifyBridge.onPlayerReady();
-                      startIframeTicker();
-                      if (window.__sonifyPendingCmd) {
-                        var cmd = window.__sonifyPendingCmd;
-                        window.__sonifyPendingCmd = null;
-                        window.sonifyIframeLoad(cmd.vid, cmd.startSec, cmd.autoPlay, window.__sonifyRate, window.__sonifyVol);
-                      }
-                    },
-                    onStateChange: function(ev) {
-                      if (ev && ev.data === 0 && !window.__sonifyEndedFired) {
-                        window.__sonifyEndedFired = true;
-                        SonifyBridge.onTrackEnded();
-                      }
-                    },
-                    onError: function(ev) {
-                      SonifyBridge.onPlayerError(ev ? (ev.data || 150) : 150);
-                    }
-                  }
-                });
-              } catch(e) {
-                SonifyBridge.onPlayerError(998);
-              }
-            }
-          </script>
-          <script src="https://www.youtube.com/iframe_api" async></script>
-        </body>
-        </html>
-    """.trimIndent()
-
     /**
-     * Pre-boots the ultra-lightweight official YouTube IFrame API shell in idle mode (0 audio/video downloaded!).
-     * Once booted, EVERY song switches via `ytPlayer.loadVideoById()` in <1ms with ZERO page reload!
+     * Pre-boots the WebView Chromium renderer & warms DNS/TLS to m.youtube.com while idle
+     * (0 audio/video bytes downloaded, zero broken IFrame embeds!).
      */
     fun prewarmForInstantStream() {
-        if (activeMode || iframeShellLoaded) return
+        if (activeMode || rendererPrewarmed) return
+        rendererPrewarmed = true
         mainHandler.post {
-            if (activeMode || iframeShellLoaded) return@post
-            audioOnlyFastWebMode = true
-            usingMobileFallback = false
-            iframeShellLoaded = true
+            if (activeMode) return@post
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
             if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
@@ -1050,7 +880,9 @@ class WebYouTubeEngine(private val context: Context) {
             }
             wv.onResume()
             wv.resumeTimers()
-            wv.loadDataWithBaseURL("https://www.youtube.com", buildInstantIframeShellHtml(), "text/html", "UTF-8", null)
+            if (wv.url.isNullOrBlank()) {
+                wv.loadUrl("https://m.youtube.com/generate_204")
+            }
         }
     }
 
@@ -1066,7 +898,7 @@ class WebYouTubeEngine(private val context: Context) {
         autoPlay: Boolean = true,
         audioOnlyFast: Boolean = false
     ) {
-        val gen = loadGeneration.incrementAndGet()
+        loadGeneration.incrementAndGet()
         activeMode = true
         audioOnlyFastWebMode = audioOnlyFast
         userWantsPlayFlag = autoPlay
@@ -1080,66 +912,14 @@ class WebYouTubeEngine(private val context: Context) {
         val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         mobileStartSec = startSec
 
-        if (audioOnlyFast) {
-            loadViaInstantIframePlayer(videoId, startAtMs, gen)
-        } else {
-            loadMobileWatchFallback(videoId, startAtMs)
-        }
-    }
-
-    private fun loadViaInstantIframePlayer(videoId: String, startAtMs: Long, gen: Int) {
-        val safeVid = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
-        val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
-        val wantPlay = userWantsPlayFlag
-        val rate = currentRate
-        val vol = currentVolume.coerceIn(0f, 1f)
-        usingMobileFallback = false
-        pendingIframeVideoId = safeVid
-        pendingIframeStartSec = startSec
-        pendingIframeAutoPlay = wantPlay
-
-        mainHandler.post {
-            if (loadGeneration.get() != gen || !activeMode) return@post
-            val wv = ensureWebView()
-            wv.keepAudioAliveInBackground = true
-            wv.setBackgroundColor(android.graphics.Color.BLACK)
-            if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
-                runCatching {
-                    val wSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
-                    val hSpec = View.MeasureSpec.makeMeasureSpec(202, View.MeasureSpec.EXACTLY)
-                    wv.measure(wSpec, hSpec)
-                    wv.layout(0, 0, 360, 202)
-                }
-            }
-            wv.onResume()
-            wv.resumeTimers()
-
-            if (iframePlayerReady && iframeShellLoaded) {
-                // Sub-millisecond official YouTube IFrame API switch (<1ms JS dispatch, ZERO page reload!)
-                pendingIframeVideoId = null
-                wv.evaluateJavascript("if(typeof sonifyIframeLoad==='function'){sonifyIframeLoad('$safeVid',$startSec,${if (wantPlay) "true" else "false"},$rate,$vol);}", null)
-            } else {
-                if (!iframeShellLoaded) {
-                    iframeShellLoaded = true
-                    wv.loadDataWithBaseURL("https://www.youtube.com", buildInstantIframeShellHtml(), "text/html", "UTF-8", null)
-                }
-                // If IFrame shell doesn't become ready within 1.8s, fall back cleanly to m.youtube.com!
-                mainHandler.postDelayed({
-                    if (activeMode && loadGeneration.get() == gen && !iframePlayerReady && !usingMobileFallback) {
-                        iframeShellLoaded = false
-                        loadMobileWatchFallback(safeVid, startAtMs)
-                    }
-                }, 1_800L)
-            }
-        }
+        // Always load directly on m.youtube.com (bypasses YouTube IFrame Error 150/153 restrictions on music tracks!)
+        loadMobileWatchFallback(videoId, startAtMs)
     }
 
     private fun loadMobileWatchFallback(videoId: String, startAtMs: Long) {
         val gen = loadGeneration.get()
         usingMobileFallback = true
         iframePlayerReady = false
-        iframeShellLoaded = false
-        pendingIframeVideoId = null
         mobileStartSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         val safeVid = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
 
@@ -1165,12 +945,12 @@ class WebYouTubeEngine(private val context: Context) {
                     injectMobileCleanChromeCss()
                     injectMobileVideoBridgeJs()
                 }
-            }, 1_100L)
+            }, 900L)
             mainHandler.postDelayed({
                 if (activeMode && usingMobileFallback && loadGeneration.get() == gen && !hasActuallyStarted) {
                     injectMobileVideoBridgeJs()
                 }
-            }, 2_400L)
+            }, 2_000L)
         }
     }
 
@@ -1502,21 +1282,22 @@ class WebYouTubeEngine(private val context: Context) {
         pendingSeekMs = -1L
         seekLockUntilMs = 0L
         if (!wasActive) return
-        mainHandler.post {
-            if (loadGeneration.get() != gen) return@post
-            webView?.let { wv ->
-                wv.keepAudioAliveInBackground = false
-                runCatching { wv.stopLoading() }
-                evalJs(
-                    "window.userWantsPlay=false;" +
+        val doStop = {
+            if (loadGeneration.get() == gen) {
+                webView?.let { wv ->
+                    wv.keepAudioAliveInBackground = false
+                    runCatching { wv.stopLoading() }
+                    val stopJs = "window.userWantsPlay=false;" +
                         "if(window.__sonifyMobileTimer){clearInterval(window.__sonifyMobileTimer);window.__sonifyMobileTimer=null;}" +
                         YouTubeChromeShield.buildCleanupShieldJs() +
                         "if(typeof sonifyPause==='function'){try{sonifyPause();}catch(e){}}" +
                         "if(typeof ytPlayer!=='undefined'&&ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}" +
                         "var vids=document.querySelectorAll&&document.querySelectorAll('video');if(vids){for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].pause();}catch(e){}}}"
-                )
+                    runCatching { wv.evaluateJavascript(stopJs, null) }
+                }
             }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) doStop() else mainHandler.post(doStop)
     }
 
     fun seekTo(ms: Long) {
@@ -1549,13 +1330,6 @@ class WebYouTubeEngine(private val context: Context) {
         @JavascriptInterface
         fun onPlayerReady() {
             iframePlayerReady = true
-            val pVid = pendingIframeVideoId
-            if (activeMode && !usingMobileFallback && !pVid.isNullOrBlank()) {
-                val pSec = pendingIframeStartSec
-                val pAuto = pendingIframeAutoPlay
-                pendingIframeVideoId = null
-                evalJs("if(typeof sonifyIframeLoad==='function'){sonifyIframeLoad('$pVid',$pSec,${if (pAuto) "true" else "false"},$currentRate,${currentVolume.coerceIn(0f, 1f)});}")
-            }
         }
 
         @JavascriptInterface
@@ -1674,66 +1448,6 @@ class AudioEngine(private val context: Context) {
     @Volatile private var ttsInitializing = false
     @Volatile private var pendingTtsAnnouncement: Pair<String, Boolean>? = null
     private var mediaSession: MediaSession? = null
-    private var webAudioFocusRequest: AudioFocusRequest? = null
-    private val webAudioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (!webEngine.isActive()) return@OnAudioFocusChangeListener
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                mainHandler.post { setPlaying(false) }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                mainHandler.post {
-                    if (webEngine.isPlaying()) webEngine.pause()
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                mainHandler.post { webEngine.setVolume(0.25f) }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                mainHandler.post {
-                    applyCompositeVolume()
-                    if (desiredPlayState && webEngine.isActive()) webEngine.play()
-                }
-            }
-        }
-    }
-
-    private fun requestWebAudioFocus() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = webAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        PlatformAudioAttributes.Builder()
-                            .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
-                            .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAcceptsDelayedFocusGain(true)
-                    .setOnAudioFocusChangeListener(webAudioFocusListener, mainHandler)
-                    .build()
-                    .also { webAudioFocusRequest = it }
-                audioManager.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
-                    webAudioFocusListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        }
-    }
-
-    private fun abandonWebAudioFocus() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                webAudioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(webAudioFocusListener)
-            }
-        }
-    }
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -1826,7 +1540,7 @@ class AudioEngine(private val context: Context) {
                     lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                 }
                 val now = System.currentTimeMillis()
-                val effectivePlaying = if (!playing && desiredPlayState && now < desiredPlayGraceUntilMs) true else playing
+                val effectivePlaying = if (!playing && desiredPlayState && (buffering || now < desiredPlayGraceUntilMs)) true else playing
                 if (playing && !buffering) {
                     desiredPlayGraceUntilMs = 0L
                     hasAudioStartedForCurrentItem = true
@@ -1997,7 +1711,6 @@ class AudioEngine(private val context: Context) {
         lastWebPlaying = false
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
-            abandonWebAudioFocus()
         }
         runCatching {
             player.playWhenReady = false
@@ -2872,7 +2585,6 @@ class AudioEngine(private val context: Context) {
         fadeInJob?.cancel()
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
-            abandonWebAudioFocus()
         }
         // Cleanly reset decoder & A/V sync clock when transitioning between Audio-Only <-> Video Clip mode
         // (Audio -> Audio stays zero-teardown for instant track switching!)
@@ -3054,7 +2766,6 @@ class AudioEngine(private val context: Context) {
         webEngine.setVideoObjectFitCover(objectFitCover)
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
         applyCompositeVolume()
-        if (autoPlay) requestWebAudioFocus() else abandonWebAudioFocus()
         updateMediaSessionPlayback(isPlaying = autoPlay, isBuffering = autoPlay, posMs = startAtMs, force = true)
         webEngine.loadVideo(videoId, startAtMs, title, artist, autoPlay = autoPlay, audioOnlyFast = audioOnlyFast)
         if (autoPlay) acquireLocksIfAllowed() else releaseLocks()
@@ -3094,16 +2805,24 @@ class AudioEngine(private val context: Context) {
                         webEngine.seekTo((curWebPos - smartRewindMs).coerceAtLeast(0L))
                     }
                 }
-                requestWebAudioFocus()
                 webEngine.play()
                 acquireLocksIfAllowed()
+                // Resume-Health Watchdog for WebView: if Chromium did not start playing within 2.5s, trigger clean retry!
+                resumeWatchdogJob = scope.launch {
+                    val startPosCheck = webEngine.currentPositionMs()
+                    delay(2_500L)
+                    if (desiredPlayState && webEngine.isActive() && !webEngine.isPlaying() &&
+                        abs(webEngine.currentPositionMs() - startPosCheck) < 250L
+                    ) {
+                        onNeedRetry()
+                    }
+                }
             } else {
                 webEngine.pause()
-                abandonWebAudioFocus()
                 releaseLocks()
             }
             lastWebPlaying = playing
-            updateMediaSessionPlayback(playing, false, webEngine.currentPositionMs(), force = true)
+            updateMediaSessionPlayback(playing, playing && !webEngine.isPlaying(), webEngine.currentPositionMs(), force = true)
             return
         }
 
