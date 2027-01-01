@@ -80,6 +80,7 @@ object WidgetActionBridge {
     @Volatile private var lastTitle: String = "OmniBeat"
     @Volatile private var lastArtist: String = "לחץ להפעלה"
     @Volatile private var lastArtworkUrl: String = ""
+    @Volatile private var lastTrackId: String = ""
     @Volatile private var lastPlaying: Boolean = false
     @Volatile private var lastLiked: Boolean = false
     private val stateLock = Any()
@@ -122,6 +123,8 @@ object WidgetActionBridge {
                 lastTitle = p.getString("title", "OmniBeat")?.ifBlank { "OmniBeat" } ?: "OmniBeat"
                 lastArtist = p.getString("artist", "לחץ להפעלה")?.ifBlank { "לחץ להפעלה" } ?: "לחץ להפעלה"
                 lastArtworkUrl = p.getString("artwork_url", "")?.orEmpty().orEmpty()
+                lastTrackId = p.getString("track_id", "")?.orEmpty().orEmpty()
+                lastLiked = p.getBoolean("is_liked", false)
                 val savedHasPalette = p.getBoolean("has_song_palette_v2", false)
                 val savedLegacyAccent = p.getInt("accent", LEGACY_DEFAULT_ACCENT)
                 if (savedHasPalette && savedLegacyAccent != LEGACY_DEFAULT_ACCENT) {
@@ -159,35 +162,60 @@ object WidgetActionBridge {
 
     private fun persistQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
         val appCtx = context.applicationContext
+        val dir = File(appCtx.cacheDir, "widget_tiles").apply { if (!exists()) mkdirs() }
+        val prefsEditor = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
         val arr = JSONArray()
-        tiles.take(4).forEachIndexed { idx, t ->
+        val trimmed = tiles.take(4)
+        for (idx in 0 until 4) {
+            val t = trimmed.getOrNull(idx)
+            val tileFile = File(dir, "tile_$idx.png")
+            if (t == null) {
+                runCatching { if (tileFile.exists()) tileFile.delete() }
+                prefsEditor.remove("tile_art_url_$idx")
+                continue
+            }
             val obj = JSONObject().apply {
                 put("artworkUrl", t.artworkUrl)
                 put("playlistId", t.playlistId.orEmpty())
                 put("trackId", t.trackId.orEmpty())
             }
             arr.put(obj)
-            val bmp = t.artworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+            val bmp = t.artworkUrl.takeIf { it.isNotBlank() }?.let {
+                synchronized(stateLock) { artCache.get(it)?.takeIf { b -> !b.isRecycled } }
+            }
             if (bmp != null) {
-                runCatching {
-                    val dir = File(appCtx.cacheDir, "widget_tiles").apply { if (!exists()) mkdirs() }
-                    FileOutputStream(File(dir, "tile_$idx.png")).use { out ->
-                        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                val savedOk = runCatching {
+                    FileOutputStream(tileFile).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 86, out)
                     }
+                    true
+                }.getOrDefault(false)
+                if (savedOk) prefsEditor.putString("tile_art_url_$idx", t.artworkUrl)
+            } else {
+                val prevDiskUrl = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .getString("tile_art_url_$idx", "").orEmpty()
+                if (prevDiskUrl != t.artworkUrl) {
+                    runCatching { if (tileFile.exists()) tileFile.delete() }
+                    prefsEditor.remove("tile_art_url_$idx")
                 }
             }
         }
         runCatching {
-            appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .edit()
+            prefsEditor
                 .putString("quick_tiles_json", arr.toString())
                 .apply()
         }
     }
 
-    private fun loadDiskTileBitmap(context: Context, index: Int): Bitmap? {
+    private fun loadDiskTileBitmap(context: Context, index: Int, expectedUrl: String): Bitmap? {
         return runCatching {
-            val f = File(File(context.applicationContext.cacheDir, "widget_tiles"), "tile_$index.png")
+            val appCtx = context.applicationContext
+            if (expectedUrl.isNotBlank()) {
+                val savedUrl = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .getString("tile_art_url_$index", "").orEmpty()
+                if (savedUrl.isNotBlank() && savedUrl != expectedUrl) return@runCatching null
+            }
+            val f = File(File(appCtx.cacheDir, "widget_tiles"), "tile_$index.png")
             if (f.exists() && f.length() > 100L) BitmapFactory.decodeFile(f.absolutePath) else null
         }.getOrNull()
     }
@@ -201,6 +229,7 @@ object WidgetActionBridge {
                 .putString("title", track.title.ifBlank { "OmniBeat" })
                 .putString("artist", track.artist.ifBlank { "OmniBeat" })
                 .putString("artwork_url", track.artworkUrl)
+                .putString("track_id", track.id)
                 .apply()
         }
     }
@@ -222,6 +251,8 @@ object WidgetActionBridge {
                 .putString("title", lastTitle)
                 .putString("artist", lastArtist)
                 .putString("artwork_url", lastArtworkUrl)
+                .putString("track_id", lastTrackId)
+                .putBoolean("is_liked", lastLiked)
                 .putBoolean("has_song_palette_v2", hasSongPalette)
                 .putInt("accent", lastCardMidColor)
                 .putInt("card_start", lastCardStartColor)
@@ -342,8 +373,33 @@ object WidgetActionBridge {
         }
     }
 
-    fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null) {
+    fun getCachedArtworkBitmap(context: Context, url: String, trackId: String = ""): Bitmap? {
+        if (url.isNotBlank()) {
+            synchronized(stateLock) { artCache.get(url)?.takeIf { !it.isRecycled } }?.let { return it }
+            loadCurrentArtworkFromDisk(context, url)?.takeIf { !it.isRecycled }?.let { bmp ->
+                synchronized(stateLock) { artCache.put(url, bmp) }
+                return bmp
+            }
+        }
+        val effectiveId = trackId.ifBlank { lastTrackId }
+        if (effectiveId.isNotBlank()) {
+            OfflineArtworkStore.getLocalArtworkFile(context, effectiveId)?.let { f ->
+                runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                    ?.takeIf { !it.isRecycled }
+                    ?.let { bmp ->
+                        if (url.isNotBlank()) synchronized(stateLock) { artCache.put(url, bmp) }
+                        return bmp
+                    }
+            }
+        }
+        return null
+    }
+
+    fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null, trackId: String = "") {
         if (url.isBlank() || bitmap.isRecycled) return
+        if (trackId.isNotBlank()) {
+            synchronized(stateLock) { lastTrackId = trackId }
+        }
         val colors = runCatching { extractSongColors(bitmap) }.getOrNull()
         synchronized(stateLock) {
             artCache.put(url, bitmap)
@@ -381,16 +437,13 @@ object WidgetActionBridge {
         artworkUrl: String,
         isPlaying: Boolean,
         isLiked: Boolean,
-        @Suppress("UNUSED_PARAMETER") permille: Int
+        @Suppress("UNUSED_PARAMETER") permille: Int,
+        trackId: String = ""
     ) {
         val nextTitle = title.ifBlank { "OmniBeat" }
         val nextArtist = artist.ifBlank { "OmniBeat" }
-        val cachedArt = artworkUrl.takeIf { it.isNotBlank() }?.let { u ->
-            synchronized(stateLock) { artCache.get(u)?.takeIf { !it.isRecycled } }
-                ?: loadCurrentArtworkFromDisk(context, u)?.also { loaded ->
-                    synchronized(stateLock) { artCache.put(u, loaded) }
-                }
-        }
+        val effectiveTrackId = trackId.ifBlank { lastTrackId }
+        val cachedArt = getCachedArtworkBitmap(context, artworkUrl, effectiveTrackId)
         val hasArt = cachedArt != null
 
         val extractedIfNeeded = if (artworkUrl.isNotBlank() && cachedArt != null) {
@@ -426,6 +479,7 @@ object WidgetActionBridge {
                 lastTitle = nextTitle
                 lastArtist = nextArtist
                 lastArtworkUrl = artworkUrl
+                if (effectiveTrackId.isNotBlank()) lastTrackId = effectiveTrackId
                 lastLiked = isLiked
                 lastRenderedSignature = sig
                 prefsLoaded = true
@@ -446,8 +500,16 @@ object WidgetActionBridge {
 
     fun isMusicPlayingNow(): Boolean = lastPlaying
 
-    internal fun markMusicPausedForCinema() {
-        lastPlaying = false
+    internal fun markMusicPausedForCinema(context: Context? = null) {
+        val changed: Boolean
+        synchronized(stateLock) {
+            changed = lastPlaying
+            lastPlaying = false
+            if (changed) lastRenderedSignature = ""
+        }
+        if (changed && context != null) {
+            refreshAllWidgets(context)
+        }
     }
 
     internal fun shouldAllowToggleBroadcast(): Boolean {
@@ -521,6 +583,16 @@ object WidgetActionBridge {
         return 22f
     }
 
+    private data class WidgetRenderSnapshot(
+        val title: String,
+        val artist: String,
+        val artworkUrl: String,
+        val trackId: String,
+        val isPlaying: Boolean,
+        val hasPalette: Boolean,
+        val colors: SongWidgetColors
+    )
+
     internal fun updateSingleWidget(
         context: Context,
         manager: AppWidgetManager,
@@ -531,185 +603,218 @@ object WidgetActionBridge {
         val (widthDp, heightDp) = resolveWidgetSizeDp(context, options)
         val isExpanded = heightDp >= 122f
 
-        val views = RemoteViews(context.packageName, R.layout.sonify_widget)
-
-        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { u ->
-            artCache.get(u)?.takeIf { !it.isRecycled }
-                ?: loadCurrentArtworkFromDisk(context, u)?.also { artCache.put(u, it) }
-        }
-        val activeColors = if (artRaw != null || hasSongPalette) {
-            SongWidgetColors(
-                cardStart = lastCardStartColor,
-                cardMid = lastCardMidColor,
-                cardEnd = lastCardEndColor,
-                orbStart = lastOrbStartColor,
-                orbMid = lastOrbMidColor,
-                orbEnd = lastOrbEndColor
-            )
-        } else {
-            defaultColors
-        }
-
-        // 1. Cohesive Liquid-Glass rounded card background rendered at the widget's TRUE aspect ratio
-        //    so corners remain perfectly circular and the rim/shelf never stretch or clip at any size!
-        val baseScale = 2.0f
-        val maxSideScale = 560f / maxOf(widthDp, heightDp)
-        val maxAreaScale = sqrt(200_000f / (widthDp * heightDp))
-        val pxPerDp = minOf(baseScale, maxSideScale, maxAreaScale).coerceAtLeast(1.0f)
-
-        val bgWidthPx = (widthDp * pxPerDp).toInt().coerceAtLeast(120)
-        val bgHeightPx = (heightDp * pxPerDp).toInt().coerceAtLeast(64)
-        val cornerDp = resolveWidgetCornerRadiusDp(context)
-        val maxSafeCornerPx = minOf(bgWidthPx, bgHeightPx) * 0.32f
-        val cornerPx = (cornerDp * pxPerDp).coerceIn(8f, maxSafeCornerPx.coerceAtLeast(8f))
-        val shelfHeightPx = if (isExpanded) (SHELF_HEIGHT_DP * pxPerDp) else 0f
-        val rimStrokePx = (1.35f * pxPerDp).coerceIn(1.5f, 3.0f)
-
-        val bgBmp = renderWidgetCardBackground(
-            colors = activeColors,
-            widthPx = bgWidthPx,
-            heightPx = bgHeightPx,
-            cornerPx = cornerPx,
-            shelfHeightPx = shelfHeightPx,
-            rimStrokePx = rimStrokePx
-        )
-        views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
-
-        // 2. Text
-        views.setTextViewText(R.id.widget_title, lastTitle)
-        views.setTextViewText(R.id.widget_artist, lastArtist)
-
-        // 3. Hide separate top-left logo — the 3D Liquid-Glass OmniBeat Orb IS the dynamic Play/Pause button!
-        views.setViewVisibility(R.id.widget_logo_btn, View.GONE)
-        views.setViewVisibility(R.id.widget_compact_controls, if (isExpanded) View.GONE else View.VISIBLE)
-        views.setViewVisibility(R.id.widget_expanded_controls, if (isExpanded) View.VISIBLE else View.GONE)
-        views.setViewVisibility(R.id.widget_shelf, if (isExpanded) View.VISIBLE else View.GONE)
-
-        // 4. Dynamic 3D Liquid-Glass Play/Pause Orb + Harmonized Prev/Next Controls (only render active mode to save IPC memory)
-        val prevTint = withAlpha(blendColors(Color.WHITE, activeColors.orbStart, 0.16f), 236)
-        val nextTint = withAlpha(blendColors(Color.WHITE, activeColors.orbEnd, 0.16f), 248)
-        val prevBmp = renderSkipIcon(sizePx = 84, isNext = false, tint = prevTint)
-        val nextBmp = renderSkipIcon(sizePx = 84, isNext = true, tint = nextTint)
-
-        if (isExpanded) {
-            val playOrbExpandedBmp = renderDynamicPlayPauseOrb(
-                sizePx = 144,
+        val snap = synchronized(stateLock) {
+            WidgetRenderSnapshot(
+                title = lastTitle,
+                artist = lastArtist,
+                artworkUrl = lastArtworkUrl,
+                trackId = lastTrackId,
                 isPlaying = lastPlaying,
-                startColor = activeColors.orbStart,
-                midColor = activeColors.orbMid,
-                endColor = activeColors.orbEnd
-            )
-            views.setImageViewBitmap(R.id.widget_prev_expanded, prevBmp)
-            views.setImageViewBitmap(R.id.widget_play_expanded, playOrbExpandedBmp)
-            views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
-        } else {
-            val playOrbCompactBmp = renderDynamicPlayPauseOrb(
-                sizePx = 116,
-                isPlaying = lastPlaying,
-                startColor = activeColors.orbStart,
-                midColor = activeColors.orbMid,
-                endColor = activeColors.orbEnd
-            )
-            views.setImageViewBitmap(R.id.widget_prev_compact, prevBmp)
-            views.setImageViewBitmap(R.id.widget_play_compact, playOrbCompactBmp)
-            views.setImageViewBitmap(R.id.widget_next_compact, nextBmp)
-        }
-
-        // 5. Rounded Album Artwork (default placeholder matches OmniBeat's exact Pink -> Violet -> Blue palette!)
-        val artBmp = if (artRaw != null) {
-            renderRoundedSquareBitmap(artRaw, sizePx = 160, cornerPx = 22f)
-        } else {
-            renderPlaceholderTile(
-                sizePx = 160,
-                cornerPx = 22f,
-                bgStart = activeColors.orbStart,
-                bgMid = activeColors.orbMid,
-                bgEnd = activeColors.orbEnd,
-                isHeart = false
+                hasPalette = hasSongPalette,
+                colors = SongWidgetColors(
+                    cardStart = lastCardStartColor,
+                    cardMid = lastCardMidColor,
+                    cardEnd = lastCardEndColor,
+                    orbStart = lastOrbStartColor,
+                    orbMid = lastOrbMidColor,
+                    orbEnd = lastOrbEndColor
+                )
             )
         }
-        views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
-        // 6. Click Actions
-        val openNowPlayingPi = SonifyWidgetIntents.buildNowPlayingPendingIntent(context)
-        val openHomePi = SonifyWidgetIntents.buildHomePendingIntent(context)
-        views.setOnClickPendingIntent(R.id.widget_bg_image, openHomePi)
-        views.setOnClickPendingIntent(R.id.widget_text_box, openNowPlayingPi)
-        views.setOnClickPendingIntent(R.id.widget_artwork, openNowPlayingPi)
+        val artRaw = getCachedArtworkBitmap(context, snap.artworkUrl, snap.trackId)
+        val activeColors = if (artRaw != null || snap.hasPalette) snap.colors else defaultColors
 
-        val playPi = broadcastPi(context, 11, SonifyWidget.ACTION_PLAY_PAUSE)
-        val nextPi = broadcastPi(context, 12, SonifyWidget.ACTION_NEXT)
-        val prevPi = broadcastPi(context, 13, SonifyWidget.ACTION_PREV)
+        fun buildRemoteViews(compactBudget: Boolean): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.sonify_widget)
 
-        views.setOnClickPendingIntent(R.id.widget_prev_compact, prevPi)
-        views.setOnClickPendingIntent(R.id.widget_play_compact, playPi)
-        views.setOnClickPendingIntent(R.id.widget_next_compact, nextPi)
-        views.setOnClickPendingIntent(R.id.widget_play_expanded, playPi)
-        views.setOnClickPendingIntent(R.id.widget_next_expanded, nextPi)
-        views.setOnClickPendingIntent(R.id.widget_prev_expanded, prevPi)
+            // 1. Binder-safe Liquid-Glass rounded card background (total RemoteViews payload strictly < 700KB,
+            //    never exceeding Android's 1MB Binder IPC transaction limit even in 4x2 expanded mode!)
+            val maxAreaPx = when {
+                compactBudget -> 48_000f
+                isExpanded -> 88_000f
+                else -> 110_000f
+            }
+            val maxSidePx = if (compactBudget) 320f else 440f
+            val baseScale = if (compactBudget) 1.25f else 1.75f
+            val maxSideScale = maxSidePx / maxOf(widthDp, heightDp)
+            val maxAreaScale = sqrt(maxAreaPx / (widthDp * heightDp))
+            val pxPerDp = minOf(baseScale, maxSideScale, maxAreaScale).coerceAtLeast(0.85f)
 
-        // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode — all default tiles harmonized with OmniBeat palette!)
-        if (isExpanded) {
-            val tileViewIds = listOf(R.id.widget_tile_0, R.id.widget_tile_1, R.id.widget_tile_2, R.id.widget_tile_3, R.id.widget_tile_4)
-            val liveTiles = quickTiles
-            val savedTiles = persistedTiles
-            for (i in 0 until 5) {
-                val viewId = tileViewIds[i]
-                // Rightmost tile (index 4): Liked Songs harmonized with the active OmniBeat / song palette
-                if (i == 4) {
-                    val likedTileBmp = renderPlaceholderTile(
-                        sizePx = 120,
-                        cornerPx = 18f,
-                        bgStart = blendColors(0xFF5D38F5.toInt(), activeColors.orbStart, 0.25f),
-                        bgMid = blendColors(0xFF8B5CF6.toInt(), activeColors.orbMid, 0.30f),
-                        bgEnd = blendColors(0xFFD964E8.toInt(), activeColors.orbEnd, 0.22f),
-                        isHeart = true
-                    )
-                    views.setImageViewBitmap(viewId, likedTileBmp)
-                    views.setOnClickPendingIntent(viewId, SonifyWidgetIntents.buildLikedPendingIntent(context))
-                } else {
-                    val liveTile = liveTiles.getOrNull(i)
-                    val fallbackTile = savedTiles.getOrNull(i)
-                    val artUrl = liveTile?.artworkUrl ?: fallbackTile?.artworkUrl.orEmpty()
-                    val targetPlId = liveTile?.playlistId ?: fallbackTile?.playlistId
-                    val targetTrId = liveTile?.trackId ?: fallbackTile?.trackId
+            val bgWidthPx = (widthDp * pxPerDp).toInt().coerceAtLeast(110)
+            val bgHeightPx = (heightDp * pxPerDp).toInt().coerceAtLeast(56)
+            val cornerDp = resolveWidgetCornerRadiusDp(context)
+            val maxSafeCornerPx = minOf(bgWidthPx, bgHeightPx) * 0.32f
+            val cornerPx = (cornerDp * pxPerDp).coerceIn(8f, maxSafeCornerPx.coerceAtLeast(8f))
+            val shelfHeightPx = if (isExpanded) (SHELF_HEIGHT_DP * pxPerDp) else 0f
+            val rimStrokePx = (1.35f * pxPerDp).coerceIn(1.25f, 2.6f)
 
-                    val tileRaw = artUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
-                        ?: if (!targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank()) loadDiskTileBitmap(context, i) else null
+            val bgBmp = renderWidgetCardBackground(
+                colors = activeColors,
+                widthPx = bgWidthPx,
+                heightPx = bgHeightPx,
+                cornerPx = cornerPx,
+                shelfHeightPx = shelfHeightPx,
+                rimStrokePx = rimStrokePx
+            )
+            views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
 
-                    val tileBmp = when {
-                        tileRaw != null -> renderRoundedSquareBitmap(tileRaw, 120, 18f)
-                        i == 1 -> renderWavesTile(120, 18f, activeColors)
-                        else -> {
-                            val (tStart, tMid, tEnd) = when (i % 4) {
-                                0 -> Triple(activeColors.orbEnd, blendColors(activeColors.orbEnd, activeColors.cardEnd, 0.45f), activeColors.cardEnd)
-                                2 -> Triple(activeColors.orbMid, blendColors(activeColors.orbMid, activeColors.cardMid, 0.45f), activeColors.cardMid)
-                                else -> Triple(activeColors.orbStart, blendColors(activeColors.orbStart, activeColors.cardStart, 0.45f), activeColors.cardStart)
+            // 2. Text
+            views.setTextViewText(R.id.widget_title, snap.title)
+            views.setTextViewText(R.id.widget_artist, snap.artist)
+
+            // 3. Layout mode
+            views.setViewVisibility(R.id.widget_logo_btn, View.GONE)
+            views.setViewVisibility(R.id.widget_compact_controls, if (isExpanded) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_expanded_controls, if (isExpanded) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_shelf, if (isExpanded) View.VISIBLE else View.GONE)
+
+            // 4. Dynamic 3D Liquid-Glass Play/Pause Orb + Harmonized Prev/Next Controls
+            val prevTint = withAlpha(blendColors(Color.WHITE, activeColors.orbStart, 0.16f), 236)
+            val nextTint = withAlpha(blendColors(Color.WHITE, activeColors.orbEnd, 0.16f), 248)
+            val skipPx = if (compactBudget) 52 else 68
+            val prevBmp = renderSkipIcon(sizePx = skipPx, isNext = false, tint = prevTint)
+            val nextBmp = renderSkipIcon(sizePx = skipPx, isNext = true, tint = nextTint)
+
+            if (isExpanded) {
+                val playOrbExpandedBmp = renderDynamicPlayPauseOrb(
+                    sizePx = if (compactBudget) 84 else 112,
+                    isPlaying = snap.isPlaying,
+                    startColor = activeColors.orbStart,
+                    midColor = activeColors.orbMid,
+                    endColor = activeColors.orbEnd
+                )
+                views.setImageViewBitmap(R.id.widget_prev_expanded, prevBmp)
+                views.setImageViewBitmap(R.id.widget_play_expanded, playOrbExpandedBmp)
+                views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
+            } else {
+                val playOrbCompactBmp = renderDynamicPlayPauseOrb(
+                    sizePx = if (compactBudget) 76 else 96,
+                    isPlaying = snap.isPlaying,
+                    startColor = activeColors.orbStart,
+                    midColor = activeColors.orbMid,
+                    endColor = activeColors.orbEnd
+                )
+                views.setImageViewBitmap(R.id.widget_prev_compact, prevBmp)
+                views.setImageViewBitmap(R.id.widget_play_compact, playOrbCompactBmp)
+                views.setImageViewBitmap(R.id.widget_next_compact, nextBmp)
+            }
+
+            // 5. Rounded Album Artwork
+            val artPx = if (compactBudget) 96 else 128
+            val artCorner = if (compactBudget) 14f else 18f
+            val artBmp = if (artRaw != null) {
+                renderRoundedSquareBitmap(artRaw, sizePx = artPx, cornerPx = artCorner)
+            } else {
+                renderPlaceholderTile(
+                    sizePx = artPx,
+                    cornerPx = artCorner,
+                    bgStart = activeColors.orbStart,
+                    bgMid = activeColors.orbMid,
+                    bgEnd = activeColors.orbEnd,
+                    isHeart = false
+                )
+            }
+            views.setImageViewBitmap(R.id.widget_artwork, artBmp)
+
+            // 6. Click Actions
+            val openNowPlayingPi = SonifyWidgetIntents.buildNowPlayingPendingIntent(context)
+            val openHomePi = SonifyWidgetIntents.buildHomePendingIntent(context)
+            views.setOnClickPendingIntent(R.id.widget_bg_image, openHomePi)
+            views.setOnClickPendingIntent(R.id.widget_text_box, openNowPlayingPi)
+            views.setOnClickPendingIntent(R.id.widget_artwork, openNowPlayingPi)
+
+            val playPi = broadcastPi(context, 11, SonifyWidget.ACTION_PLAY_PAUSE)
+            val nextPi = broadcastPi(context, 12, SonifyWidget.ACTION_NEXT)
+            val prevPi = broadcastPi(context, 13, SonifyWidget.ACTION_PREV)
+
+            views.setOnClickPendingIntent(R.id.widget_prev_compact, prevPi)
+            views.setOnClickPendingIntent(R.id.widget_play_compact, playPi)
+            views.setOnClickPendingIntent(R.id.widget_next_compact, nextPi)
+            views.setOnClickPendingIntent(R.id.widget_play_expanded, playPi)
+            views.setOnClickPendingIntent(R.id.widget_next_expanded, nextPi)
+            views.setOnClickPendingIntent(R.id.widget_prev_expanded, prevPi)
+
+            // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode — URL-verified disk cache & IPC-safe sizing)
+            if (isExpanded) {
+                val tileViewIds = listOf(R.id.widget_tile_0, R.id.widget_tile_1, R.id.widget_tile_2, R.id.widget_tile_3, R.id.widget_tile_4)
+                val liveTiles = quickTiles
+                val savedTiles = persistedTiles
+                val tilePx = if (compactBudget) 72 else 96
+                val tileCorner = if (compactBudget) 12f else 15f
+                for (i in 0 until 5) {
+                    val viewId = tileViewIds[i]
+                    if (i == 4) {
+                        val likedTileBmp = renderPlaceholderTile(
+                            sizePx = tilePx,
+                            cornerPx = tileCorner,
+                            bgStart = blendColors(0xFF5D38F5.toInt(), activeColors.orbStart, 0.25f),
+                            bgMid = blendColors(0xFF8B5CF6.toInt(), activeColors.orbMid, 0.30f),
+                            bgEnd = blendColors(0xFFD964E8.toInt(), activeColors.orbEnd, 0.22f),
+                            isHeart = true
+                        )
+                        views.setImageViewBitmap(viewId, likedTileBmp)
+                        views.setOnClickPendingIntent(viewId, SonifyWidgetIntents.buildLikedPendingIntent(context))
+                    } else {
+                        val liveTile = liveTiles.getOrNull(i)
+                        val fallbackTile = savedTiles.getOrNull(i)
+                        val artUrl = liveTile?.artworkUrl ?: fallbackTile?.artworkUrl.orEmpty()
+                        val targetPlId = liveTile?.playlistId ?: fallbackTile?.playlistId
+                        val targetTrId = liveTile?.trackId ?: fallbackTile?.trackId
+
+                        val tileRaw = artUrl.takeIf { it.isNotBlank() }?.let { u ->
+                            synchronized(stateLock) { artCache.get(u)?.takeIf { !it.isRecycled } }
+                        } ?: if (!targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank()) {
+                            loadDiskTileBitmap(context, i, artUrl)
+                                ?: targetTrId?.takeIf { it.isNotBlank() }?.let { trId ->
+                                    OfflineArtworkStore.getLocalArtworkFile(context, trId)?.let { f ->
+                                        runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()?.takeIf { !it.isRecycled }
+                                    }
+                                }
+                        } else null
+
+                        val tileBmp = when {
+                            tileRaw != null -> renderRoundedSquareBitmap(tileRaw, tilePx, tileCorner)
+                            i == 1 -> renderWavesTile(tilePx, tileCorner, activeColors)
+                            else -> {
+                                val (tStart, tMid, tEnd) = when (i % 4) {
+                                    0 -> Triple(activeColors.orbEnd, blendColors(activeColors.orbEnd, activeColors.cardEnd, 0.45f), activeColors.cardEnd)
+                                    2 -> Triple(activeColors.orbMid, blendColors(activeColors.orbMid, activeColors.cardMid, 0.45f), activeColors.cardMid)
+                                    else -> Triple(activeColors.orbStart, blendColors(activeColors.orbStart, activeColors.cardStart, 0.45f), activeColors.cardStart)
+                                }
+                                renderPlaceholderTile(
+                                    sizePx = tilePx,
+                                    cornerPx = tileCorner,
+                                    bgStart = tStart,
+                                    bgMid = tMid,
+                                    bgEnd = tEnd,
+                                    isHeart = false
+                                )
                             }
-                            renderPlaceholderTile(
-                                sizePx = 120,
-                                cornerPx = 18f,
-                                bgStart = tStart,
-                                bgMid = tMid,
-                                bgEnd = tEnd,
-                                isHeart = false
-                            )
                         }
-                    }
-                    views.setImageViewBitmap(viewId, tileBmp)
+                        views.setImageViewBitmap(viewId, tileBmp)
 
-                    val tilePi = when {
-                        !targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank() ->
-                            SonifyWidgetIntents.buildTilePendingIntent(context, targetPlId, targetTrId, i)
-                        i == 1 -> openHomePi
-                        else -> SonifyWidgetIntents.buildLibraryPendingIntent(context)
+                        val tilePi = when {
+                            !targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank() ->
+                                SonifyWidgetIntents.buildTilePendingIntent(context, targetPlId, targetTrId, i)
+                            i == 1 -> openHomePi
+                            else -> SonifyWidgetIntents.buildLibraryPendingIntent(context)
+                        }
+                        views.setOnClickPendingIntent(viewId, tilePi)
                     }
-                    views.setOnClickPendingIntent(viewId, tilePi)
                 }
             }
+            return views
         }
 
-        runCatching { manager.updateAppWidget(widgetId, views) }
+        val ok = runCatching {
+            manager.updateAppWidget(widgetId, buildRemoteViews(compactBudget = false))
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            // Binder IPC safety fallback for ultra-constrained OEM launchers
+            runCatching { manager.updateAppWidget(widgetId, buildRemoteViews(compactBudget = true)) }
+        }
     }
 
     private fun broadcastPi(context: Context, reqCode: Int, action: String): PendingIntent {
@@ -1061,6 +1166,7 @@ object WidgetActionBridge {
         val orbBmp = renderDynamicPlayPauseOrb(orbSize, isPlaying = false, colors.orbStart, colors.orbMid, colors.orbEnd)
         val offset = (sizePx - orbSize) / 2f
         canvas.drawBitmap(orbBmp, offset, offset, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        orbBmp.recycle()
         return bmp
     }
 
@@ -1132,6 +1238,27 @@ class SonifyWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         WidgetActionBridge.resetPlayingStateIfProcessDead(context)
+        if (OmniBeatProcessAppHolder.isInitialized()) {
+            val app = context.applicationContext as? Application
+            val liveVm = app?.let { runCatching { OmniBeatProcessAppHolder.getOrCreateViewModel(it) }.getOrNull() }
+            val liveSt = liveVm?.uiState?.value
+            val liveTrack = liveSt?.currentTrack
+            if (liveTrack != null && liveVm != null) {
+                val livePlaying = liveVm.audioEngine.isCurrentlyPlaying() || liveSt.isResolvingStream
+                val liveLiked = liveSt.likedTracks.any { it.id == liveTrack.id }
+                WidgetActionBridge.updateWidget(
+                    context = context,
+                    title = liveTrack.title,
+                    artist = liveTrack.artist,
+                    artworkUrl = liveTrack.artworkUrl,
+                    isPlaying = livePlaying,
+                    isLiked = liveLiked,
+                    permille = 0,
+                    trackId = liveTrack.id
+                )
+                return
+            }
+        }
         appWidgetIds.forEach { id ->
             val opts = appWidgetManager.getAppWidgetOptions(id)
             WidgetActionBridge.updateSingleWidget(context, appWidgetManager, id, opts)
@@ -1367,20 +1494,20 @@ class SonifyWidgetPlaybackService : Service() {
                 val resolving = st.isResolvingStream || st.isFindingVideoClip || st.isPlayerBuffering
                 val playbackWanted = realPlaying || resolving || vm.audioEngine.isPlaybackDesired()
 
-                // Action was Like or user explicitly paused -> release this helper service promptly!
+                // Action was Like or user explicitly paused -> release this helper service promptly (zero lingering notification!)
                 if (initialAction == SonifyWidget.ACTION_LIKE || (!playbackWanted && !resolving)) {
-                    val minGrace = if (initialAction == SonifyWidget.ACTION_LIKE) 250L else 1_200L
+                    val minGrace = 250L
                     if (elapsed >= minGrace && !isWithinTaskRemovedProtectionWindow()) {
                         stopServiceCleanly()
                         return
                     }
-                    mainHandler.postDelayed(this, 350L)
+                    mainHandler.postDelayed(this, 250L)
                     return
                 }
 
                 val inFg = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
-                // When user is inside the foreground app AND Top Media Pill is active, release helper cleanly
-                if (inFg && st.settings.enableTopMediaPill && elapsed >= 1_200L) {
+                // When user is inside the foreground app AND Top Media Pill is active, release helper promptly
+                if (inFg && st.settings.enableTopMediaPill && elapsed >= 350L) {
                     stopServiceCleanly()
                     return
                 }
@@ -1424,10 +1551,15 @@ class SonifyWidgetPlaybackService : Service() {
 
         val alreadyDebounced = intent?.getBooleanExtra(EXTRA_ALREADY_DEBOUNCED, false) == true
         if (!alreadyDebounced && action == SonifyWidget.ACTION_PLAY_PAUSE && !WidgetActionBridge.shouldAllowToggleBroadcast()) {
-            // Avoid double-toggle; still stop cleanly if idle
-            mainHandler.postDelayed({
-                if (!OmniBeatProcessAppHolder.isInitialized()) stopServiceCleanly()
-            }, 250L)
+            // Avoid double-toggle AND never leak a stuck ForegroundService notification!
+            val liveVm = if (OmniBeatProcessAppHolder.isInitialized()) {
+                runCatching { OmniBeatProcessAppHolder.getOrCreateViewModel(application) }.getOrNull()
+            } else null
+            if (liveVm != null && (liveVm.audioEngine.isCurrentlyPlaying() || liveVm.audioEngine.isPlaybackDesired())) {
+                scheduleLifecycleHandoff(liveVm, ACTION_KEEP_ALIVE_PLAYBACK)
+            } else {
+                mainHandler.postDelayed({ stopServiceCleanly() }, 200L)
+            }
             return START_NOT_STICKY
         }
 
@@ -1570,7 +1702,7 @@ object OmniBeatDynamicAppIcon {
         synchronized(this) {
             cinemaPlayerMounted = true
             cinemaModeActive = true
-            WidgetActionBridge.markMusicPausedForCinema()
+            WidgetActionBridge.markMusicPausedForCinema(appCtx)
             desiredMode = AppIconMode.CINEMA
             pendingRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRunnable = null
@@ -1588,7 +1720,7 @@ object OmniBeatDynamicAppIcon {
             appInForeground = true
             cinemaPlayerMounted = true
             cinemaModeActive = true
-            WidgetActionBridge.markMusicPausedForCinema()
+            WidgetActionBridge.markMusicPausedForCinema(appCtx)
             desiredMode = AppIconMode.CINEMA
             pendingRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRunnable = null
@@ -1601,7 +1733,7 @@ object OmniBeatDynamicAppIcon {
         ensureLifecycleRegistered(appCtx)
         synchronized(this) {
             cinemaModeActive = true
-            WidgetActionBridge.markMusicPausedForCinema()
+            WidgetActionBridge.markMusicPausedForCinema(appCtx)
             desiredMode = AppIconMode.CINEMA
             if (!appInForeground && !isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
                 if (pendingRunnable != null && pendingTargetMode == AppIconMode.CINEMA) return
@@ -1617,7 +1749,7 @@ object OmniBeatDynamicAppIcon {
             appInForeground = false
             cinemaPlayerMounted = true
             cinemaModeActive = true
-            WidgetActionBridge.markMusicPausedForCinema()
+            WidgetActionBridge.markMusicPausedForCinema(appCtx)
             desiredMode = AppIconMode.CINEMA
             if (!isBlockedFromSwitchingTo(AppIconMode.CINEMA)) {
                 if (pendingRunnable != null && pendingTargetMode == AppIconMode.CINEMA) return

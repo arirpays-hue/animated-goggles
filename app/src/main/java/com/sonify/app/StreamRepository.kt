@@ -126,7 +126,8 @@ data class VerifiedStreamingServersPrefs(
     val durationTolerance320Sec: Int = 28,
     val enableSponsorBlockAdShield: Boolean = true,
     val showStreamSourceBadgeInPlayer: Boolean = true,
-    val friendlyWebViewLabel: Boolean = true
+    val friendlyWebViewLabel: Boolean = true,
+    val youtubeStreamOnly: Boolean = false
 )
 
 data class BackupServersLiveStatus(
@@ -170,7 +171,8 @@ object VerifiedStreamingServersStore {
                 durationTolerance320Sec = p.getInt("duration_tolerance_320_sec", 28).coerceIn(10, 60),
                 enableSponsorBlockAdShield = p.getBoolean("enable_sponsorblock_ad_shield", true),
                 showStreamSourceBadgeInPlayer = p.getBoolean("show_stream_source_badge_player", true),
-                friendlyWebViewLabel = p.getBoolean("friendly_webview_label", true)
+                friendlyWebViewLabel = p.getBoolean("friendly_webview_label", true),
+                youtubeStreamOnly = p.getBoolean("youtube_stream_only", false)
             )
             _prefs.value = cfg
             loaded = true
@@ -205,6 +207,7 @@ object VerifiedStreamingServersStore {
             .putBoolean("enable_sponsorblock_ad_shield", next.enableSponsorBlockAdShield)
             .putBoolean("show_stream_source_badge_player", next.showStreamSourceBadgeInPlayer)
             .putBoolean("friendly_webview_label", next.friendlyWebViewLabel)
+            .putBoolean("youtube_stream_only", next.youtubeStreamOnly)
             .apply()
         return next
     }
@@ -571,7 +574,9 @@ class StreamRepository(private val context: Context) {
      */
     fun is320KbpsRequested(settings: AppSettings, forDownload: Boolean = false): Boolean {
         if (settings.dataSaver) return false
-        if (!VerifiedStreamingServersStore.ensureLoaded(context).enable320KbpsServers) return false
+        val srv = VerifiedStreamingServersStore.ensureLoaded(context)
+        if (!forDownload && srv.youtubeStreamOnly) return false
+        if (!srv.enable320KbpsServers) return false
         val raw = when {
             forDownload -> settings.downloadQuality
             isOnWifi() -> settings.wifiQuality

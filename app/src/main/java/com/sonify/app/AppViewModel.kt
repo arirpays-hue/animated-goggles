@@ -1626,14 +1626,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             syncTopMediaPill(trk, true, force = true)
         }
 
-        // If playback depended on MainActivity's Video surface or WebView, switch immediately to headless ExoPlayer audio!
-        if (st.isVideoMode || st.isUsingWebEngine) {
+        val ytStreamOnlyClose = VerifiedStreamingServersStore.ensureLoaded(app).youtubeStreamOnly &&
+            trk.source == StreamSource.YOUTUBE && !st.settings.offlineMode
+        if (ytStreamOnlyClose && st.isUsingWebEngine && !st.isVideoMode) {
+            // Keep BackgroundAudioWebView running seamlessly in YouTube Stream Only mode!
+            audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
+        } else if (st.isVideoMode || st.isUsingWebEngine) {
+            // Switch to headless ExoPlayer audio (or audio-only YouTube Stream if ytStreamOnlyClose)
             playTrack(
                 track = trk,
                 list = st.queue.ifEmpty { listOf(trk) },
                 startAtMs = st.positionMs,
                 autoPlay = true,
-                forceAudioOnly = true
+                forceAudioOnly = !ytStreamOnlyClose
             )
         }
 
@@ -1648,13 +1653,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (curSt.samplesFeed != null) return@launch
                 val isAlive = audioEngine.isActuallyPlaying() || curSt.isResolvingStream
                 if (!isAlive) {
-                    if (curSt.isVideoMode || curSt.isUsingWebEngine) {
+                    val ytOnlyLoop = VerifiedStreamingServersStore.ensureLoaded(app).youtubeStreamOnly &&
+                        curTrk.source == StreamSource.YOUTUBE && !curSt.settings.offlineMode
+                    if (ytOnlyLoop && curSt.isUsingWebEngine && !curSt.isVideoMode) {
+                        audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
+                    } else if (curSt.isVideoMode || curSt.isUsingWebEngine) {
                         playTrack(
                             track = curTrk,
                             list = curSt.queue.ifEmpty { listOf(curTrk) },
                             startAtMs = curSt.positionMs,
                             autoPlay = true,
-                            forceAudioOnly = true
+                            forceAudioOnly = !ytOnlyLoop
                         )
                     } else {
                         setPlayingExplicit(true)
@@ -1747,8 +1756,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         widgetPushJob?.cancel()
         widgetPushJob = viewModelScope.launch(Dispatchers.IO) {
             val activeTrk = _uiState.value.currentTrack
-            if (activeTrk != null && activeTrk.title != title && activeTrk.artworkUrl != artworkUrl) return@launch
-            WidgetActionBridge.updateWidget(getApplication(), title, artist, artworkUrl, isPlaying, isLiked, permille)
+            if (activeTrk != null && (activeTrk.title != title || activeTrk.artworkUrl != artworkUrl)) return@launch
+            WidgetActionBridge.updateWidget(
+                context = getApplication(),
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl,
+                isPlaying = isPlaying,
+                isLiked = isLiked,
+                permille = permille,
+                trackId = activeTrk?.id.orEmpty()
+            )
         }
     }
 
@@ -1789,6 +1807,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.take(4)
 
             val app = getApplication<Application>()
+            // Always load cached offline track covers locally (0 bytes network), even in Offline / Data Saver mode
+            tiles.forEach { t ->
+                val trkId = t.trackId
+                if (!trkId.isNullOrBlank() && t.artworkUrl.isNotBlank()) {
+                    OfflineArtworkStore.getLocalArtworkFile(app, trkId)?.let { f ->
+                        runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                            ?.takeIf { !it.isRecycled }
+                            ?.let { bmp -> WidgetActionBridge.setTileBitmap(t.artworkUrl, bmp) }
+                    }
+                }
+            }
             if (legacyNet || (!st.settings.offlineMode && !st.settings.dataSaver)) {
                 tiles.forEach { t ->
                     if (t.artworkUrl.isNotBlank()) {
@@ -1867,9 +1896,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val activePlaying = st.isPlaying || audioEngine.isPlaybackDesired() || st.isResolvingStream
                     audioEngine.updateMediaSessionArtwork(track, bmp)
                     syncTopMediaPill(track, activePlaying, bmp, force = true)
-                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp, app)
+                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp, app, trackId = track.id)
                     val isLiked = st.likedTracks.any { it.id == track.id }
-                    WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, activePlaying, isLiked, 0)
+                    WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, activePlaying, isLiked, 0, trackId = track.id)
                 }
 
                 val newAccentHex = if (turbo.skipPaletteUseFastAccent) {
@@ -2159,7 +2188,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun handleWidgetCommand(action: String, isColdStart: Boolean = false) {
         val st = _uiState.value
         val cur = st.currentTrack
-        val headlessAudioOnly = !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
+        val ytStreamOnlyCmd = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly &&
+            !st.settings.offlineMode
+        val headlessAudioOnly = !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && !ytStreamOnlyCmd
 
         when (action) {
             SonifyWidget.ACTION_PLAY_PAUSE -> {
@@ -2192,7 +2223,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     (activeResolveTrackJob?.isActive == true || activeErrorRetryJob?.isActive == true)
                 if (isColdStart) {
                     if (!audioEngine.isActuallyPlaying()) {
-                        if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
+                        if (headlessAudioOnly && (st.isVideoMode || (st.isUsingWebEngine && !ytStreamOnlyCmd))) {
                             playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
                         } else if (playerDeadOrIdle || (st.isResolvingStream && !audioEngine.isPlaybackDesired())) {
                             resolvedStreamCache.remove(cur.id)
@@ -2212,7 +2243,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     if (currentlyActive) {
                         setPlayingExplicit(false)
-                    } else if (playerDeadOrIdle || (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine))) {
+                    } else if (playerDeadOrIdle || (headlessAudioOnly && (st.isVideoMode || (st.isUsingWebEngine && !ytStreamOnlyCmd)))) {
                         resolvedStreamCache.remove(cur.id)
                         PlaybackDiskManager.invalidateResolvedStream(getApplication(), cur.id)
                         InnerTubeTurboStreamEngine.markStreamSlowAndEvict(cur.id, st.resolvedStreams?.codecLabel)
@@ -2229,6 +2260,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val (q, idx, _) = restored
                     val nextIdx = if (q.size > 1) (idx + 1) % q.size else 0
                     playTrack(q[nextIdx], q, startAtMs = 0L, autoPlay = true, forceAudioOnly = headlessAudioOnly)
+                } else if (st.queue.size <= 1) {
+                    val fallbackPool = (listOf(cur) + st.recentTracks + st.likedTracks + collectAllOfflineTracks(st))
+                        .distinctBy { it.id }
+                        .filter { !st.settings.offlineMode || it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
+                    if (fallbackPool.size > 1) {
+                        playTrack(fallbackPool[1], fallbackPool, startAtMs = 0L, autoPlay = true, forceAudioOnly = headlessAudioOnly)
+                    } else {
+                        skipNext()
+                    }
                 } else {
                     skipNext()
                 }
@@ -2240,6 +2280,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val (q, idx, _) = restored
                     val prevIdx = if (q.size > 1) (idx - 1 + q.size) % q.size else 0
                     playTrack(q[prevIdx], q, startAtMs = 0L, autoPlay = true, forceAudioOnly = headlessAudioOnly)
+                } else if (st.queue.size <= 1 && st.positionMs <= 3_000L) {
+                    val fallbackPool = (listOf(cur) + st.recentTracks + st.likedTracks + collectAllOfflineTracks(st))
+                        .distinctBy { it.id }
+                        .filter { !st.settings.offlineMode || it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
+                    if (fallbackPool.size > 1) {
+                        playTrack(fallbackPool.last(), fallbackPool, startAtMs = 0L, autoPlay = true, forceAudioOnly = headlessAudioOnly)
+                    } else {
+                        skipPrevious()
+                    }
                 } else {
                     skipPrevious()
                 }
@@ -2420,6 +2469,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ComedyClubController.clearSession()
         audioEngine.stopImmediately()
         MediaPillBridge.stop(getApplication())
+        SonifyWidgetPlaybackService.stopKeepAliveIfForegrounded(getApplication())
+        val isLikedCleared = cur != null && st.likedTracks.any { it.id == cur.id }
+        WidgetActionBridge.updateWidget(
+            context = getApplication(),
+            title = cur?.title ?: "OmniBeat",
+            artist = cur?.artist ?: st.strings.t("לחץ להפעלה", "Tap to play"),
+            artworkUrl = cur?.artworkUrl.orEmpty(),
+            isPlaying = false,
+            isLiked = isLikedCleared,
+            permille = 0,
+            trackId = cur?.id.orEmpty()
+        )
         AbLoopManager.clear()
         SmartSleepByTracksManager.clear()
         TrackRepeatCounterManager.clear()

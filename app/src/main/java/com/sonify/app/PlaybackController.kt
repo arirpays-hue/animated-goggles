@@ -663,7 +663,8 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     val settings = st0.settings
     val legacyNet = NetworkUsageModeStore.isLegacyEnabled(getApplication())
     val power = SonifyPowerPrefsStore.ensureLoaded(getApplication())
-    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
+    val srvCfgPrefetch = VerifiedStreamingServersStore.ensureLoaded(getApplication())
+    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || srvCfgPrefetch.youtubeStreamOnly || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
     val onWifiNow = repo.isOnWifi()
     if (power.weakSignalProfileEnabled && !onWifiNow) return
 
@@ -888,10 +889,18 @@ fun AppViewModel.playTrack(
         return
     }
 
+    val ytStreamOnlyMode = streamServerCfg.youtubeStreamOnly &&
+        track.source == StreamSource.YOUTUBE &&
+        !isEduDirectTrack &&
+        !settings.offlineMode
+
     // Offline / Local files ALWAYS take #1 priority.
+    // When YouTube Stream Only is active, bypass InnerTube/320kbps stream caches for online YouTube tracks!
     // When 320kbps is selected, NEVER let a pre-warmed 128k YouTube InnerTube URL bypass verified 320kbps servers!
     val cachedStream: ResolvedStreams? = if (instantLocalStream != null) {
         instantLocalStream
+    } else if (ytStreamOnlyMode) {
+        null
     } else if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
         val prefKbpsNow = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
         resolvedStreamCache[track.id]
@@ -1077,15 +1086,21 @@ fun AppViewModel.playTrack(
         }
     }
     val isHeadlessBg = forceAudioOnly || !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
-    val useWebDirect = !isHeadlessBg &&
-        !want320 &&
-        track.source == StreamSource.YOUTUBE &&
-        !isEduDirectTrack &&
-        cachedStream == null &&
-        !isOfflineReady &&
-        !isDiskWarmed &&
-        !settings.offlineMode &&
-        (settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || (isSamplePreview && track.id in webFallbackTrackIds))
+    val useWebDirect = (
+        ytStreamOnlyMode &&
+            cachedStream == null &&
+            !isOfflineReady
+        ) || (
+        !isHeadlessBg &&
+            !want320 &&
+            track.source == StreamSource.YOUTUBE &&
+            !isEduDirectTrack &&
+            cachedStream == null &&
+            !isOfflineReady &&
+            !isDiskWarmed &&
+            !settings.offlineMode &&
+            (settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || (isSamplePreview && track.id in webFallbackTrackIds))
+        )
 
     val updatedJam = if (!isSamplePreview && state.jamState.active) {
         state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, effectiveStartMs))
@@ -1171,11 +1186,15 @@ fun AppViewModel.playTrack(
     val needsAudioHeadStart = !isSamplePreview && !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
     if (!isSamplePreview) {
         val isLiked = state.likedTracks.any { it.id == track.id }
-        audioEngine.updateMediaSessionMetadata(track)
-        syncTopMediaPill(track, autoPlay, force = true)
+        // Anchor MediaSession metadata & reset timer to effectiveStartMs IMMEDIATELY (eliminates stale 00:10 & app-icon flash on HyperIsland!)
+        audioEngine.prepareForTrackSwitch(track, effectiveStartMs, autoPlay)
+        val instantArtBmp = audioEngine.getCachedMediaArtwork(track.artworkUrl, track.id)
+        syncTopMediaPill(track, autoPlay, bitmap = instantArtBmp, force = true)
         refreshAiAudioProfileForTrack(track)
-        if (needsAudioHeadStart) {
-            pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+        pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+        // When in background (HyperIsland / Widget) or artwork is already cached, fetch artwork IMMEDIATELY with 0ms delay!
+        val delayArtForFgAudio = needsAudioHeadStart && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && instantArtBmp == null
+        if (delayArtForFgAudio) {
             val headStartMs = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).artworkHeadStartDelayMs
             activeArtworkHeadStartJob = viewModelScope.launch {
                 delay(headStartMs)
@@ -1185,7 +1204,6 @@ fun AppViewModel.playTrack(
                 extractDynamicColorAndWidgetArt(track)
             }
         } else {
-            pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
             pushWidgetQuickTiles()
             extractDynamicColorAndWidgetArt(track)
         }
@@ -1420,20 +1438,28 @@ internal fun AppViewModel.resolveAndStartTrack(
         val effectiveAutoPlay = autoPlay && (activeResolveWantsAutoPlay || audioEngine.isPlaybackDesired() || curState.isResolvingStream)
 
         if (resolved == null) {
-            val allowWebFb = VerifiedStreamingServersStore.ensureLoaded(getApplication()).allowWebViewAutoFallback ||
+            val srvCfgRes = VerifiedStreamingServersStore.ensureLoaded(getApplication())
+            val allowWebFb = srvCfgRes.youtubeStreamOnly ||
+                srvCfgRes.allowWebViewAutoFallback ||
                 settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
             val canUseWebFallback = allowWebFb &&
-                OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() &&
+                (OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() || srvCfgRes.youtubeStreamOnly) &&
                 track.source == StreamSource.YOUTUBE &&
-                settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY &&
+                (srvCfgRes.youtubeStreamOnly || settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) &&
                 !settings.offlineMode
-            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && track.source == StreamSource.YOUTUBE && !settings.offlineMode && attempt < 3) {
+            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && !srvCfgRes.youtubeStreamOnly && track.source == StreamSource.YOUTUBE && !settings.offlineMode && attempt < 3) {
                 delay(350L)
                 resolveAndStartTrack(track, attempt = attempt + 1, forceVideo = false, startAtMs = startAtMs, autoPlay = effectiveAutoPlay)
             } else if (canUseWebFallback) {
                 activateWebFallback(track, startAtMs, effectiveAutoPlay, videoIdOverride = if (forceVideo) targetVideoId else null)
             } else {
-                _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
+                audioEngine.stopImmediately()
+                _uiState.update { it.copy(isPlaying = false, isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
+                if (curState.samplesFeed == null) {
+                    val isLikedNow = curState.likedTracks.any { it.id == track.id }
+                    syncTopMediaPill(track, false, force = true)
+                    pushWidgetAsync(track.title, track.artist, track.artworkUrl, false, isLikedNow, 0)
+                }
             }
             return@launch
         }
@@ -1646,15 +1672,19 @@ fun AppViewModel.toggleVideoClipMode() {
             else -> null
         }
 
-        val want320Audio = !track.isPodcastOrAudiobook && !state.settings.offlineMode &&
+        val ytStreamOnlyExit = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly &&
+            track.source == StreamSource.YOUTUBE && !state.settings.offlineMode
+        val want320Audio = !ytStreamOnlyExit && !track.isPodcastOrAudiobook && !state.settings.offlineMode &&
             repo.is320KbpsRequested(state.settings, forDownload = false)
         val cachedAudio = instantLocal
-            ?: resolvedStreamCache[track.id]
-                ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L && (!want320Audio || it.first.isVerified320KbpsStream()) }
-                ?.first
-            ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
-                ?.takeIf { !want320Audio || it.isVerified320KbpsStream() }
-            ?: if (!want320Audio) InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id) else null
+            ?: if (ytStreamOnlyExit) null else {
+                resolvedStreamCache[track.id]
+                    ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L && (!want320Audio || it.first.isVerified320KbpsStream()) }
+                    ?.first
+                ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
+                    ?.takeIf { !want320Audio || it.isVerified320KbpsStream() }
+                ?: if (!want320Audio) InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id) else null
+            }
 
         if (cachedAudio != null) {
             audioEngine.playResolved(cachedAudio, track, videoMode = false, startPositionMs = pos, autoPlay = playing)
@@ -1672,7 +1702,7 @@ fun AppViewModel.toggleVideoClipMode() {
         }
 
         if (!want320Audio && track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
-            (state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
+            (ytStreamOnlyExit || state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
         ) {
             _uiState.update { it.copy(isVideoMode = false, activeVideoClipId = null, isFindingVideoClip = false, isResolvingStream = false) }
             activateWebFallback(track, startAtMs = pos, autoPlay = playing)
@@ -1707,7 +1737,8 @@ fun AppViewModel.toggleVideoClipMode() {
         }
 
         // Always resolve the CLIP's own video+audio streams (never reuse audio-only/offline stream!)
-        val nativeVideo = if (latest.settings.ytEngineMode != YouTubeEngineMode.WEB_DIRECT) {
+        val ytStreamOnlyVid = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly
+        val nativeVideo = if (!ytStreamOnlyVid && latest.settings.ytEngineMode != YouTubeEngineMode.WEB_DIRECT) {
             resolveOnlineVideoStreams(officialId)
         } else null
 
@@ -1858,14 +1889,15 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                 val clipId = if (allowVidRetry) (state.activeVideoClipId ?: current.id) else null
                 val want320Retry = !allowVidRetry && !current.isPodcastOrAudiobook && !state.settings.offlineMode &&
                     repo.is320KbpsRequested(state.settings, forDownload = false)
-                val preferWebDirectOnly = inFg &&
+                val ytOnlyRetry = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly
+                val preferWebDirectOnly = (inFg || ytOnlyRetry) &&
                     !want320Retry &&
                     current.source == StreamSource.YOUTUBE &&
                     !SonifyEducationalHub.isDirectEducationalTrack(current) &&
                     !SonifyWorkoutHub.isDirectWorkoutTrack(current) &&
                     !SonifyComedyHub.isDirectComedyTrack(current) &&
                     !state.settings.offlineMode &&
-                    state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
+                    (ytOnlyRetry || state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT)
                 if (preferWebDirectOnly) {
                     activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = clipId)
                 } else {
@@ -2037,8 +2069,12 @@ fun AppViewModel.skipPrevious() {
         ShuffleDeckManager.previousHistoryIndex(state.queue, state.currentTrack?.id)
             .takeIf { it >= 0 }
             ?: (state.currentIndex - 1).coerceAtLeast(0)
+    } else if (state.currentIndex > 0) {
+        state.currentIndex - 1
+    } else if (state.repeatMode == RepeatMode.ALL && state.queue.size > 1) {
+        state.queue.lastIndex
     } else {
-        (state.currentIndex - 1).coerceAtLeast(0)
+        0
     }
     playTrack(
         track = state.queue[prevIdx],

@@ -1848,8 +1848,9 @@ fun NowPlayingScreen(
         vm.repo.is320KbpsRequested(state.settings, forDownload = false)
     val is320ActiveStream = state.resolvedStreams?.codecLabel?.contains("320", ignoreCase = true) == true
     val qualityLabel = when {
-        state.isUsingWebEngine -> if (streamServerPrefs.friendlyWebViewLabel) "YouTube Stream" else "YouTube WebView"
+        state.isUsingWebEngine -> if (streamServerPrefs.youtubeStreamOnly || streamServerPrefs.friendlyWebViewLabel) "YouTube Stream" else "YouTube WebView"
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
+        state.isResolvingStream && streamServerPrefs.youtubeStreamOnly -> "YouTube Stream..."
         state.isResolvingStream && is320TargetActive -> str.t("מחפש שרת 320kbps...", "Connecting 320kbps...")
         else -> state.settings.streamSource.label(str.isEn).substringBefore(" (")
     }

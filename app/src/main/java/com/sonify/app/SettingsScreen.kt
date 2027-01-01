@@ -327,6 +327,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מקור המוזיקה הראשי (YouTube / OpenSubsonic / קבצי מכשיר)", "Primary Music Source (YouTube / OpenSubsonic / Local Files)", "שירותי הזרמה שירות הזרמה ספקי הזרמה youtube subsonic navidrome lossless flac local מקור שרת streaming services", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
             SettingsSearchEntry("איכות שמע, הורדות, קודק אודיו (Opus / AAC) ותווית שרת בנגן", "Audio & Download Quality, Preferred Codec (Opus / AAC) & Player Badge", "איכות שמע 320 320kbps קודק opus aac m4a wifi סלולר איכות הורדה עדכן הורדות תווית שרת youtube stream webview bitrate codec quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
             SettingsSearchEntry("שרתי 320kbps מאומתים (JioSaavn / Audius / Cobalt), זמן המתנה והתאמה", "Verified 320kbps Servers (JioSaavn / Audius / Cobalt), Timeout & Match Tolerance", "320 320kbps איכות 320 שרתים 320 jiosaavn saavn aac audius cobalt mp3 timeout משך התאמה high bitrate lossless", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_320kbps"),
+            SettingsSearchEntry("הזרמת מוזיקה דרך YouTube Stream בלבד (ללא InnerTube / 320kbps)", "Stream Music via YouTube Stream Only (Direct YouTube Stream)", "יוטיוב סטרים בלבד יוטיוב סטרים youtube stream only webview web direct הזרמה ישירה ללא שרתים חיצוניים", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayCircleOutline, "sq_yt_stream_only"),
             SettingsSearchEntry("מנוע YouTube, גיבוי WebView, מגן תקיעת 15 שניות ומגן פרסומות", "YouTube Engine, WebView Fallback, 15s Freeze Guard & Ad Shield", "מנוע הזרמה youtube engine webview exoplayer 15 שניות תקיעה po token probe פרסומות חסויות sponsorblock ad shield fallback", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayArrow, "sq_yt_engine"),
             SettingsSearchEntry("14 שרתי InnerTube Turbo (Android VR, visionOS, Smart TV, Speed Test)", "14 InnerTube Turbo Servers (Android VR, visionOS, Smart TV, Speed Test)", "שירותי הזרמה ספקי הזרמה מקורות סטרים 14 שרתים אינרטוב innertube speed test android vr music embed studio ios producer visionos tvhtml5 smart tv mweb web_remix web_creator מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות streaming", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
             SettingsSearchEntry("רשת שרתי גיבוי מאומתים (Piped / Invidious / Cobalt / Audius / Archive.org)", "Verified Backup Streaming Network (Piped / Invidious / Cobalt / Audius / Archive.org)", "שרתי גיבוי גיבוי piped invidious cobalt audius archive internet archive מאגרים רשמיים ריענון אוטומטי לא זדוניים https backup mirrors fallback", SettingsSection.STREAM_QUALITY, Icons.Rounded.Shield, "sq_backup_servers"),
@@ -1302,8 +1303,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             add(s.wifiQuality.shortLabel(isEn, s.streamSource))
                             if (verifiedServersPrefs.wifiOnlyStreaming) add(str.t("Wi-Fi בלבד", "Wi-Fi Only"))
                             if (s.streamSource == StreamSource.YOUTUBE) {
-                                if (hasAny320) add("320kbps ✓")
-                                add(verifiedServersPrefs.preferredAudioCodec.label(isEn).substringBefore(" ("))
+                                if (verifiedServersPrefs.youtubeStreamOnly) {
+                                    add("YouTube Stream בלבד".takeIf { !isEn } ?: "YouTube Stream Only")
+                                } else {
+                                    if (hasAny320) add("320kbps ✓")
+                                    add(verifiedServersPrefs.preferredAudioCodec.label(isEn).substringBefore(" ("))
+                                }
                             }
                         }.joinToString(" • ")
 
@@ -1953,7 +1958,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         )
                                         if (s.dataSaver) add(str.t("חיסכון נתונים", "Data Saver"))
                                         if (verifiedServersPrefs.wifiOnlyStreaming) add(str.t("Wi-Fi בלבד", "Wi-Fi Only"))
-                                        if (s.streamSource == StreamSource.YOUTUBE && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers && active320Scopes.isNotEmpty()) {
+                                        if (s.streamSource == StreamSource.YOUTUBE && verifiedServersPrefs.youtubeStreamOnly) {
+                                            add(str.t("מצב YouTube Stream בלבד", "YouTube Stream Only"))
+                                        } else if (s.streamSource == StreamSource.YOUTUBE && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers && active320Scopes.isNotEmpty()) {
                                             add("320kbps (${active320Scopes.joinToString("/")})")
                                         }
                                     }.joinToString(" • "),
@@ -2025,6 +2032,56 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     val showEngineTab = streamSettingsTab == StreamingSettingsTab.ALL || streamSettingsTab == StreamingSettingsTab.ENGINE_SERVERS
                     val showNetworkTab = streamSettingsTab == StreamingSettingsTab.ALL || streamSettingsTab == StreamingSettingsTab.NETWORK_STABILITY
 
+                    if ((showQualityTab || showEngineTab) && s.streamSource == StreamSource.YOUTUBE) {
+                        SettingsSectionCard(
+                            title = str.t("YouTube Stream בלבד (הזרמה ישירה)", "YouTube Stream Only (Direct Stream)"),
+                            anchorFullKey = "STREAM_QUALITY:sq_yt_stream_only",
+                            anchorYMap = anchorYMap,
+                            highlightedKey = highlightedAnchorKey
+                        ) {
+                            SettingsSwitchRow(
+                                title = str.t("הזרם מוזיקה דרך YouTube Stream בלבד", "Stream Music via YouTube Stream Only"),
+                                subtitle = str.t(
+                                    "מזרים את כל השירים אונליין ישירות דרך YouTube Stream בלבד — ללא שרתי InnerTube, 320kbps חיצוניים או שרתי גיבוי (הורדות אופליין וקובצי מכשיר ממשיכים לנגן מקומית).",
+                                    "Streams all online music exclusively via YouTube Stream — bypassing InnerTube, external 320kbps & backup mirrors (offline downloads & local files still play locally)."
+                                ),
+                                checked = verifiedServersPrefs.youtubeStreamOnly
+                            ) { on ->
+                                VerifiedStreamingServersStore.update(context) {
+                                    it.copy(
+                                        youtubeStreamOnly = on,
+                                        friendlyWebViewLabel = if (on) true else it.friendlyWebViewLabel
+                                    )
+                                }
+                                vm.clearStreamingCachesOnly()
+                                val curTrack = state.currentTrack
+                                val isOnlineYt = curTrack != null &&
+                                    curTrack.source == StreamSource.YOUTUBE &&
+                                    !s.offlineMode &&
+                                    curTrack.id !in state.offlineTrackIds
+                                if (isOnlineYt) {
+                                    vm.forceReloadCurrentStreamAtPosition(silent = true)
+                                }
+                                vm.notifyStatus(
+                                    if (on) str.t("הופעל: הזרמת מוזיקה דרך YouTube Stream בלבד", "Enabled: Streaming via YouTube Stream Only")
+                                    else str.t("כובה: חזרה להזרמה חכמה רגילה", "Disabled: Returned to normal smart streaming")
+                                )
+                            }
+                            if (verifiedServersPrefs.youtubeStreamOnly) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = str.t(
+                                        "פעיל כעת: כל שיר אונליין מנוגן ישירות דרך YouTube Stream (כולל ברקע ומהווידג׳ט). שים לב: EQ ידני של 10 ערוצים פועל רק ב-ExoPlayer.",
+                                        "Active: All online tracks play directly via YouTube Stream (including background & widget). Note: 10-band manual EQ applies to ExoPlayer streams."
+                                    ),
+                                    color = lgAccent(),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+
                     // ==================== TAB 1: QUALITY, SOURCE & 320KBPS ====================
                     if (showQualityTab) {
                         // One-Tap Quick Streaming Presets
@@ -2056,6 +2113,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                             )
                                             VerifiedStreamingServersStore.update(context) {
                                                 it.copy(
+                                                    youtubeStreamOnly = false,
                                                     enable320KbpsServers = true,
                                                     enablePoToken320KbProbe = true,
                                                     preferredAudioCodec = PreferredAudioCodec.OPUS,
@@ -2091,6 +2149,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                             )
                                             VerifiedStreamingServersStore.update(context) {
                                                 it.copy(
+                                                    youtubeStreamOnly = false,
                                                     preferredAudioCodec = PreferredAudioCodec.AUTO,
                                                     enablePoToken320KbProbe = true,
                                                     allowWebViewAutoFallback = true,

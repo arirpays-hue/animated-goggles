@@ -6,6 +6,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.LruCache
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaDescription
@@ -843,6 +847,15 @@ class WebYouTubeEngine(private val context: Context) {
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
             wv.setBackgroundColor(android.graphics.Color.BLACK)
+            // Ensure headless background WebView has a valid non-zero viewport so Chromium never throttles <video> audio!
+            if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
+                runCatching {
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(202, View.MeasureSpec.EXACTLY)
+                    wv.measure(wSpec, hSpec)
+                    wv.layout(0, 0, 360, 202)
+                }
+            }
             wv.onResume()
             wv.resumeTimers()
             val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
@@ -1467,7 +1480,7 @@ class AudioEngine(private val context: Context) {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (webEngine.isActive()) return
+                if (webEngine.isActive() || isInternalResetting) return
                 val now = System.currentTimeMillis()
                 // Guard against OEM / Bluetooth / AudioFocus glitches that unexpectedly restart playback right after user pressed Pause!
                 if (isPlaying && !desiredPlayState && !isFadingOutToPause && userPausedAtMs > 0L) {
@@ -1558,10 +1571,37 @@ class AudioEngine(private val context: Context) {
         resumeWatchdogJob?.cancel()
         resumeWatchdogJob = null
         fadeInJob?.cancel()
-        runCatching {
-            player.playWhenReady = false
-            player.pause()
+        isInternalResetting = true
+        try {
+            runCatching {
+                player.playWhenReady = false
+                player.pause()
+            }
+        } finally {
+            isInternalResetting = false
         }
+    }
+
+    /**
+     * Immediately anchors MediaSession & internal playback state to the incoming track BEFORE
+     * async stream resolution begins — eliminates stale previous-track timestamps (00:10 -> 00:00),
+     * Play/Pause icon flicker on HyperIsland, and premature desiredPlayState resets on skip!
+     */
+    fun prepareForTrackSwitch(track: Track, startPositionMs: Long, autoPlay: Boolean) {
+        activeExpectedMediaId = track.id
+        currentTrackIsPodcastOrBook = track.isPodcastOrAudiobook
+        hasAudioStartedForCurrentItem = false
+        val cleanPos = startPositionMs.coerceAtLeast(0L)
+        lastFrozenPosMs = cleanPos
+        pendingExoSeekMs = if (cleanPos > 0L) cleanPos else -1L
+        exoSeekOriginPosMs = -1L
+        exoSeekLockUntilMs = if (cleanPos > 0L) System.currentTimeMillis() + 1_600L else 0L
+        desiredPlayState = autoPlay
+        userPausedAtMs = if (autoPlay) 0L else System.currentTimeMillis()
+        desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 5_000L else 0L
+        crossfadeTriggeredForMediaId = ""
+        updateMediaSessionMetadata(track)
+        updateMediaSessionPlayback(isPlaying = autoPlay, isBuffering = autoPlay, posMs = cleanPos, force = true)
     }
 
     fun isPlaybackDesired(): Boolean = desiredPlayState
@@ -1840,17 +1880,65 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    private val mediaArtCache = LruCache<String, Bitmap>(20)
+
+    private val fallbackMediaArtBitmap: Bitmap by lazy {
+        val sz = 160
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF181B24.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, sz.toFloat(), sz.toFloat()), 22f, 22f, bgPaint)
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x33FFFFFF
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        canvas.drawRoundRect(RectF(2f, 2f, sz - 2f, sz - 2f), 20f, 20f, ringPaint)
+        val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDDF0F4FF.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(sz * 0.42f, sz * 0.65f, sz * 0.11f, fg)
+        canvas.drawRoundRect(RectF(sz * 0.49f, sz * 0.27f, sz * 0.56f, sz * 0.66f), 4f, 4f, fg)
+        canvas.drawRoundRect(RectF(sz * 0.49f, sz * 0.27f, sz * 0.69f, sz * 0.35f), 4f, 4f, fg)
+        bmp
+    }
+
+    fun getCachedMediaArtwork(url: String, trackId: String = ""): Bitmap? {
+        if (url.isNotBlank()) {
+            mediaArtCache.get(url)?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        return WidgetActionBridge.getCachedArtworkBitmap(context, url, trackId)?.also { bmp ->
+            if (url.isNotBlank() && !bmp.isRecycled) mediaArtCache.put(url, bmp)
+        }
+    }
+
     fun updateMediaSessionMetadata(track: Track, artworkBitmap: Bitmap? = null) {
         currentTrackIsPodcastOrBook = track.isPodcastOrAudiobook
         lastMetaTrack = track
-        if (artworkBitmap != null) lastMetaBitmap = artworkBitmap
-        else if (MediaPillBridge.currentArtworkUrl != track.artworkUrl) lastMetaBitmap = null
+        val resolvedBmp = when {
+            artworkBitmap != null && !artworkBitmap.isRecycled -> {
+                if (track.artworkUrl.isNotBlank()) mediaArtCache.put(track.artworkUrl, artworkBitmap)
+                artworkBitmap
+            }
+            else -> getCachedMediaArtwork(track.artworkUrl, track.id)
+        }
+        // NEVER leave lastMetaBitmap null on track switch: fallback placeholder prevents HyperIsland
+        // from ever displaying the dynamic white Pause/Play app launcher icon as album artwork!
+        lastMetaBitmap = resolvedBmp ?: fallbackMediaArtBitmap
         lastKnownDurationMs = track.durationMs.coerceAtLeast(0L)
         runCatching { mediaSession?.isActive = true }
         pushMediaSessionMetadata(track, lastMetaBitmap, lastKnownDurationMs)
     }
 
     fun updateMediaSessionArtwork(track: Track, bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        if (track.artworkUrl.isNotBlank()) {
+            mediaArtCache.put(track.artworkUrl, bitmap)
+        }
         if (lastMetaTrack?.id != track.id) return
         lastMetaBitmap = bitmap
         val effectiveDur = if (lastKnownDurationMs > 0L) lastKnownDurationMs else track.durationMs.coerceAtLeast(0L)
@@ -1859,14 +1947,17 @@ class AudioEngine(private val context: Context) {
 
     private fun pushMediaSessionMetadata(track: Track, artwork: Bitmap?, durationMs: Long) {
         runCatching {
+            val safeArtwork = artwork?.takeIf { !it.isRecycled } ?: fallbackMediaArtBitmap
             val builder = PlatformMediaMetadata.Builder()
                 .putString(PlatformMediaMetadata.METADATA_KEY_TITLE, track.title)
                 .putString(PlatformMediaMetadata.METADATA_KEY_ARTIST, track.artist)
                 .putString(PlatformMediaMetadata.METADATA_KEY_ALBUM, track.album.ifBlank { "OmniBeat" })
                 .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
-            if (artwork != null && !artwork.isRecycled) {
-                builder.putBitmap(PlatformMediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
-                builder.putBitmap(PlatformMediaMetadata.METADATA_KEY_ART, artwork)
+                .putBitmap(PlatformMediaMetadata.METADATA_KEY_ALBUM_ART, safeArtwork)
+                .putBitmap(PlatformMediaMetadata.METADATA_KEY_ART, safeArtwork)
+            if (track.artworkUrl.startsWith("http")) {
+                builder.putString(PlatformMediaMetadata.METADATA_KEY_ALBUM_ART_URI, track.artworkUrl)
+                builder.putString(PlatformMediaMetadata.METADATA_KEY_ART_URI, track.artworkUrl)
             }
             mediaSession?.setMetadata(builder.build())
         }
@@ -1897,11 +1988,11 @@ class AudioEngine(private val context: Context) {
                 PlaybackState.ACTION_PLAY_FROM_SEARCH or
                 PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
             val actuallyAdvancing = isPlaying && !isBuffering && isActuallyPlaying()
-            val stateCode = when {
-                actuallyAdvancing -> PlaybackState.STATE_PLAYING
-                isBuffering || isPlaying -> PlaybackState.STATE_BUFFERING
-                else -> PlaybackState.STATE_PAUSED
-            }
+            // On Xiaomi HyperOS / Android 14+, STATE_BUFFERING renders Play (▶) instead of Pause (||),
+            // causing constant icon flicker during skips & brief rebuffers. Reporting STATE_PLAYING with
+            // speed = 0f keeps the Pause button rock-solid AND freezes the timer cleanly until audio starts!
+            val keepPlayingVisual = isPlaying || (isBuffering && desiredPlayState)
+            val stateCode = if (keepPlayingVisual) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
             val pbBuilder = PlaybackState.Builder()
                 .setActions(actions)
                 .setState(
