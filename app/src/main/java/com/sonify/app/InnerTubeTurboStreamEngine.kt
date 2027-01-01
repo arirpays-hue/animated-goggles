@@ -203,7 +203,7 @@ enum class InnerTubeClientProfile(
         descHe = "שרת Smart TV מלא (Cobalt) • פותח גם שירים שמוגבלים להטמעה",
         descEn = "Full Smart TV (Cobalt) client. Works even on embed-restricted tracks.",
         apiClientName = "TVHTML5",
-        apiClientVersion = "7.20250319.10.00",
+        apiClientVersion = "7.20260707.07.00",
         clientHeaderId = "7",
         userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
         endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
@@ -272,6 +272,74 @@ enum class InnerTubeClientProfile(
         endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
         originHeader = "https://www.youtube.com",
         sendWebHeaders = true
+    ),
+    IOS_PRODUCER(
+        displayName = "iOS Producer",
+        category = InnerTubeClientCategory.CREATOR,
+        descHe = "שרת YouTube Studio iOS • גיבוי רשמי מואץ (HLS/M4A)",
+        descEn = "Official YouTube Studio iOS client. Clean HLS/M4A fallback.",
+        apiClientName = "IOS_PRODUCER",
+        apiClientVersion = "0.147.945",
+        clientHeaderId = "88",
+        userAgent = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = true,
+        isDirectFastClient = false,
+        osName = "iPhone",
+        osVersion = "18.4.0.22E240",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2"
+    ),
+    ANDROID_CREATOR(
+        displayName = "Android Studio",
+        category = InnerTubeClientCategory.CREATOR,
+        descHe = "שרת YouTube Studio Android • גיבוי רשמי לשירים מוגבלים",
+        descEn = "Official Android Creator Studio client for restricted tracks.",
+        apiClientName = "ANDROID_CREATOR",
+        apiClientVersion = "24.30.100",
+        clientHeaderId = "14",
+        userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = false,
+        isDirectFastClient = false,
+        osName = "Android",
+        osVersion = "14",
+        deviceMake = "Google",
+        deviceModel = "Pixel 8",
+        androidSdkVersion = 34
+    ),
+    MWEB(
+        displayName = "Mobile Web",
+        category = InnerTubeClientCategory.WEB,
+        descHe = "שרת YouTube מובייל (m.youtube.com) • גיבוי דפדפן אמין",
+        descEn = "Official mobile web client (m.youtube.com).",
+        apiClientName = "MWEB",
+        apiClientVersion = "2.20260401.01.00",
+        clientHeaderId = "2",
+        userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36",
+        endpointUrl = "https://m.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "https://m.youtube.com",
+        sendWebHeaders = true,
+        isDirectFastClient = false
+    ),
+    WEB_EMBEDDED(
+        displayName = "Web Embed",
+        category = InnerTubeClientCategory.WEB,
+        descHe = "נגן YouTube מוטמע לדפדפן • גיבוי נוסף ללא תלות באפליקציה",
+        descEn = "Official embedded web player fallback.",
+        apiClientName = "WEB_EMBEDDED_PLAYER",
+        apiClientVersion = "1.20260401.01.00",
+        clientHeaderId = "56",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "https://www.youtube.com",
+        sendWebHeaders = true,
+        isDirectFastClient = false,
+        requiresEmbedThirdParty = true
     );
 
     fun desc(isEn: Boolean): String = if (isEn) descEn else descHe
@@ -287,7 +355,11 @@ data class InnerTubeStreamSettings(
         InnerTubeClientProfile.TV_CLIENT,
         InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.IOS_MUSIC,
+        InnerTubeClientProfile.IOS_PRODUCER,
+        InnerTubeClientProfile.ANDROID_CREATOR,
         InnerTubeClientProfile.WEB_REMIX,
+        InnerTubeClientProfile.MWEB,
+        InnerTubeClientProfile.WEB_EMBEDDED,
         InnerTubeClientProfile.WEB_CREATOR
     ),
     val enabledClients: Set<InnerTubeClientProfile> = InnerTubeClientProfile.entries.toSet(),
@@ -336,7 +408,14 @@ object InnerTubeStreamPrefsStore {
                 InnerTubeClientProfile.TV_CLIENT,
                 InnerTubeClientProfile.IOS_MUSIC
             )
+            val newV4Clients = setOf(
+                InnerTubeClientProfile.IOS_PRODUCER,
+                InnerTubeClientProfile.ANDROID_CREATOR,
+                InnerTubeClientProfile.MWEB,
+                InnerTubeClientProfile.WEB_EMBEDDED
+            )
             val needsV3Migration = !p.getBoolean("migrated_10_servers_v3", false)
+            val needsV4Migration = !p.getBoolean("migrated_14_servers_v4", false)
             val savedEnabled = runCatching {
                 val raw = p.getString("enabled_clients", null)
                 if (raw == null) InnerTubeClientProfile.entries.toSet()
@@ -347,11 +426,17 @@ object InnerTubeStreamPrefsStore {
                             runCatching { InnerTubeClientProfile.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
                         }
                     }.ifEmpty { setOf(InnerTubeClientProfile.ANDROID_VR, InnerTubeClientProfile.VISION_OS) }
-                    if (needsV3Migration) base + newV3Clients else base
+                    var migrated = base
+                    if (needsV3Migration) migrated = migrated + newV3Clients
+                    if (needsV4Migration) migrated = migrated + newV4Clients
+                    migrated
                 }
             }.getOrDefault(InnerTubeClientProfile.entries.toSet())
-            if (needsV3Migration) {
-                p.edit().putBoolean("migrated_10_servers_v3", true).apply()
+            if (needsV3Migration || needsV4Migration) {
+                p.edit()
+                    .putBoolean("migrated_10_servers_v3", true)
+                    .putBoolean("migrated_14_servers_v4", true)
+                    .apply()
             }
 
             val threads = p.getInt("download_threads", 6).let { if (it in listOf(4, 6, 8)) it else 6 }
@@ -798,12 +883,23 @@ object InnerTubeTurboStreamEngine {
                 }
             }
             if (raced == null && prioritized.size > 8) {
-                // Wave 3: Remaining fallback clients (1.20s cap)
-                val wave3 = prioritized.drop(8)
+                // Wave 3: Next 4 fallback clients (1.20s cap)
+                val wave3 = prioritized.drop(8).take(4)
                 raced = if (wave3.size >= 2) {
                     raceClients(wave3, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_200L)
                 } else {
                     wave3.firstOrNull()?.let { c ->
+                        querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
+                    }
+                }
+            }
+            if (raced == null && prioritized.size > 12) {
+                // Wave 4: Final official fallback clients (1.10s cap)
+                val wave4 = prioritized.drop(12)
+                raced = if (wave4.size >= 2) {
+                    raceClients(wave4, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_100L)
+                } else {
+                    wave4.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
                     }
                 }
@@ -1808,8 +1904,8 @@ fun InnerTubeStreamSourcesCard(
                     )
                     Text(
                         str.t(
-                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + 22 שרתי גיבוי מהירים במרוץ מקבילי",
-                            "${InnerTubeClientProfile.entries.size} InnerTube servers + 22 parallel fallback mirrors"
+                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + 36+ שרתי גיבוי מאומתים (Piped/Invidious/Cobalt/Audius/Archive)",
+                            "${InnerTubeClientProfile.entries.size} InnerTube servers + 36+ verified backup mirrors (Piped/Invidious/Cobalt/Audius/Archive)"
                         ),
                         color = SpotifySubtle,
                         fontSize = 11.sp,

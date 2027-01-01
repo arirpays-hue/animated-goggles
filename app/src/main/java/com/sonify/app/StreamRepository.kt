@@ -28,6 +28,7 @@ import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -161,40 +162,164 @@ class StreamRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    private val pipedInstances = listOf(
+    // Curated strictly from official TeamPiped public instances documentation (non-malicious HTTPS only)
+    private val defaultPipedInstances = listOf(
         "https://pipedapi.kavin.rocks",
+        "https://pipedapi-libre.kavin.rocks",
+        "https://pipedapi.leptons.xyz",
         "https://pipedapi.adminforge.de",
         "https://api.piped.private.coffee",
-        "https://pipedapi.leptons.xyz",
+        "https://api.piped.yt",
         "https://pipedapi.drgns.space",
         "https://pipedapi.ducks.party",
         "https://piped-api.garudalinux.org",
-        "https://api.piped.yt",
-        "https://pipedapi.ngn.tf"
+        "https://pipedapi.ngn.tf",
+        "https://piped-api.privacy.com.de",
+        "https://pipedapi.owo.si",
+        "https://piped-api.codespace.cz",
+        "https://pipedapi.reallyaweso.me",
+        "https://pipedapi.darkness.services",
+        "https://pipedapi.orangenet.cc"
     )
 
-    private val invidiousInstances = listOf(
+    // Curated strictly from official Invidious public instances directory (docs.invidious.io/instances/)
+    private val defaultInvidiousInstances = listOf(
         "https://inv.nadeko.net",
         "https://invidious.nerdvpn.de",
+        "https://invidious.tiekoetter.com",
+        "https://yt.chocolatemoo53.com",
         "https://yewtu.be",
         "https://inv.tux.pizza",
         "https://invidious.perennialte.ch",
         "https://invidious.privacyredirect.com",
         "https://yt.artemislena.eu",
-        "https://iv.datura.network"
+        "https://iv.datura.network",
+        "https://inv.perditum.com",
+        "https://invidious.f5.si"
     )
 
+    // Curated vetted open-source Cobalt API instances (HTTPS only)
     private val cobaltInstances = listOf(
         "https://api.cobalt.tools",
         "https://cobalt-api.kwiatekmiki.com",
         "https://cobalt.canine.tools",
         "https://api.cobalt.best",
-        "https://cobalt-backend.canine.tools"
+        "https://cobalt-backend.canine.tools",
+        "https://cobalt-api.ayo.tf"
     )
+
+    // Live thread-safe instance pools (seeded with vetted defaults + refreshed safely from official registries)
+    private val pipedInstances = CopyOnWriteArrayList(defaultPipedInstances)
+    private val invidiousInstances = CopyOnWriteArrayList(defaultInvidiousInstances)
+    private val registryRefreshStarted = AtomicBoolean(false)
 
     // Real-time proxy server health & latency tracker (skips dead mirrors for 3 min, prioritizes fastest!)
     private val proxyServerCooldownUntil = ConcurrentHashMap<String, Long>()
     private val proxyServerLatencyMs = ConcurrentHashMap<String, Long>()
+
+    private fun isSafePublicHttpsHost(rawUrl: String): Boolean {
+        val u = rawUrl.trim().trimEnd('/')
+        if (!u.startsWith("https://", ignoreCase = true)) return false
+        if (u.contains("@") || u.contains(" ") || u.length > 90) return false
+        val host = u.removePrefix("https://").substringBefore("/").substringBefore(":").lowercase()
+        if (host.length < 4 || !host.contains(".")) return false
+        if (host.endsWith(".onion") || host.endsWith(".i2p") || host.endsWith(".local") || host.endsWith(".lan")) return false
+        if (host.endsWith(".ru") || host.endsWith(".su") || host.endsWith(".tk") || host.endsWith(".ml") || host.endsWith(".ga") || host.endsWith(".cf") || host.endsWith(".gq")) return false
+        if (host == "localhost" || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("172.")) return false
+        // Reject raw IPv4 / IPv6 literals — only allow proper domain names
+        if (host.all { it.isDigit() || it == '.' || it == ':' || it == '[' || it == ']' }) return false
+        return host.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' }
+    }
+
+    /**
+     * Lazily refreshes healthy backup servers from ONLY the two official open-source registries:
+     * - Official TeamPiped registry: https://piped-instances.kavin.rocks/
+     * - Official Invidious registry: https://api.invidious.io/instances.json?sort_by=health
+     * Strict HTTPS-only, uptime >= 85%, non-malicious host validation. Cached for 12 hours.
+     */
+    fun refreshVerifiedBackupServersAsync() {
+        if (!registryRefreshStarted.compareAndSet(false, true)) return
+        raceScope.launch {
+            runCatching {
+                val p = context.applicationContext.getSharedPreferences("sonify_backup_registries_v1", Context.MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val lastFetch = p.getLong("last_fetch_ms", 0L)
+                runCatching {
+                    val savedPiped = JSONArray(p.getString("piped_json", "[]") ?: "[]")
+                    for (i in 0 until savedPiped.length()) {
+                        val u = savedPiped.optString(i).trim().trimEnd('/')
+                        if (isSafePublicHttpsHost(u) && !pipedInstances.contains(u)) pipedInstances.add(u)
+                    }
+                    val savedInv = JSONArray(p.getString("inv_json", "[]") ?: "[]")
+                    for (i in 0 until savedInv.length()) {
+                        val u = savedInv.optString(i).trim().trimEnd('/')
+                        if (isSafePublicHttpsHost(u) && !invidiousInstances.contains(u)) invidiousInstances.add(u)
+                    }
+                }
+                if ((now - lastFetch) < 12L * 3_600_000L) return@runCatching
+
+                val discoveredPiped = mutableListOf<String>()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("https://piped-instances.kavin.rocks/")
+                        .header("User-Agent", "OmniBeat/12.5 (Android)")
+                        .build()
+                    fastProxyClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val arr = JSONArray(resp.body?.string() ?: return@use)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val apiUrl = obj.optString("api_url").trim().trimEnd('/')
+                            val upToDate = obj.optBoolean("up_to_date", true)
+                            val uptime = obj.optDouble("uptime_24h", 0.0)
+                            if (upToDate && uptime >= 85.0 && isSafePublicHttpsHost(apiUrl)) {
+                                discoveredPiped.add(apiUrl)
+                            }
+                        }
+                    }
+                }
+
+                val discoveredInv = mutableListOf<String>()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("https://api.invidious.io/instances.json?sort_by=health")
+                        .header("User-Agent", "OmniBeat/12.5 (Android)")
+                        .build()
+                    fastProxyClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val arr = JSONArray(resp.body?.string() ?: return@use)
+                        for (i in 0 until arr.length()) {
+                            val pair = arr.optJSONArray(i) ?: continue
+                            val meta = pair.optJSONObject(1) ?: continue
+                            val type = meta.optString("type").lowercase()
+                            val apiEnabled = meta.optBoolean("api", false)
+                            val uri = meta.optString("uri").trim().trimEnd('/')
+                            val monitor = meta.optJSONObject("monitor")
+                            val uptime = monitor?.optString("30dRatio")?.toDoubleOrNull()
+                                ?: monitor?.optJSONObject("30dRatio")?.optString("ratio")?.toDoubleOrNull()
+                                ?: 95.0
+                            if (type == "https" && apiEnabled && uptime >= 85.0 && isSafePublicHttpsHost(uri)) {
+                                discoveredInv.add(uri)
+                            }
+                        }
+                    }
+                }
+
+                discoveredPiped.distinct().take(20).forEach { u ->
+                    if (!pipedInstances.contains(u)) pipedInstances.add(u)
+                }
+                discoveredInv.distinct().take(18).forEach { u ->
+                    if (!invidiousInstances.contains(u)) invidiousInstances.add(u)
+                }
+
+                p.edit()
+                    .putLong("last_fetch_ms", now)
+                    .putString("piped_json", JSONArray(discoveredPiped.distinct().take(20)).toString())
+                    .putString("inv_json", JSONArray(discoveredInv.distinct().take(18)).toString())
+                    .apply()
+            }
+        }
+    }
 
     private fun healthiestServers(servers: List<String>, maxCount: Int): List<String> {
         val now = System.currentTimeMillis()
@@ -3626,6 +3751,9 @@ class StreamRepository(private val context: Context) {
             return@withContext ResolvedStreams(audioUrl = url, isLossless = quality == AudioQuality.LOSSLESS, codecLabel = if (quality == AudioQuality.LOSSLESS) "FLAC Lossless" else "${quality.kbps}kbps")
         }
         resolveYouTubeNonWrapping(track.id, quality, attemptIndex, strictAudioOnly = forDownload)
+            ?: if (!track.isPodcastOrAudiobook && track.title.isNotBlank()) {
+                resolveOpenMusicBackupStream(track)
+            } else null
     }
 
     /**
@@ -4239,8 +4367,8 @@ class StreamRepository(private val context: Context) {
         quality: AudioQuality,
         strictAudioOnly: Boolean
     ): ResolvedStreams? = withContext(Dispatchers.IO) {
-        val pipedTop = healthiestServers(pipedInstances, 3)
-        val invTop = healthiestServers(invidiousInstances, 2)
+        val pipedTop = healthiestServers(pipedInstances, 4)
+        val invTop = healthiestServers(invidiousInstances, 3)
         val cobTop = healthiestServers(cobaltInstances, 2)
         val total = pipedTop.size + invTop.size + cobTop.size
         if (total == 0) return@withContext null
@@ -4268,10 +4396,10 @@ class StreamRepository(private val context: Context) {
         }
 
         pipedTop.forEach { base -> launchProbe { fetchSinglePipedInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
-        invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, strictAudioOnly) } }
+        invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
         cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId, raceCalls, doneFlag) } }
 
-        val best = withTimeoutOrNull(3_600L) { winner.await() }
+        val best = withTimeoutOrNull(3_800L) { winner.await() }
         doneFlag.set(true)
         cancelAllLosers()
         best
@@ -4379,9 +4507,71 @@ class StreamRepository(private val context: Context) {
         return hit
     }
 
-    private fun fetchSingleInvidiousInstance(base: String, videoId: String, strictAudioOnly: Boolean): ResolvedStreams? {
+    private fun fetchSingleInvidiousInstance(
+        base: String,
+        videoId: String,
+        quality: AudioQuality,
+        strictAudioOnly: Boolean,
+        raceCalls: MutableSet<Call>? = null,
+        doneFlag: AtomicBoolean? = null
+    ): ResolvedStreams? {
+        if (doneFlag?.get() == true) return null
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
         val t0 = System.currentTimeMillis()
+        var activeCall: Call? = null
+        // 1. Official Invidious JSON API (/api/v1/videos/{id}) for direct highest-quality Opus/M4A
+        val apiHit = runCatching {
+            val req = Request.Builder()
+                .url("$base/api/v1/videos/$videoId?fields=adaptiveFormats,formatStreams")
+                .header("User-Agent", ua)
+                .build()
+            val call = fastProxyClient.newCall(req)
+            activeCall = call
+            raceCalls?.add(call)
+            if (doneFlag?.get() == true) { runCatching { call.cancel() }; return@runCatching null }
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string() ?: return@use null)
+                val audioCandidates = mutableListOf<AudioCandidate>()
+                json.optJSONArray("adaptiveFormats")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val f = arr.optJSONObject(i) ?: continue
+                        val type = f.optString("type").lowercase()
+                        val rawUrl = f.optString("url").trim()
+                        val url = when {
+                            rawUrl.startsWith("http") -> rawUrl
+                            rawUrl.startsWith("/") -> "$base$rawUrl"
+                            else -> ""
+                        }
+                        if (url.startsWith("http") && type.startsWith("audio/")) {
+                            val kbps = (f.optString("bitrate").toIntOrNull()?.div(1000) ?: 128).coerceAtLeast(16)
+                            val isOpus = type.contains("opus") || type.contains("webm")
+                            val isAac = type.contains("mp4") || type.contains("m4a") || type.contains("mp4a")
+                            audioCandidates.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = url))
+                        }
+                    }
+                }
+                val ranked = rankAudioCandidates(audioCandidates, quality)
+                val valid = ranked.take(2).firstOrNull { cand ->
+                    doneFlag?.get() != true && verifyMediaStreamDeep(cand.url, ua, strictAudioOnly = strictAudioOnly)
+                } ?: return@use null
+                val lbl = when {
+                    valid.isOpus -> "${valid.kbps}kbps Invidious Opus"
+                    valid.isAac -> "${valid.kbps}kbps Invidious AAC"
+                    else -> "Invidious Audio"
+                }
+                ResolvedStreams(valid.url, userAgent = ua, codecLabel = lbl)
+            }
+        }.getOrNull()
+        val wasCanceled = activeCall?.isCanceled() == true || doneFlag?.get() == true
+        activeCall?.let { raceCalls?.remove(it) }
+        if (apiHit != null) {
+            markProxySuccess(base, System.currentTimeMillis() - t0)
+            return apiHit
+        }
+        if (wasCanceled) return null
+
+        // 2. Fallback: Invidious local proxy endpoint (/latest_version?local=true)
         val audioProxy = "$base/latest_version?id=$videoId&itag=140&local=true"
         val videoProxy = "$base/latest_version?id=$videoId&itag=18&local=true"
         if (verifyMediaStreamDeep(audioProxy, ua, strictAudioOnly = strictAudioOnly)) {
@@ -4394,6 +4584,135 @@ class StreamRepository(private val context: Context) {
         }
         markProxyFailure(base)
         return null
+    }
+
+    /**
+     * Cross-Catalog Official Open-Music Backup Resolver (Audius Open Audio Protocol + Internet Archive Audio):
+     * Only invoked when ALL YouTube InnerTube clients, ALL Piped/Invidious/Cobalt mirrors, AND yt-dlp fail.
+     * Enforces strict normalized title + artist token matching so it NEVER plays an unrelated song!
+     */
+    private suspend fun resolveOpenMusicBackupStream(track: Track): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
+        val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
+        val titleTokens = tokenizeMatchText(cleanTitle)
+        val artistTokens = tokenizeMatchText(cleanArtist)
+        if (titleTokens.isEmpty()) return@withContext null
+
+        val winner = CompletableDeferred<ResolvedStreams?>()
+        val doneFlag = AtomicBoolean(false)
+        val remaining = AtomicInteger(2)
+
+        fun isStrictSongMatch(candTitle: String, candArtist: String): Boolean {
+            val ct = candTitle.lowercase()
+            val combined = "$ct ${candArtist.lowercase()}"
+            val titleHits = titleTokens.count { tok -> ct.contains(tok) }
+            val titleOk = if (titleTokens.size <= 2) titleHits == titleTokens.size
+            else (titleHits.toFloat() / titleTokens.size.toFloat()) >= 0.75f
+            if (!titleOk) return false
+            if (artistTokens.isEmpty()) return true
+            return artistTokens.any { tok -> combined.contains(tok) }
+        }
+
+        // 1. Audius Official Open Audio Protocol API (https://api.audius.co/v1 — free, open-source, no key)
+        raceScope.launch {
+            val res = runCatching {
+                val q = URLEncoder.encode("$cleanArtist $cleanTitle".trim(), "UTF-8")
+                val ua = "OmniBeat/12.5 (Android)"
+                val req = Request.Builder()
+                    .url("https://api.audius.co/v1/tracks/search?query=$q&app_name=OmniBeat")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", ua)
+                    .build()
+                fastProxyClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val data = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("data") ?: return@use null
+                    for (i in 0 until data.length().coerceAtMost(8)) {
+                        val item = data.optJSONObject(i) ?: continue
+                        val tId = item.optString("id").trim()
+                        val tTitle = item.optString("title").trim()
+                        val tArtist = item.optJSONObject("user")?.optString("name").orEmpty().trim()
+                        val isStreamable = item.optBoolean("is_streamable", true)
+                        if (tId.isBlank() || !isStreamable) continue
+                        if (!isStrictSongMatch(tTitle, tArtist)) continue
+                        val streamUrl = "https://api.audius.co/v1/tracks/$tId/stream?app_name=OmniBeat"
+                        if (!doneFlag.get() && verifyMediaStreamDeep(streamUrl, ua, strictAudioOnly = true)) {
+                            return@use ResolvedStreams(audioUrl = streamUrl, userAgent = ua, codecLabel = "Audius Open Audio")
+                        }
+                    }
+                    null
+                }
+            }.getOrNull()
+            if (res != null && doneFlag.compareAndSet(false, true)) {
+                winner.complete(res)
+            } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                winner.complete(null)
+            }
+        }
+
+        // 2. Internet Archive Official Audio API (https://archive.org — open public audio archive)
+        raceScope.launch {
+            val res = runCatching {
+                val safeTitle = cleanTitle.filter { it != '"' && it != '(' && it != ')' }
+                val rawQ = "title:($safeTitle) AND mediatype:(audio)"
+                val encQ = URLEncoder.encode(rawQ, "UTF-8")
+                val ua = "OmniBeat/12.5 (Android)"
+                val searchReq = Request.Builder()
+                    .url("https://archive.org/advancedsearch.php?q=$encQ&fl[]=identifier&fl[]=title&fl[]=creator&rows=5&output=json")
+                    .header("User-Agent", ua)
+                    .build()
+                val matchedId = fastProxyClient.newCall(searchReq).execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val docs = JSONObject(resp.body?.string() ?: return@use null)
+                        .optJSONObject("response")?.optJSONArray("docs") ?: return@use null
+                    var picked: String? = null
+                    for (i in 0 until docs.length()) {
+                        val d = docs.optJSONObject(i) ?: continue
+                        val id = d.optString("identifier").trim()
+                        val dTitle = d.optString("title").trim()
+                        val dCreator = d.optString("creator").trim()
+                        if (id.isNotBlank() && isStrictSongMatch(dTitle, dCreator)) {
+                            picked = id
+                            break
+                        }
+                    }
+                    picked
+                } ?: return@runCatching null
+
+                val metaReq = Request.Builder()
+                    .url("https://archive.org/metadata/$matchedId/files")
+                    .header("User-Agent", ua)
+                    .build()
+                fastProxyClient.newCall(metaReq).execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val files = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("result") ?: return@use null
+                    var bestFile: String? = null
+                    for (i in 0 until files.length()) {
+                        val f = files.optJSONObject(i) ?: continue
+                        val name = f.optString("name").trim()
+                        val lower = name.lowercase()
+                        if (lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".ogg") || lower.endsWith(".opus")) {
+                            bestFile = name
+                            break
+                        }
+                    }
+                    if (bestFile.isNullOrBlank()) return@use null
+                    val encFile = URLEncoder.encode(bestFile, "UTF-8").replace("+", "%20")
+                    val streamUrl = "https://archive.org/download/$matchedId/$encFile"
+                    if (!doneFlag.get() && verifyMediaStreamDeep(streamUrl, ua, strictAudioOnly = true)) {
+                        ResolvedStreams(audioUrl = streamUrl, userAgent = ua, codecLabel = "Archive.org Audio")
+                    } else null
+                }
+            }.getOrNull()
+            if (res != null && doneFlag.compareAndSet(false, true)) {
+                winner.complete(res)
+            } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                winner.complete(null)
+            }
+        }
+
+        val hit = withTimeoutOrNull(4_000L) { winner.await() }
+        doneFlag.set(true)
+        hit
     }
 
     private fun fetchCobaltAudio(videoId: String): ResolvedStreams? {
