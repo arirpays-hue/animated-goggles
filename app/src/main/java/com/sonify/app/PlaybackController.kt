@@ -889,6 +889,9 @@ fun AppViewModel.playTrack(
         return
     }
 
+    val isWorkoutDirectTrack = SonifyWorkoutHub.isDirectWorkoutTrack(track)
+    val isComedyDirectTrack = SonifyComedyHub.isDirectComedyTrack(track)
+    val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track) || isWorkoutDirectTrack || isComedyDirectTrack
     val ytStreamOnlyMode = streamServerCfg.youtubeStreamOnly &&
         track.source == StreamSource.YOUTUBE &&
         !isEduDirectTrack &&
@@ -1039,9 +1042,6 @@ fun AppViewModel.playTrack(
     }
 
 
-    val isWorkoutDirectTrack = SonifyWorkoutHub.isDirectWorkoutTrack(track)
-    val isComedyDirectTrack = SonifyComedyHub.isDirectComedyTrack(track)
-    val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track) || isWorkoutDirectTrack || isComedyDirectTrack
 
     if (!isSamplePreview) {
         val openedFromComedyHub = ComedyClubController.isHubOpen.value
