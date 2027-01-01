@@ -875,6 +875,19 @@ fun AppViewModel.playTrack(
         return
     }
 
+    val streamServerCfg = VerifiedStreamingServersStore.ensureLoaded(getApplication())
+    if (streamServerCfg.wifiOnlyStreaming && !isOfflineReady && !isDiskWarmed && !repo.isOnWifi()) {
+        _uiState.update {
+            it.copy(
+                statusMessage = s.t(
+                    "הזרמה ב-Wi-Fi בלבד פעילה — התחבר ל-Wi-Fi או נגן שיר שהורד",
+                    "Wi-Fi Only Streaming is ON — connect to Wi-Fi or play downloaded tracks"
+                )
+            )
+        }
+        return
+    }
+
     // Offline / Local files ALWAYS take #1 priority.
     // When 320kbps is selected, NEVER let a pre-warmed 128k YouTube InnerTube URL bypass verified 320kbps servers!
     val cachedStream: ResolvedStreams? = if (instantLocalStream != null) {
@@ -1225,7 +1238,7 @@ fun AppViewModel.playTrack(
     val legacyNetPlay = NetworkUsageModeStore.isLegacyEnabled(getApplication())
     if (!isSamplePreview) {
         prefetchNextTracksInQueue(finalQueue, idx)
-        if (!settings.offlineMode && !settings.dataSaver && track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+        if (streamServerCfg.enableSponsorBlockAdShield && !settings.offlineMode && !settings.dataSaver && track.source == StreamSource.YOUTUBE && track.id.length == 11) {
             activeAdSkipFetchJob = viewModelScope.launch(Dispatchers.IO) {
                 withTimeoutOrNull(4_000L) {
                     _uiState.first { it.currentTrack?.id != track.id || (it.isPlaying && !it.isResolvingStream && !it.isPlayerBuffering) }
@@ -1407,7 +1420,10 @@ internal fun AppViewModel.resolveAndStartTrack(
         val effectiveAutoPlay = autoPlay && (activeResolveWantsAutoPlay || audioEngine.isPlaybackDesired() || curState.isResolvingStream)
 
         if (resolved == null) {
-            val canUseWebFallback = OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() &&
+            val allowWebFb = VerifiedStreamingServersStore.ensureLoaded(getApplication()).allowWebViewAutoFallback ||
+                settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
+            val canUseWebFallback = allowWebFb &&
+                OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() &&
                 track.source == StreamSource.YOUTUBE &&
                 settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY &&
                 !settings.offlineMode
@@ -1476,7 +1492,7 @@ internal fun AppViewModel.resolveAndStartTrack(
                         }
                     } else if (attempt < 3) {
                         handleStreamStutterRecovery()
-                    } else if (OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                    } else if ((VerifiedStreamingServersStore.ensureLoaded(getApplication()).allowWebViewAutoFallback || st.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT) && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
                         activateWebFallback(track, startAtMs = expectedPos, autoPlay = true)
                     }
                 }
@@ -1589,7 +1605,7 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
                     )
                 }
             }
-        } else if (!isEduDirect && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+        } else if (!isEduDirect && (VerifiedStreamingServersStore.ensureLoaded(getApplication()).allowWebViewAutoFallback || state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT) && OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
             SonifyStabilityEventLog.record("WEB_FALLBACK", "Switched ${track.title} to WebView fallback", countsAsHeal = true)
             activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = if (state.isVideoMode) clipId else null)
         } else {

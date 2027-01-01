@@ -826,6 +826,7 @@ object InnerTubeTurboStreamEngine {
         }
 
         val cfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
+        VerifiedStreamingServersStore.ensureLoaded(context)
         val now = System.currentTimeMillis()
         val ordered = cfg.orderedEnabledClients()
         // For downloads, prioritize direct non-HLS clients (ANDROID_VR, TVHTML5, etc.) ahead of HLS-preferring VISION_OS
@@ -1169,6 +1170,7 @@ object InnerTubeTurboStreamEngine {
         context: Context,
         testVideoId: String = "dQw4w9WgXcQ"
     ): Map<InnerTubeClientProfile, InnerTubeClientProbeResult> = withContext(Dispatchers.IO) {
+        VerifiedStreamingServersStore.ensureLoaded(context)
         val results = supervisorScope {
             InnerTubeClientProfile.entries.map { client ->
                 async {
@@ -1618,7 +1620,8 @@ object InnerTubeTurboStreamEngine {
                 // PO-Token 15-Second Freeze Guard:
                 // YouTube's PO-Token-gated IOS/ANDROID_VR URLs allow bytes 0..256KB (~15s) then throw HTTP 403!
                 // Probe byte 320KB FIRST (past the 15s cutoff) so any 403-gated stream is rejected in <300ms BEFORE playing!
-                if (clen > 360_000L) {
+                val enablePoProbe = VerifiedStreamingServersStore.prefs.value.enablePoToken320KbProbe
+                if (enablePoProbe && clen > 360_000L) {
                     val midOk = probeSingleByteWindow(
                         reqUrl = "${url}${sep}range=327680-335871",
                         userAgent = userAgent,
@@ -1788,11 +1791,25 @@ object InnerTubeTurboStreamEngine {
             val targetBps = preferredKbps.coerceIn(48, 320) * 1000
             val dataSavingMode = preferredKbps <= 80
             val highBitrateMode = preferredKbps >= 256
+            val codecPref = VerifiedStreamingServersStore.prefs.value.preferredAudioCodec
             val rankedAudios = audioCandidates.sortedBy { f ->
                 val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
                 val mime = f.optString("mimeType").lowercase()
                 val itag = f.optInt("itag", 0)
                 val codecPenalty = when {
+                    codecPref == PreferredAudioCodec.OPUS -> when {
+                        itag == 774 || (mime.contains("opus") && bps >= 120_000) -> 0
+                        mime.contains("opus") -> 8_000
+                        itag == 141 || itag == 140 -> 55_000
+                        else -> 80_000
+                    }
+                    codecPref == PreferredAudioCodec.AAC_M4A -> when {
+                        itag == 141 -> 0
+                        itag == 140 || itag == 139 -> 4_000
+                        mime.contains("mp4a") || mime.contains("mp4") -> 10_000
+                        mime.contains("opus") -> 55_000
+                        else -> 80_000
+                    }
                     dataSavingMode -> when {
                         itag == 139 || itag == 249 || itag == 250 -> 0
                         mime.contains("opus") && bps <= 85_000 -> 4_000
@@ -1924,6 +1941,7 @@ fun InnerTubeStreamSourcesCard(
     LaunchedEffect(Unit) { InnerTubeStreamPrefsStore.ensureLoaded(context) }
 
     var isProbing by remember { mutableStateOf(false) }
+    var showAllServersDrawer by remember { mutableStateOf(false) }
     val lg = LocalLiquidGlass.current
 
     Card(
@@ -1942,15 +1960,15 @@ fun InnerTubeStreamSourcesCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        str.t("מקורות סטרים מהירים (InnerTube Turbo)", "Stream Sources & Turbo Speed"),
-                        color = SpotifyGreen,
+                        str.t("שרתי הזרמה מהירים (InnerTube Turbo)", "Fast Stream Servers (InnerTube Turbo)"),
+                        color = lgAccent(),
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.5.sp
                     )
                     Text(
                         str.t(
-                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + שרתי 320kbps מאומתים (JioSaavn/Audius/Cobalt) + 34+ גיבויים",
-                            "${InnerTubeClientProfile.entries.size} InnerTube servers + verified 320kbps (JioSaavn/Audius/Cobalt) + 34+ backups"
+                            "${cfg.enabledClients.size}/${InnerTubeClientProfile.entries.size} שרתי YouTube פעילים • טעינה מקבילית והאצת הורדות",
+                            "${cfg.enabledClients.size}/${InnerTubeClientProfile.entries.size} YouTube clients active • parallel race & turbo downloads"
                         ),
                         color = SpotifySubtle,
                         fontSize = 11.sp,
@@ -2184,106 +2202,9 @@ fun InnerTubeStreamSourcesCard(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            // 3. Grouped Client List (Native / Web / Creator) with Priority Up/Down & Toggle Switches
-            InnerTubeClientCategory.entries.forEach { category ->
-                val clientsInCat = cfg.streamOrder.filter { it.category == category }
-                if (clientsInCat.isNotEmpty()) {
-                    Text(
-                        text = category.title(isEn),
-                        color = SpotifySubtle,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
-                    )
-                    clientsInCat.forEach { client ->
-                        val enabled = client in cfg.enabledClients
-                        val orderIdx = cfg.streamOrder.indexOf(client)
-                        val probe = probeResults[client]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .then(
-                                    if (lg.isActive) {
-                                        Modifier.liquidGlassCard(
-                                            cornerRadius = 16.dp,
-                                            tintColor = if (enabled) lgAccent() else Color.White,
-                                            tintStrength = if (enabled) 0.22f else 0.08f
-                                        )
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (enabled) omniBeatGlassSafeColor(Color(0xFF1A2A22)) else SpotifyCard)
-                                    }
-                                )
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Reorder priority arrows
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = "Up",
-                                    tint = if (orderIdx > 0) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clickable(enabled = orderIdx > 0) {
-                                            InnerTubeStreamPrefsStore.moveClientOrder(context, client, -1)
-                                        }
-                                )
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Down",
-                                    tint = if (orderIdx < cfg.streamOrder.lastIndex) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clickable(enabled = orderIdx < cfg.streamOrder.lastIndex) {
-                                            InnerTubeStreamPrefsStore.moveClientOrder(context, client, +1)
-                                        }
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(client.displayName, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
-                                    if (probe != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (probe.ok) SpotifyGreen.copy(alpha = 0.20f) else Color(0xFF4A2222))
-                                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                text = if (probe.ok) probe.detail else str.t("לא זמין", "Blocked"),
-                                                color = if (probe.ok) SpotifyGreen else Color(0xFFFF8A80),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(client.desc(isEn), color = SpotifySubtle, fontSize = 11.sp, lineHeight = 14.sp)
-                            }
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { checked ->
-                                    val changed = InnerTubeStreamPrefsStore.toggleClient(context, client, checked)
-                                    if (!changed) {
-                                        vm.notifyStatus(str.t("חובה להשאיר לפחות מקור סטרים פעיל אחד", "At least one stream source must remain enabled"))
-                                    }
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
-                            )
-                        }
-                    }
-                }
-            }
-
             Spacer(Modifier.height(10.dp))
 
-            // 4. Live Speed Benchmark Button
+            // 3. Live Speed Benchmark Button (always accessible without expanding all 14 servers)
             OutlinedButton(
                 onClick = {
                     if (!isProbing) {
@@ -2294,6 +2215,7 @@ fun InnerTubeStreamSourcesCard(
                             val working = res.values.filter { it.ok }.sortedBy { it.latencyMs }
                             if (working.isNotEmpty()) {
                                 InnerTubeStreamPrefsStore.applyAutoSortedOrder(context, res)
+                                showAllServersDrawer = true
                                 val best = working.first()
                                 vm.notifyStatus(
                                     str.t(
@@ -2308,17 +2230,153 @@ fun InnerTubeStreamSourcesCard(
                     }
                 },
                 shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.7f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (isProbing) {
-                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(str.t("בודק מהירות של ${InnerTubeClientProfile.entries.size} שרתי InnerTube...", "Testing all ${InnerTubeClientProfile.entries.size} InnerTube servers..."), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 } else {
-                    Icon(Icons.Rounded.Speed, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Speed, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(str.t("בדוק ודרג אוטומטית ${InnerTubeClientProfile.entries.size} שרתים (Speed Test)", "Benchmark & Auto-Sort ${InnerTubeClientProfile.entries.size} Servers"), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 4. Collapsible 14-Server Priority & Toggle Drawer (keeps settings clean while preserving every single server!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (lg.isActive) Color.White.copy(alpha = 0.08f) else SpotifyCard)
+                    .clickable { showAllServersDrawer = !showAllServersDrawer }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        str.t(
+                            "נהל ${InnerTubeClientProfile.entries.size} שרתי InnerTube (עדיפות והפעלה)",
+                            "Manage ${InnerTubeClientProfile.entries.size} InnerTube Servers (Order & Toggles)"
+                        ),
+                        color = SpotifyWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (showAllServersDrawer) str.t("לחץ לכיווץ הרשימה", "Tap to collapse server list")
+                        else str.t("${cfg.enabledClients.size} פעילים • לחץ לעריכת סדר ידני וכיבוי/הדלקה", "${cfg.enabledClients.size} active • tap for manual ordering & toggles"),
+                        color = SpotifySubtle,
+                        fontSize = 11.sp
+                    )
+                }
+                Icon(
+                    if (showAllServersDrawer) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = lgAccent(),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = showAllServersDrawer) {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    InnerTubeClientCategory.entries.forEach { category ->
+                        val clientsInCat = cfg.streamOrder.filter { it.category == category }
+                        if (clientsInCat.isNotEmpty()) {
+                            Text(
+                                text = category.title(isEn),
+                                color = SpotifySubtle,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
+                            )
+                            clientsInCat.forEach { client ->
+                                val enabled = client in cfg.enabledClients
+                                val orderIdx = cfg.streamOrder.indexOf(client)
+                                val probe = probeResults[client]
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                        .then(
+                                            if (lg.isActive) {
+                                                Modifier.liquidGlassCard(
+                                                    cornerRadius = 16.dp,
+                                                    tintColor = if (enabled) lgAccent() else Color.White,
+                                                    tintStrength = if (enabled) 0.22f else 0.08f
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (enabled) omniBeatGlassSafeColor(Color(0xFF1A2A22)) else SpotifyCard)
+                                            }
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // Reorder priority arrows
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = "Up",
+                                            tint = if (orderIdx > 0) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clickable(enabled = orderIdx > 0) {
+                                                    InnerTubeStreamPrefsStore.moveClientOrder(context, client, -1)
+                                                }
+                                        )
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Down",
+                                            tint = if (orderIdx < cfg.streamOrder.lastIndex) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clickable(enabled = orderIdx < cfg.streamOrder.lastIndex) {
+                                                    InnerTubeStreamPrefsStore.moveClientOrder(context, client, +1)
+                                                }
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(client.displayName, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                                            if (probe != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(if (probe.ok) lgAccent().copy(alpha = 0.20f) else Color(0xFF4A2222))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (probe.ok) probe.detail else str.t("לא זמין", "Blocked"),
+                                                        color = if (probe.ok) lgAccent() else Color(0xFFFF8A80),
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(client.desc(isEn), color = SpotifySubtle, fontSize = 11.sp, lineHeight = 14.sp)
+                                    }
+                                    Switch(
+                                        checked = enabled,
+                                        onCheckedChange = { checked ->
+                                            val changed = InnerTubeStreamPrefsStore.toggleClient(context, client, checked)
+                                            if (!changed) {
+                                                vm.notifyStatus(str.t("חובה להשאיר לפחות מקור סטרים פעיל אחד", "At least one stream source must remain enabled"))
+                                            }
+                                        },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -81,6 +81,35 @@ data class AiPlaylistBuildResult(
     val fallbackNote: String? = null
 )
 
+enum class PreferredAudioCodec(
+    val labelHe: String,
+    val labelEn: String,
+    val descHe: String,
+    val descEn: String
+) {
+    AUTO(
+        labelHe = "אוטומטי (מומלץ)",
+        labelEn = "Auto (Recommended)",
+        descHe = "בוחר את הקודק הטוב ביותר לפי איכות ורשת",
+        descEn = "Automatically picks the best codec for your quality & network"
+    ),
+    OPUS(
+        labelHe = "Opus (איכות מקסימלית)",
+        labelEn = "Opus (Highest Quality)",
+        descHe = "איכות שמע חדה יותר ב-YouTube (~135–160kbps Opus)",
+        descEn = "Richer audio detail on YouTube (~135–160kbps Opus)"
+    ),
+    AAC_M4A(
+        labelHe = "AAC / M4A (פתיחה מהירה ותאימות)",
+        labelEn = "AAC / M4A (Fast Start & Bluetooth)",
+        descHe = "טעינה ראשונית מהירה יותר ותאימות מלאה לרכב ו-Bluetooth",
+        descEn = "Faster instant start & broad car / Bluetooth compatibility"
+    );
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+    fun desc(isEn: Boolean): String = if (isEn) descEn else descHe
+}
+
 data class VerifiedStreamingServersPrefs(
     val enable320KbpsServers: Boolean = true,
     val enableJioSaavn320: Boolean = true,
@@ -88,7 +117,16 @@ data class VerifiedStreamingServersPrefs(
     val enableCobalt320: Boolean = true,
     val enableBackupProxyMirrors: Boolean = true,
     val enableLiveRegistryRefresh: Boolean = true,
-    val enableOpenMusicFallback: Boolean = true
+    val enableOpenMusicFallback: Boolean = true,
+    val preferredAudioCodec: PreferredAudioCodec = PreferredAudioCodec.AUTO,
+    val wifiOnlyStreaming: Boolean = false,
+    val enablePoToken320KbProbe: Boolean = true,
+    val allowWebViewAutoFallback: Boolean = true,
+    val timeout320Ms: Int = 4500,
+    val durationTolerance320Sec: Int = 28,
+    val enableSponsorBlockAdShield: Boolean = true,
+    val showStreamSourceBadgeInPlayer: Boolean = true,
+    val friendlyWebViewLabel: Boolean = true
 )
 
 data class BackupServersLiveStatus(
@@ -113,6 +151,9 @@ object VerifiedStreamingServersStore {
         synchronized(this) {
             if (loaded) return _prefs.value
             val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val codecName = p.getString("preferred_audio_codec", PreferredAudioCodec.AUTO.name)
+            val codec = runCatching { PreferredAudioCodec.valueOf(codecName ?: PreferredAudioCodec.AUTO.name) }
+                .getOrDefault(PreferredAudioCodec.AUTO)
             val cfg = VerifiedStreamingServersPrefs(
                 enable320KbpsServers = p.getBoolean("enable_320_servers", true),
                 enableJioSaavn320 = p.getBoolean("enable_jiosaavn_320", true),
@@ -120,7 +161,16 @@ object VerifiedStreamingServersStore {
                 enableCobalt320 = p.getBoolean("enable_cobalt_320", true),
                 enableBackupProxyMirrors = p.getBoolean("enable_backup_proxies", true),
                 enableLiveRegistryRefresh = p.getBoolean("enable_live_registry", true),
-                enableOpenMusicFallback = p.getBoolean("enable_open_music_fallback", true)
+                enableOpenMusicFallback = p.getBoolean("enable_open_music_fallback", true),
+                preferredAudioCodec = codec,
+                wifiOnlyStreaming = p.getBoolean("wifi_only_streaming", false),
+                enablePoToken320KbProbe = p.getBoolean("enable_po_token_320kb_probe", true),
+                allowWebViewAutoFallback = p.getBoolean("allow_webview_auto_fallback", true),
+                timeout320Ms = p.getInt("timeout_320_ms", 4500).coerceIn(2000, 8000),
+                durationTolerance320Sec = p.getInt("duration_tolerance_320_sec", 28).coerceIn(10, 60),
+                enableSponsorBlockAdShield = p.getBoolean("enable_sponsorblock_ad_shield", true),
+                showStreamSourceBadgeInPlayer = p.getBoolean("show_stream_source_badge_player", true),
+                friendlyWebViewLabel = p.getBoolean("friendly_webview_label", true)
             )
             _prefs.value = cfg
             loaded = true
@@ -132,7 +182,11 @@ object VerifiedStreamingServersStore {
         context: Context,
         transform: (VerifiedStreamingServersPrefs) -> VerifiedStreamingServersPrefs
     ): VerifiedStreamingServersPrefs {
-        val next = transform(ensureLoaded(context))
+        val rawNext = transform(ensureLoaded(context))
+        val next = rawNext.copy(
+            timeout320Ms = rawNext.timeout320Ms.coerceIn(2000, 8000),
+            durationTolerance320Sec = rawNext.durationTolerance320Sec.coerceIn(10, 60)
+        )
         _prefs.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("enable_320_servers", next.enable320KbpsServers)
@@ -142,6 +196,15 @@ object VerifiedStreamingServersStore {
             .putBoolean("enable_backup_proxies", next.enableBackupProxyMirrors)
             .putBoolean("enable_live_registry", next.enableLiveRegistryRefresh)
             .putBoolean("enable_open_music_fallback", next.enableOpenMusicFallback)
+            .putString("preferred_audio_codec", next.preferredAudioCodec.name)
+            .putBoolean("wifi_only_streaming", next.wifiOnlyStreaming)
+            .putBoolean("enable_po_token_320kb_probe", next.enablePoToken320KbProbe)
+            .putBoolean("allow_webview_auto_fallback", next.allowWebViewAutoFallback)
+            .putInt("timeout_320_ms", next.timeout320Ms)
+            .putInt("duration_tolerance_320_sec", next.durationTolerance320Sec)
+            .putBoolean("enable_sponsorblock_ad_shield", next.enableSponsorBlockAdShield)
+            .putBoolean("show_stream_source_badge_player", next.showStreamSourceBadgeInPlayer)
+            .putBoolean("friendly_webview_label", next.friendlyWebViewLabel)
             .apply()
         return next
     }
@@ -4845,9 +4908,10 @@ class StreamRepository(private val context: Context) {
         val genericArtist = artistTokens.isEmpty() || track.artist.equals("YouTube", true) || track.artist == "אמן"
         if (!genericArtist && artistTokens.none { tok -> combined.contains(tok) }) return false
 
+        val maxToleranceSec = VerifiedStreamingServersStore.ensureLoaded(context).durationTolerance320Sec.coerceIn(10, 60).toLong()
         if (track.durationMs > 20_000L && candDurationSec > 20L) {
             val diffSec = abs((track.durationMs / 1000L) - candDurationSec)
-            if (diffSec > 28L) return false
+            if (diffSec > maxToleranceSec) return false
         }
         return true
     }
@@ -5095,7 +5159,8 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        val timeoutMs = if (forDownload) 5_500L else 4_500L
+        val base320Timeout = serverCfg.timeout320Ms.coerceIn(2000, 8000).toLong()
+        val timeoutMs = if (forDownload) (base320Timeout + 1_200L) else base320Timeout
         val best = withTimeoutOrNull(timeoutMs) { winner.await() } ?: cobaltFallback.get()
         doneFlag.set(true)
         cancelLosers()
@@ -5342,6 +5407,29 @@ class StreamRepository(private val context: Context) {
 
     private fun rankAudioCandidates(list: List<AudioCandidate>, quality: AudioQuality): List<AudioCandidate> {
         if (list.isEmpty()) return emptyList()
+        val codecPref = VerifiedStreamingServersStore.ensureLoaded(context).preferredAudioCodec
+        if (codecPref == PreferredAudioCodec.AAC_M4A) {
+            val aacList = list.filter { it.isAac }
+            val otherList = list.filterNot { it.isAac }
+            val targetK = when (quality) {
+                AudioQuality.LOW -> 64
+                AudioQuality.NORMAL -> 96
+                AudioQuality.HIGH -> 128
+                AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> 256
+            }
+            return aacList.sortedBy { abs(it.kbps - targetK) } + otherList.sortedBy { abs(it.kbps - targetK) }
+        }
+        if (codecPref == PreferredAudioCodec.OPUS) {
+            val opusList = list.filter { it.isOpus }
+            val otherList = list.filterNot { it.isOpus }
+            val targetK = when (quality) {
+                AudioQuality.LOW -> 64
+                AudioQuality.NORMAL -> 96
+                AudioQuality.HIGH -> 140
+                AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> 256
+            }
+            return opusList.sortedBy { abs(it.kbps - targetK) } + otherList.sortedBy { abs(it.kbps - targetK) }
+        }
         return when (quality) {
             AudioQuality.LOW -> list.sortedBy { it.kbps }
             AudioQuality.NORMAL -> list.sortedWith(

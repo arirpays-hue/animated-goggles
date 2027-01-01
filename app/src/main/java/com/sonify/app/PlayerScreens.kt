@@ -1841,12 +1841,14 @@ fun NowPlayingScreen(
     val scrollState = rememberScrollState()
     val isScrollAtTop by remember { derivedStateOf { scrollState.value == 0 } }
     LaunchedEffect(isScrollAtTop) { onScrollAtTopChanged?.invoke(isScrollAtTop) }
+    val streamServerPrefs by VerifiedStreamingServersStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }
     val is320TargetActive = !isPodcast && !state.settings.offlineMode &&
         track.source == StreamSource.YOUTUBE &&
         vm.repo.is320KbpsRequested(state.settings, forDownload = false)
     val is320ActiveStream = state.resolvedStreams?.codecLabel?.contains("320", ignoreCase = true) == true
     val qualityLabel = when {
-        state.isUsingWebEngine -> "YouTube WebView"
+        state.isUsingWebEngine -> if (streamServerPrefs.friendlyWebViewLabel) "YouTube Stream" else "YouTube WebView"
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
         state.isResolvingStream && is320TargetActive -> str.t("מחפש שרת 320kbps...", "Connecting 320kbps...")
         else -> state.settings.streamSource.label(str.isEn).substringBefore(" (")
@@ -2080,19 +2082,25 @@ fun NowPlayingScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = when {
-                            isPodcast -> track.artist
-                            state.settings.offlineMode -> str.t("אופליין • אודיו מקומי", "OFFLINE • Local Audio")
-                            state.isWeakNetworkActive -> "$qualityLabel • ${str.t("הגנת רשת חלשה", "Weak-Net Shield")}"
-                            else -> qualityLabel
-                        },
-                        color = if (!isPodcast && (state.settings.offlineMode || is320ActiveStream || state.resolvedStreams?.isLossless == true || state.resolvedStreams?.codecLabel == "DISK CACHE")) lgAccent() else SpotifyWhite,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val showQualitySubtitle = isPodcast ||
+                        state.settings.offlineMode ||
+                        state.isWeakNetworkActive ||
+                        streamServerPrefs.showStreamSourceBadgeInPlayer
+                    if (showQualitySubtitle) {
+                        Text(
+                            text = when {
+                                isPodcast -> track.artist
+                                state.settings.offlineMode -> str.t("אופליין • אודיו מקומי", "OFFLINE • Local Audio")
+                                state.isWeakNetworkActive -> "$qualityLabel • ${str.t("הגנת רשת חלשה", "Weak-Net Shield")}"
+                                else -> qualityLabel
+                            },
+                            color = if (!isPodcast && (state.settings.offlineMode || is320ActiveStream || state.resolvedStreams?.isLossless == true || state.resolvedStreams?.codecLabel == "DISK CACHE")) lgAccent() else SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!isPodcast) {

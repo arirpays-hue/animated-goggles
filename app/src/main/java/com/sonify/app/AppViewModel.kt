@@ -771,7 +771,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Automatic In-Stream Ad & Sponsor Auto-Skip (blocks mid-roll/pre-roll sponsor ads in playlists)
-            if (track != null && playing && !buffering && prevState.samplesFeed == null && hasTrackPlaybackBegun && track.source == StreamSource.YOUTUBE) {
+            if (VerifiedStreamingServersStore.prefs.value.enableSponsorBlockAdShield && track != null && playing && !buffering && prevState.samplesFeed == null && hasTrackPlaybackBegun && track.source == StreamSource.YOUTUBE) {
                 PlaylistAdSkipShield.checkAdSkipTargetMs(track.id, pos, effectiveDur)?.let { skipTargetMs ->
                     seekTo(skipTargetMs)
                     notifyStatus(
@@ -3249,6 +3249,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getPlaybackDiskStats(): PlaybackDiskStats = PlaybackDiskManager.getDiskStats(getApplication())
+
+    fun clearStreamingCachesOnly() {
+        resolvedStreamCache.clear()
+        resolvedVideoCache.clear()
+        InnerTubeTurboStreamEngine.clearCache()
+        PlaybackDiskManager.clearWarmStreamIndex(getApplication())
+        repo.clearBackupServerCooldowns()
+        _uiState.update {
+            it.copy(
+                statusMessage = it.strings.t(
+                    "מטמון הזרמים והשהיות השרתים נוקו (ההורדות נשמרו)",
+                    "Stream URL caches & server cooldowns cleared (downloads kept)"
+                )
+            )
+        }
+    }
 
     fun clearPlaybackDiskOnly() {
         PlaybackDiskManager.clearPlaybackDisk(getApplication())
