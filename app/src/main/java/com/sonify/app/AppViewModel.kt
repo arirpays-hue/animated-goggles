@@ -544,12 +544,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         MemesHubController.attachViewModel(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
-        val initSt = _uiState.value
-        if (!initSt.settings.offlineMode && VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly) {
-            val seedId = initSt.recentTracks.firstOrNull { it.source == StreamSource.YOUTUBE && it.id.length == 11 }?.id
-                ?: initSt.likedTracks.firstOrNull { it.source == StreamSource.YOUTUBE && it.id.length == 11 }?.id
-                ?: "jfKfPfyJRdk"
-            audioEngine.webEngine.prewarmForInstantStream(seedId)
+        if (!_uiState.value.settings.offlineMode && VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly) {
+            audioEngine.webEngine.prewarmForInstantStream()
         }
         val startupTab = SonifyUsabilityStore.resolveStartupTab(getApplication())
         if (startupTab != MainTab.HOME) {

@@ -2128,7 +2128,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                                 preferHiRes24BitLossless = true,
                                                 enableHiFiApiLossless = true,
                                                 enableQobuzProxyLossless = true,
-                                                enableArchiveFlacLossless = true,
+                                                enableArchiveFlacLossless = false,
                                                 enable320KbpsServers = true,
                                                 preferredAudioCodec = PreferredAudioCodec.OPUS,
                                                 wifiOnlyStreaming = false
@@ -3552,8 +3552,8 @@ private fun VerifiedLosslessServersSettingsCard(
                 SettingsSwitchRow(
                     title = str.t("Internet Archive Official FLAC (archive.org)", "Internet Archive Official FLAC (archive.org)"),
                     subtitle = str.t(
-                        "מאגר האודיו הציבורי הרשמי לקובצי FLAC מאומתים",
-                        "Official public audio archive strictly filtered to verified .flac files"
+                        "כבוי כברירת מחדל (למוזיקה ישנה/נדירה בלבד — עם סינון אמן ואורך שיר קשיח למניעת תוכן לא קשור)",
+                        "Off by default (for rare/public-domain tracks — strict artist + duration match)"
                     ),
                     checked = prefs.enableArchiveFlacLossless
                 ) { on ->
@@ -3571,9 +3571,9 @@ private fun VerifiedLosslessServersSettingsCard(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(
                         listOf(
-                            3500 to str.t("3.5 ש׳ (מהיר)", "3.5s (Fast)"),
-                            5500 to str.t("5.5 ש׳ (מומלץ)", "5.5s (Best)"),
-                            8000 to str.t("8.0 ש׳ (סבלני)", "8.0s (Patient)")
+                            2200 to str.t("2.2 ש׳ (מהיר)", "2.2s (Fast)"),
+                            3000 to str.t("3.0 ש׳ (מומלץ)", "3.0s (Best)"),
+                            5500 to str.t("5.5 ש׳ (סבלני)", "5.5s (Patient)")
                         )
                     ) { (ms, lbl) ->
                         FilterChip(

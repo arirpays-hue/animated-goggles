@@ -347,17 +347,17 @@ enum class InnerTubeClientProfile(
 
 data class InnerTubeStreamSettings(
     val streamOrder: List<InnerTubeClientProfile> = listOf(
-        InnerTubeClientProfile.TVHTML5,
-        InnerTubeClientProfile.VISION_OS,
-        InnerTubeClientProfile.TV_CLIENT,
         InnerTubeClientProfile.ANDROID_VR,
-        InnerTubeClientProfile.ANDROID_MUSIC,
         InnerTubeClientProfile.ANDROID_VR_LEGACY,
+        InnerTubeClientProfile.ANDROID_MUSIC,
+        InnerTubeClientProfile.TVHTML5,
+        InnerTubeClientProfile.TV_CLIENT,
         InnerTubeClientProfile.ANDROID_EMBEDDED,
+        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.IOS_MUSIC,
-        InnerTubeClientProfile.IOS_PRODUCER,
-        InnerTubeClientProfile.ANDROID_CREATOR,
         InnerTubeClientProfile.WEB_REMIX,
+        InnerTubeClientProfile.ANDROID_CREATOR,
+        InnerTubeClientProfile.IOS_PRODUCER,
         InnerTubeClientProfile.MWEB,
         InnerTubeClientProfile.WEB_EMBEDDED,
         InnerTubeClientProfile.WEB_CREATOR
@@ -594,10 +594,10 @@ object InnerTubeTurboStreamEngine {
     private val apiHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
         .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-        .connectTimeout(1800, TimeUnit.MILLISECONDS)
-        .readTimeout(2400, TimeUnit.MILLISECONDS)
-        .writeTimeout(1800, TimeUnit.MILLISECONDS)
-        .callTimeout(3000, TimeUnit.MILLISECONDS)
+        .connectTimeout(3000, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .writeTimeout(2500, TimeUnit.MILLISECONDS)
+        .callTimeout(4500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -618,9 +618,9 @@ object InnerTubeTurboStreamEngine {
         .dispatcher(apiDispatcher)
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
-        .connectTimeout(1400, TimeUnit.MILLISECONDS)
-        .readTimeout(1100, TimeUnit.MILLISECONDS)
-        .callTimeout(1500, TimeUnit.MILLISECONDS)
+        .connectTimeout(2000, TimeUnit.MILLISECONDS)
+        .readTimeout(1800, TimeUnit.MILLISECONDS)
+        .callTimeout(2500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -869,14 +869,13 @@ object InnerTubeTurboStreamEngine {
             }
             bgHit
         } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
-            // Wave 1: 4-way parallel race of fastest healthy servers (1.45s cap — losers cancelled immediately!)
+            // Wave 1: 4-way parallel race (returns immediately in ~350-800ms on first winner; 3.2s cap prevents false cellular aborts!)
             val wave1 = prioritized.take(4)
-            var raced = raceClients(wave1, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_450L)
+            var raced = raceClients(wave1, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 3_200L)
             if (raced == null && prioritized.size > 4) {
-                // Wave 2: Next 4 servers in parallel (1.30s cap)
                 val wave2 = prioritized.drop(4).take(4)
                 raced = if (wave2.size >= 2) {
-                    raceClients(wave2, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_300L)
+                    raceClients(wave2, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_600L)
                 } else {
                     wave2.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
@@ -884,10 +883,9 @@ object InnerTubeTurboStreamEngine {
                 }
             }
             if (raced == null && prioritized.size > 8) {
-                // Wave 3: Next 4 fallback clients (1.20s cap)
                 val wave3 = prioritized.drop(8).take(4)
                 raced = if (wave3.size >= 2) {
-                    raceClients(wave3, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_200L)
+                    raceClients(wave3, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_200L)
                 } else {
                     wave3.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
@@ -895,10 +893,9 @@ object InnerTubeTurboStreamEngine {
                 }
             }
             if (raced == null && prioritized.size > 12) {
-                // Wave 4: Final official fallback clients (1.10s cap)
                 val wave4 = prioritized.drop(12)
                 raced = if (wave4.size >= 2) {
-                    raceClients(wave4, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_100L)
+                    raceClients(wave4, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_800L)
                 } else {
                     wave4.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
@@ -1570,7 +1567,7 @@ object InnerTubeTurboStreamEngine {
                     val n = input.read(buf)
                     if (n <= 0) break
                     totalRead += n
-                    if (System.currentTimeMillis() - tStart > 1_100L) return false
+                    if (System.currentTimeMillis() - tStart > 1_900L) return false
                 }
                 totalRead >= minBytes
             }
@@ -1622,7 +1619,8 @@ object InnerTubeTurboStreamEngine {
                 // Probe byte 320KB FIRST (past the 15s cutoff) so any 403-gated stream is rejected in <300ms BEFORE playing!
                 val enablePoProbe = VerifiedStreamingServersStore.prefs.value.enablePoToken320KbProbe
                 if (enablePoProbe && clen > 360_000L) {
-                    val midOk = probeSingleByteWindow(
+                    // Single-RTT 320KB probe proves BOTH reachability AND no 15-second PO-Token 403 cutoff!
+                    return probeSingleByteWindow(
                         reqUrl = "${url}${sep}range=327680-335871",
                         userAgent = userAgent,
                         rangeHeader = null,
@@ -1630,7 +1628,6 @@ object InnerTubeTurboStreamEngine {
                         bgGen = bgGen,
                         raceCalls = raceCalls
                     )
-                    if (!midOk) return false
                 }
                 return probeSingleByteWindow(
                     reqUrl = "${url}${sep}range=0-8191",

@@ -1264,7 +1264,7 @@ fun AppViewModel.playTrack(
                     kotlin.math.abs(st2.positionMs - expectedPos) < 500L
                 if (webStillFrozen) {
                     _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
-                    resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true)
+                    resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true, skipWebFallback = true)
                 }
             }
         }
@@ -1471,7 +1471,8 @@ internal fun AppViewModel.resolveAndStartTrack(
     forceVideo: Boolean = false,
     startAtMs: Long = 0L,
     autoPlay: Boolean = true,
-    videoIdOverride: String? = null
+    videoIdOverride: String? = null,
+    skipWebFallback: Boolean = false
 ) {
     activeResolveTrackJob?.cancel()
     activeResolveTrackJob = viewModelScope.launch {
@@ -1501,7 +1502,7 @@ internal fun AppViewModel.resolveAndStartTrack(
             val allowWebFb = srvCfgRes.youtubeStreamOnly ||
                 srvCfgRes.allowWebViewAutoFallback ||
                 settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
-            val canUseWebFallback = allowWebFb &&
+            val canUseWebFallback = !skipWebFallback && allowWebFb &&
                 (OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() || srvCfgRes.youtubeStreamOnly) &&
                 track.source == StreamSource.YOUTUBE &&
                 (srvCfgRes.youtubeStreamOnly || settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) &&

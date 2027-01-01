@@ -614,7 +614,10 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var mobileStartSec: Double = 0.0
     @Volatile private var objectFitCover: Boolean = false
     @Volatile private var audioOnlyFastWebMode: Boolean = false
-    @Volatile private var warmShellReady: Boolean = false
+    @Volatile private var iframeShellLoaded: Boolean = false
+    @Volatile private var pendingIframeVideoId: String? = null
+    @Volatile private var pendingIframeStartSec: Double = 0.0
+    @Volatile private var pendingIframeAutoPlay: Boolean = true
 
     @Volatile private var pendingSeekMs: Long = -1L
     @Volatile private var seekLockUntilMs: Long = 0L
@@ -709,7 +712,7 @@ class WebYouTubeEngine(private val context: Context) {
                     if (isExplicitAdRequest(url)) {
                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
-                    if (YouTubeChromeShield.shouldBlockRequest(url)) {
+                    if (usingMobileFallback && YouTubeChromeShield.shouldBlockRequest(url)) {
                         return if (url.contains("/youtubei/v1/next", true)) {
                             WebResourceResponse("application/json", "utf-8", ByteArrayInputStream("{}".toByteArray()))
                         } else {
@@ -752,17 +755,16 @@ class WebYouTubeEngine(private val context: Context) {
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     val u = url.orEmpty()
-                    if (u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
-                        warmShellReady = true
+                    if (usingMobileFallback || u.contains("m.youtube.com")) {
                         injectMobileAdShieldJs()
                         injectMobileCleanChromeCss()
                         if (activeMode) {
                             val commitGen = loadGeneration.get()
                             mainHandler.postDelayed({
-                                if (activeMode && loadGeneration.get() == commitGen) {
+                                if (activeMode && usingMobileFallback && loadGeneration.get() == commitGen) {
                                     injectMobileVideoBridgeJs()
                                 }
-                            }, 350L)
+                            }, 400L)
                         }
                     } else if (u.contains("consent.youtube.com") || u.contains("consent.google.com")) {
                         evalJs("(function(){var btns=document.querySelectorAll('button,input[type=submit]');for(var i=0;i<btns.length;i++){var t=(btns[i].innerText||btns[i].value||'').toLowerCase();if(t.indexOf('accept')!==-1||t.indexOf('agree')!==-1||t.indexOf('אישור')!==-1||t.indexOf('מסכים')!==-1){btns[i].click();break;}}})();")
@@ -771,12 +773,9 @@ class WebYouTubeEngine(private val context: Context) {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    val u = url.orEmpty()
-                    if (u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
-                        warmShellReady = true
-                    }
                     if (!activeMode) return
-                    if (usingMobileFallback || u.contains("m.youtube.com") || u.contains("youtube.com/embed")) {
+                    val u = url.orEmpty()
+                    if (usingMobileFallback || u.contains("m.youtube.com")) {
                         injectMobileCleanChromeCss()
                         injectMobileVideoBridgeJs()
                     } else {
@@ -869,15 +868,176 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
+    private fun buildInstantIframeShellHtml(): String = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+          <style>
+            html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}
+          </style>
+        </head>
+        <body>
+          <div id="player"></div>
+          <script>
+            try {
+              Object.defineProperty(document,'hidden',{configurable:true,get:function(){return false;}});
+              Object.defineProperty(document,'webkitHidden',{configurable:true,get:function(){return false;}});
+              Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});
+              document.hasFocus = function(){ return true; };
+              document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);
+            } catch(e){}
+            window.ytPlayer = null;
+            window.__sonifyIframeReady = false;
+            window.__sonifyPendingCmd = null;
+            window.userWantsPlay = false;
+            window.__sonifyRate = 1.0;
+            window.__sonifyVol = 1.0;
+            window.__sonifyEndedFired = false;
+
+            window.sonifyIframeLoad = function(vid, startSec, autoPlay, rate, vol) {
+              window.userWantsPlay = !!autoPlay;
+              window.__sonifyRate = rate || 1.0;
+              window.__sonifyVol = (typeof vol === 'number') ? vol : 1.0;
+              window.__sonifyEndedFired = false;
+              if (!window.__sonifyIframeReady || !window.ytPlayer) {
+                window.__sonifyPendingCmd = { vid: vid, startSec: startSec || 0, autoPlay: !!autoPlay };
+                return;
+              }
+              try {
+                if (autoPlay) {
+                  window.ytPlayer.loadVideoById({ videoId: vid, startSeconds: startSec || 0, suggestedQuality: 'small' });
+                  window.ytPlayer.unMute();
+                  window.ytPlayer.setVolume(Math.round(window.__sonifyVol * 100));
+                  window.ytPlayer.setPlaybackRate(window.__sonifyRate);
+                  window.ytPlayer.playVideo();
+                } else {
+                  window.ytPlayer.cueVideoById({ videoId: vid, startSeconds: startSec || 0 });
+                }
+              } catch(e) {
+                SonifyBridge.onPlayerError(999);
+              }
+            };
+
+            window.sonifyPlay = function() {
+              window.userWantsPlay = true;
+              if (window.ytPlayer && window.ytPlayer.playVideo) {
+                try {
+                  window.ytPlayer.unMute();
+                  window.ytPlayer.setVolume(Math.round((window.__sonifyVol || 1) * 100));
+                  window.ytPlayer.playVideo();
+                } catch(e){}
+              }
+            };
+            window.sonifyPause = function() {
+              window.userWantsPlay = false;
+              if (window.ytPlayer && window.ytPlayer.pauseVideo) {
+                try { window.ytPlayer.pauseVideo(); } catch(e){}
+              }
+            };
+            window.sonifySeek = function(sec) {
+              if (window.ytPlayer && window.ytPlayer.seekTo) {
+                try { window.ytPlayer.seekTo(Math.max(0, sec), true); } catch(e){}
+              }
+            };
+            window.sonifySetRate = function(r) {
+              window.__sonifyRate = r;
+              if (window.ytPlayer && window.ytPlayer.setPlaybackRate) {
+                try { window.ytPlayer.setPlaybackRate(r); } catch(e){}
+              }
+            };
+            window.sonifySetVol = function(v) {
+              window.__sonifyVol = v;
+              if (window.ytPlayer && window.ytPlayer.setVolume) {
+                try {
+                  if (v <= 0.001) window.ytPlayer.mute();
+                  else { window.ytPlayer.unMute(); window.ytPlayer.setVolume(Math.round(v * 100)); }
+                } catch(e){}
+              }
+            };
+
+            function startIframeTicker() {
+              if (window.__sonifyIframeTick) clearInterval(window.__sonifyIframeTick);
+              window.__sonifyIframeTick = setInterval(function() {
+                try {
+                  if (!window.ytPlayer || typeof window.ytPlayer.getPlayerState !== 'function') return;
+                  var st = window.ytPlayer.getPlayerState();
+                  var pos = Math.floor((window.ytPlayer.getCurrentTime() || 0) * 1000);
+                  var dur = Math.floor((window.ytPlayer.getDuration() || 0) * 1000);
+                  var playing = (st === 1);
+                  var buffering = (st === 3) || (window.userWantsPlay && st !== 1 && st !== 0 && st !== 2);
+                  if (window.userWantsPlay && (st === 2 || st === 5 || st === -1)) {
+                    try { window.ytPlayer.unMute(); window.ytPlayer.playVideo(); } catch(e){}
+                  }
+                  if (st === 0 && !window.__sonifyEndedFired) {
+                    window.__sonifyEndedFired = true;
+                    SonifyBridge.onTrackEnded();
+                  } else if (st !== 0) {
+                    window.__sonifyEndedFired = false;
+                  }
+                  SonifyBridge.onTick(pos, dur, playing, buffering);
+                } catch(e){}
+              }, 200);
+            }
+
+            function onYouTubeIframeAPIReady() {
+              try {
+                window.ytPlayer = new YT.Player('player', {
+                  width: '100%',
+                  height: '100%',
+                  playerVars: {
+                    autoplay: 1,
+                    controls: 0,
+                    disablekb: 1,
+                    fs: 0,
+                    modestbranding: 1,
+                    playsinline: 1,
+                    rel: 0,
+                    origin: 'https://www.youtube.com'
+                  },
+                  events: {
+                    onReady: function() {
+                      window.__sonifyIframeReady = true;
+                      SonifyBridge.onPlayerReady();
+                      startIframeTicker();
+                      if (window.__sonifyPendingCmd) {
+                        var cmd = window.__sonifyPendingCmd;
+                        window.__sonifyPendingCmd = null;
+                        window.sonifyIframeLoad(cmd.vid, cmd.startSec, cmd.autoPlay, window.__sonifyRate, window.__sonifyVol);
+                      }
+                    },
+                    onStateChange: function(ev) {
+                      if (ev && ev.data === 0 && !window.__sonifyEndedFired) {
+                        window.__sonifyEndedFired = true;
+                        SonifyBridge.onTrackEnded();
+                      }
+                    },
+                    onError: function(ev) {
+                      SonifyBridge.onPlayerError(ev ? (ev.data || 150) : 150);
+                    }
+                  }
+                });
+              } catch(e) {
+                SonifyBridge.onPlayerError(998);
+              }
+            }
+          </script>
+          <script src="https://www.youtube.com/iframe_api" async></script>
+        </body>
+        </html>
+    """.trimIndent()
+
     /**
-     * Pre-boots the WebView Chromium renderer & YouTube player shell while idle so the VERY FIRST
-     * YouTube Stream song starts via sub-millisecond in-memory `loadVideoById()` with ZERO page reload!
+     * Pre-boots the ultra-lightweight official YouTube IFrame API shell in idle mode (0 audio/video downloaded!).
+     * Once booted, EVERY song switches via `ytPlayer.loadVideoById()` in <1ms with ZERO page reload!
      */
-    fun prewarmForInstantStream(seedVideoId: String = "jfKfPfyJRdk") {
-        if (activeMode || warmShellReady) return
+    fun prewarmForInstantStream() {
+        if (activeMode || iframeShellLoaded) return
         mainHandler.post {
-            if (activeMode || warmShellReady) return@post
+            if (activeMode || iframeShellLoaded) return@post
             audioOnlyFastWebMode = true
+            usingMobileFallback = false
+            iframeShellLoaded = true
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
             if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
@@ -890,10 +1050,7 @@ class WebYouTubeEngine(private val context: Context) {
             }
             wv.onResume()
             wv.resumeTimers()
-            val curUrl = wv.url.orEmpty()
-            if (!curUrl.contains("m.youtube.com/watch")) {
-                wv.loadUrl("https://m.youtube.com/watch?v=$seedVideoId")
-            }
+            wv.loadDataWithBaseURL("https://www.youtube.com", buildInstantIframeShellHtml(), "text/html", "UTF-8", null)
         }
     }
 
@@ -909,7 +1066,7 @@ class WebYouTubeEngine(private val context: Context) {
         autoPlay: Boolean = true,
         audioOnlyFast: Boolean = false
     ) {
-        loadGeneration.incrementAndGet()
+        val gen = loadGeneration.incrementAndGet()
         activeMode = true
         audioOnlyFastWebMode = audioOnlyFast
         userWantsPlayFlag = autoPlay
@@ -923,18 +1080,23 @@ class WebYouTubeEngine(private val context: Context) {
         val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         mobileStartSec = startSec
 
-        loadMobileWatchFallback(videoId, startAtMs)
+        if (audioOnlyFast) {
+            loadViaInstantIframePlayer(videoId, startAtMs, gen)
+        } else {
+            loadMobileWatchFallback(videoId, startAtMs)
+        }
     }
 
-    private fun loadMobileWatchFallback(videoId: String, startAtMs: Long) {
-        val gen = loadGeneration.get()
-        usingMobileFallback = true
-        iframePlayerReady = false
-        mobileStartSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
-        val wantPlay = userWantsPlayFlag
-        val vol = currentVolume.coerceIn(0f, 1f)
-        val rate = currentRate
+    private fun loadViaInstantIframePlayer(videoId: String, startAtMs: Long, gen: Int) {
         val safeVid = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+        val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
+        val wantPlay = userWantsPlayFlag
+        val rate = currentRate
+        val vol = currentVolume.coerceIn(0f, 1f)
+        usingMobileFallback = false
+        pendingIframeVideoId = safeVid
+        pendingIframeStartSec = startSec
+        pendingIframeAutoPlay = wantPlay
 
         mainHandler.post {
             if (loadGeneration.get() != gen || !activeMode) return@post
@@ -952,73 +1114,63 @@ class WebYouTubeEngine(private val context: Context) {
             wv.onResume()
             wv.resumeTimers()
 
-            val curUrl = wv.url.orEmpty()
-            val canTryInstantSpaSwap = warmShellReady && curUrl.contains("m.youtube.com/watch")
-
-            fun coldLoadWatchPage() {
-                if (loadGeneration.get() != gen || !activeMode) return
-                val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
-                wv.loadUrl("https://m.youtube.com/watch?v=$safeVid$tParam")
-                mainHandler.postDelayed({
-                    if (activeMode && loadGeneration.get() == gen) {
-                        injectMobileCleanChromeCss()
-                        injectMobileVideoBridgeJs()
-                    }
-                }, 1_100L)
-                mainHandler.postDelayed({
-                    if (activeMode && loadGeneration.get() == gen && !hasActuallyStarted) {
-                        injectMobileVideoBridgeJs()
-                    }
-                }, 2_600L)
-            }
-
-            if (canTryInstantSpaSwap) {
-                // Sub-Millisecond In-Process SPA Handoff (<1ms JS dispatch — ZERO HTML reload, ZERO JS re-parse!)
-                val fastSwapJs = """
-                    (function(){
-                      try {
-                        var mp = document.getElementById('movie_player');
-                        if (mp && typeof mp.loadVideoById === 'function') {
-                          window.__sonifyGen = $gen;
-                          window.userWantsPlay = ${if (wantPlay) "true" else "false"};
-                          window.__sonifyStartSec = $mobileStartSec;
-                          window.__sonifyAppliedStart = true;
-                          window.__sonifyRate = $rate;
-                          window.__sonifyVol = $vol;
-                          window.__sonifyEndedFired = false;
-                          window.__sonifyLastPos = -1;
-                          window.__sonifyLastTickSig = '';
-                          if (${if (wantPlay) "true" else "false"}) {
-                            mp.loadVideoById({ videoId: '$safeVid', startSeconds: $mobileStartSec });
-                            try { mp.unMute(); } catch(e){}
-                            try { mp.setVolume(${(vol * 100).toInt()}); } catch(e){}
-                            try { mp.setPlaybackRate($rate); } catch(e){}
-                            try { mp.playVideo(); } catch(e){}
-                          } else if (typeof mp.cueVideoById === 'function') {
-                            mp.cueVideoById({ videoId: '$safeVid', startSeconds: $mobileStartSec });
-                          }
-                          return 'SPA_OK';
-                        }
-                      } catch(e) {}
-                      return 'FALLBACK';
-                    })();
-                """.trimIndent()
-                wv.evaluateJavascript(fastSwapJs) { res ->
-                    if (loadGeneration.get() != gen || !activeMode) return@evaluateJavascript
-                    if (res != null && res.contains("SPA_OK")) {
-                        injectMobileVideoBridgeJs()
-                        mainHandler.postDelayed({
-                            if (activeMode && loadGeneration.get() == gen && !hasActuallyStarted && userWantsPlayFlag) {
-                                evalJs("if(typeof sonifyPlay==='function'){sonifyPlay();}")
-                            }
-                        }, 650L)
-                    } else {
-                        coldLoadWatchPage()
-                    }
-                }
+            if (iframePlayerReady && iframeShellLoaded) {
+                // Sub-millisecond official YouTube IFrame API switch (<1ms JS dispatch, ZERO page reload!)
+                pendingIframeVideoId = null
+                wv.evaluateJavascript("if(typeof sonifyIframeLoad==='function'){sonifyIframeLoad('$safeVid',$startSec,${if (wantPlay) "true" else "false"},$rate,$vol);}", null)
             } else {
-                coldLoadWatchPage()
+                if (!iframeShellLoaded) {
+                    iframeShellLoaded = true
+                    wv.loadDataWithBaseURL("https://www.youtube.com", buildInstantIframeShellHtml(), "text/html", "UTF-8", null)
+                }
+                // If IFrame shell doesn't become ready within 1.8s, fall back cleanly to m.youtube.com!
+                mainHandler.postDelayed({
+                    if (activeMode && loadGeneration.get() == gen && !iframePlayerReady && !usingMobileFallback) {
+                        iframeShellLoaded = false
+                        loadMobileWatchFallback(safeVid, startAtMs)
+                    }
+                }, 1_800L)
             }
+        }
+    }
+
+    private fun loadMobileWatchFallback(videoId: String, startAtMs: Long) {
+        val gen = loadGeneration.get()
+        usingMobileFallback = true
+        iframePlayerReady = false
+        iframeShellLoaded = false
+        pendingIframeVideoId = null
+        mobileStartSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
+        val safeVid = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+
+        mainHandler.post {
+            if (loadGeneration.get() != gen || !activeMode) return@post
+            val wv = ensureWebView()
+            wv.keepAudioAliveInBackground = true
+            wv.setBackgroundColor(android.graphics.Color.BLACK)
+            if (wv.parent == null && (wv.width <= 0 || wv.height <= 0)) {
+                runCatching {
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(202, View.MeasureSpec.EXACTLY)
+                    wv.measure(wSpec, hSpec)
+                    wv.layout(0, 0, 360, 202)
+                }
+            }
+            wv.onResume()
+            wv.resumeTimers()
+            val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
+            wv.loadUrl("https://m.youtube.com/watch?v=$safeVid$tParam")
+            mainHandler.postDelayed({
+                if (activeMode && usingMobileFallback && loadGeneration.get() == gen) {
+                    injectMobileCleanChromeCss()
+                    injectMobileVideoBridgeJs()
+                }
+            }, 1_100L)
+            mainHandler.postDelayed({
+                if (activeMode && usingMobileFallback && loadGeneration.get() == gen && !hasActuallyStarted) {
+                    injectMobileVideoBridgeJs()
+                }
+            }, 2_400L)
         }
     }
 
@@ -1330,7 +1482,11 @@ class WebYouTubeEngine(private val context: Context) {
     fun pauseForFastWebSwitch() {
         userWantsPlayFlag = false
         isPlayingNow = false
-        evalJs("window.userWantsPlay=false;try{var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo)mp.pauseVideo();}catch(e){}")
+        evalJs(
+            "window.userWantsPlay=false;" +
+                "if(typeof sonifyPause==='function'){try{sonifyPause();}catch(e){}}" +
+                "else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}"
+        )
     }
 
     fun stopAndDeactivate() {
@@ -1393,6 +1549,13 @@ class WebYouTubeEngine(private val context: Context) {
         @JavascriptInterface
         fun onPlayerReady() {
             iframePlayerReady = true
+            val pVid = pendingIframeVideoId
+            if (activeMode && !usingMobileFallback && !pVid.isNullOrBlank()) {
+                val pSec = pendingIframeStartSec
+                val pAuto = pendingIframeAutoPlay
+                pendingIframeVideoId = null
+                evalJs("if(typeof sonifyIframeLoad==='function'){sonifyIframeLoad('$pVid',$pSec,${if (pAuto) "true" else "false"},$currentRate,${currentVolume.coerceIn(0f, 1f)});}")
+            }
         }
 
         @JavascriptInterface
@@ -1407,6 +1570,7 @@ class WebYouTubeEngine(private val context: Context) {
             val vid = activeVideoId
             val pos = currentPosMs
             if (vid.isNotBlank() && !usingMobileFallback) {
+                // Major-label songs with embed blocked (101/150) immediately fall back to m.youtube.com!
                 loadMobileWatchFallback(vid, pos)
             }
         }
