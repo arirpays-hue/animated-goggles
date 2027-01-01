@@ -2400,6 +2400,10 @@ class AudioEngine(private val context: Context) {
                 resolved.audioUrl.contains("itunes.apple.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("mzstatic.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("piped", ignoreCase = true) ||
+                resolved.audioUrl.contains("saavncdn.com", ignoreCase = true) ||
+                resolved.audioUrl.contains("jiosaavn.com", ignoreCase = true) ||
+                resolved.audioUrl.contains("audius.co", ignoreCase = true) ||
+                resolved.codecLabel.contains("320kbps", ignoreCase = true) ||
                 resolved.codecLabel.contains("CDN", ignoreCase = true) ||
                 resolved.codecLabel.contains("Piped", ignoreCase = true) ||
                 resolved.codecLabel.contains("InnerTube", ignoreCase = true)

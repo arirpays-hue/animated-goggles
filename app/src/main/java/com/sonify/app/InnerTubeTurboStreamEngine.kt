@@ -1749,19 +1749,26 @@ object InnerTubeTurboStreamEngine {
             // - Normal / High quality: prefer fast-start M4A (itag 140 has moov+sidx at byte 0 -> 1-shot start & seek!)
             val targetBps = preferredKbps.coerceIn(48, 320) * 1000
             val dataSavingMode = preferredKbps <= 80
+            val highBitrateMode = preferredKbps >= 256
             val rankedAudios = audioCandidates.sortedBy { f ->
                 val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
                 val mime = f.optString("mimeType").lowercase()
                 val itag = f.optInt("itag", 0)
-                val codecPenalty = if (dataSavingMode) {
-                    when {
+                val codecPenalty = when {
+                    dataSavingMode -> when {
                         itag == 139 || itag == 249 || itag == 250 -> 0
                         mime.contains("opus") && bps <= 85_000 -> 4_000
                         mime.contains("mp4a") && bps <= 85_000 -> 6_000
                         else -> 45_000
                     }
-                } else {
-                    when {
+                    highBitrateMode -> when {
+                        itag == 141 || itag == 774 || bps >= 220_000 -> 0
+                        itag == 251 || (mime.contains("opus") && bps >= 120_000) -> 8_000
+                        itag == 140 -> 26_000
+                        mime.contains("mp4a") || mime.contains("mp4") -> 32_000
+                        else -> 65_000
+                    }
+                    else -> when {
                         itag == 140 || itag == 139 -> 0
                         mime.contains("mp4a") || mime.contains("mp4") -> 6_000
                         mime.contains("opus") -> 22_000
@@ -1904,8 +1911,8 @@ fun InnerTubeStreamSourcesCard(
                     )
                     Text(
                         str.t(
-                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + 36+ שרתי גיבוי מאומתים (Piped/Invidious/Cobalt/Audius/Archive)",
-                            "${InnerTubeClientProfile.entries.size} InnerTube servers + 36+ verified backup mirrors (Piped/Invidious/Cobalt/Audius/Archive)"
+                            "${InnerTubeClientProfile.entries.size} שרתי InnerTube + שרתי 320kbps מאומתים (JioSaavn/Audius/Cobalt) + 34+ גיבויים",
+                            "${InnerTubeClientProfile.entries.size} InnerTube servers + verified 320kbps (JioSaavn/Audius/Cobalt) + 34+ backups"
                         ),
                         color = SpotifySubtle,
                         fontSize = 11.sp,

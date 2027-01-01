@@ -94,7 +94,14 @@ object PlaybackDiskManager {
     fun cacheKeyFor(trackId: String, audioUrl: String = ""): String {
         val safeId = safeTrackId(trackId)
         val itag = Regex("[?&]itag=(\\d+)").find(audioUrl)?.groupValues?.get(1)
-        return if (!itag.isNullOrBlank()) "sonify_track_${safeId}_i$itag" else "sonify_track_$safeId"
+        if (!itag.isNullOrBlank()) return "sonify_track_${safeId}_i$itag"
+        val lower = audioUrl.lowercase()
+        return when {
+            lower.contains("saavncdn.com") || lower.contains("jiosaavn.com") -> "sonify_track_${safeId}_saavn320"
+            lower.contains("audius.co") -> "sonify_track_${safeId}_audius320"
+            lower.contains("_320.") || lower.contains("320kbps") -> "sonify_track_${safeId}_hq320"
+            else -> "sonify_track_$safeId"
+        }
     }
 
     /**

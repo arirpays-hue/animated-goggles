@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.provider.MediaStore
+import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -198,7 +201,7 @@ class StreamRepository(private val context: Context) {
         "https://invidious.f5.si"
     )
 
-    // Curated vetted open-source Cobalt API instances (HTTPS only)
+    // Curated vetted open-source Cobalt API instances (HTTPS only, supports audioBitrate=320)
     private val cobaltInstances = listOf(
         "https://api.cobalt.tools",
         "https://cobalt-api.kwiatekmiki.com",
@@ -206,6 +209,11 @@ class StreamRepository(private val context: Context) {
         "https://api.cobalt.best",
         "https://cobalt-backend.canine.tools",
         "https://cobalt-api.ayo.tf"
+    )
+
+    // Curated non-malicious 320kbps open-source JioSaavn API mirrors (returns official aac.saavncdn.com 320kbps AAC)
+    private val jiosaavn320ApiMirrors = listOf(
+        "https://saavn.sumit.co"
     )
 
     // Live thread-safe instance pools (seeded with vetted defaults + refreshed safely from official registries)
@@ -380,6 +388,26 @@ class StreamRepository(private val context: Context) {
         )
     }
 
+    /**
+     * True when the user explicitly selected 320kbps / Lossless (VERY_HIGH / LOSSLESS) in Settings
+     * and Data Saver is OFF.
+     */
+    fun is320KbpsRequested(settings: AppSettings, forDownload: Boolean = false): Boolean {
+        if (settings.dataSaver) return false
+        val raw = when {
+            forDownload -> settings.downloadQuality
+            isOnWifi() -> settings.wifiQuality
+            else -> settings.cellularQuality
+        }
+        val eff = effectiveQuality(settings, forDownload)
+        return raw == AudioQuality.VERY_HIGH ||
+            raw == AudioQuality.LOSSLESS ||
+            raw.kbps >= 256 ||
+            eff == AudioQuality.VERY_HIGH ||
+            eff == AudioQuality.LOSSLESS ||
+            eff.kbps >= 256
+    }
+
     fun getOfflineFile(trackId: String): File = downloadEngine.getOfflineFile(trackId)
     fun getPrecachedAudioFile(trackId: String): File = downloadEngine.getPrecachedAudioFile(trackId)
     fun getOfflineTrackIds(): Set<String> = downloadEngine.getOfflineTrackIds()
@@ -493,6 +521,38 @@ class StreamRepository(private val context: Context) {
             val cmdDl = SonifyComedyHub.downloadDirectComedyAudio(track, targetFile, onProgress)
             if (cmdDl.first) launchArtworkNonBlocking()
             return@coroutineScope cmdDl
+        }
+
+        // 320kbps Verified High-Bitrate Download Path (only when user explicitly chose 320kbps / Lossless in Settings!)
+        if (track.source == StreamSource.YOUTUBE && !track.isPodcastOrAudiobook && is320KbpsRequested(settings, forDownload = true)) {
+            val hq320 = runCatching { resolve320KbpsVerifiedStream(track, forDownload = true) }.getOrNull()
+            if (hq320 != null && !hq320.audioUrl.contains(".m3u8", true)) {
+                var lastSpeedMbps = 0f
+                val ok320 = InnerTubeTurboStreamEngine.downloadFileTurbo(
+                    context = context,
+                    streamUrl = hq320.audioUrl,
+                    targetFile = targetFile,
+                    expectedSizeBytes = -1L,
+                    userAgent = hq320.userAgent,
+                    maxThreadsOverride = maxThreadsOverride
+                ) { pct, speed ->
+                    lastSpeedMbps = speed
+                    onProgress(pct)
+                }
+                if (ok320 && targetFile.exists() && targetFile.length() > 32_768L) {
+                    launchArtworkNonBlocking()
+                    DownloadTelemetryStore.record(
+                        context = context,
+                        trackTitle = track.title,
+                        sourceEngine = hq320.codecLabel,
+                        sizeMb = targetFile.length() / (1024f * 1024f),
+                        speedMbps = lastSpeedMbps,
+                        success = true
+                    )
+                    val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
+                    return@coroutineScope true to "${hq320.codecLabel}$spdTxt"
+                }
+            }
         }
 
         // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
@@ -3750,9 +3810,15 @@ class StreamRepository(private val context: Context) {
             val url = "$base/rest/stream.view?id=$encId&$formatParam&$auth"
             return@withContext ResolvedStreams(audioUrl = url, isLossless = quality == AudioQuality.LOSSLESS, codecLabel = if (quality == AudioQuality.LOSSLESS) "FLAC Lossless" else "${quality.kbps}kbps")
         }
-        resolveYouTubeNonWrapping(track.id, quality, attemptIndex, strictAudioOnly = forDownload)
+        val want320 = is320KbpsRequested(settings, forDownload)
+        if (want320 && attemptIndex == 0 && !track.isPodcastOrAudiobook && track.title.isNotBlank()) {
+            val verified320 = runCatching { resolve320KbpsVerifiedStream(track, forDownload = forDownload) }.getOrNull()
+            if (verified320 != null) return@withContext verified320
+        }
+        val effectiveYtQuality = if (want320 && quality.kbps < 256) AudioQuality.VERY_HIGH else quality
+        resolveYouTubeNonWrapping(track.id, effectiveYtQuality, attemptIndex, strictAudioOnly = forDownload)
             ?: if (!track.isPodcastOrAudiobook && track.title.isNotBlank()) {
-                resolveOpenMusicBackupStream(track)
+                resolveOpenMusicBackupStream(track, preferHighBitrate = want320)
             } else null
     }
 
@@ -3984,7 +4050,7 @@ class StreamRepository(private val context: Context) {
         { fetchInnerTubeClient(videoId, "TV_SIMPLY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "ANDROID_VR_LEGACY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchYtDlpDirectStream(videoId, quality) },
-        { fetchCobaltAudio(videoId) },
+        { fetchCobaltAudio(videoId, quality) },
         { fetchPipedStream(videoId, quality, strictAudioOnly = strictAudioOnly) },
         { fetchInvidiousProxiedStream(videoId, strictAudioOnly = strictAudioOnly) }
     )
@@ -4397,7 +4463,7 @@ class StreamRepository(private val context: Context) {
 
         pipedTop.forEach { base -> launchProbe { fetchSinglePipedInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
         invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
-        cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId, raceCalls, doneFlag) } }
+        cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId, quality, raceCalls, doneFlag) } }
 
         val best = withTimeoutOrNull(3_800L) { winner.await() }
         doneFlag.set(true)
@@ -4408,14 +4474,24 @@ class StreamRepository(private val context: Context) {
     private fun fetchSingleCobaltInstance(
         base: String,
         videoId: String,
+        quality: AudioQuality = AudioQuality.HIGH,
         raceCalls: MutableSet<Call>? = null,
         doneFlag: AtomicBoolean? = null
     ): ResolvedStreams? {
         if (doneFlag?.get() == true) return null
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+        val want320 = quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256
+        val bitrateStr = when {
+            want320 -> "320"
+            quality == AudioQuality.HIGH -> "256"
+            quality == AudioQuality.LOW -> "64"
+            else -> "128"
+        }
         val body = JSONObject().apply {
             put("url", "https://www.youtube.com/watch?v=$videoId")
-            put("downloadMode", "audio"); put("audioFormat", "mp3")
+            put("downloadMode", "audio")
+            put("audioFormat", "mp3")
+            put("audioBitrate", bitrateStr)
         }.toString()
         val t0 = System.currentTimeMillis()
         var activeCall: Call? = null
@@ -4430,7 +4506,7 @@ class StreamRepository(private val context: Context) {
                 if (!resp.isSuccessful) return@use null
                 val u = JSONObject(resp.body?.string() ?: return@use null).optString("url")
                 if (u.startsWith("http") && doneFlag?.get() != true && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) {
-                    ResolvedStreams(u, userAgent = ua, codecLabel = "Cobalt MP3")
+                    ResolvedStreams(u, userAgent = ua, codecLabel = "${bitrateStr}kbps Cobalt MP3")
                 } else null
             }
         }.getOrNull()
@@ -4591,7 +4667,266 @@ class StreamRepository(private val context: Context) {
      * Only invoked when ALL YouTube InnerTube clients, ALL Piped/Invidious/Cobalt mirrors, AND yt-dlp fail.
      * Enforces strict normalized title + artist token matching so it NEVER plays an unrelated song!
      */
-    private suspend fun resolveOpenMusicBackupStream(track: Track): ResolvedStreams? = withContext(Dispatchers.IO) {
+    private fun isAllowed320StreamHost(rawUrl: String): Boolean {
+        if (!isSafePublicHttpsHost(rawUrl)) return false
+        val host = rawUrl.trim().removePrefix("https://").substringBefore("/").substringBefore(":").lowercase()
+        return host == "aac.saavncdn.com" ||
+            host.endsWith(".saavncdn.com") ||
+            host.endsWith(".jiosaavn.com") ||
+            host == "api.audius.co" ||
+            host.endsWith(".audius.co") ||
+            host == "archive.org" ||
+            host.endsWith(".archive.org")
+    }
+
+    private fun decryptJioSaavnMediaUrl320(encryptedBase64: String): String? {
+        if (encryptedBase64.isBlank()) return null
+        return runCatching {
+            val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding")
+            val keySpec = SecretKeySpec("38346591".toByteArray(Charsets.UTF_8), "DES")
+            cipher.init(Cipher.DECRYPT_MODE, keySpec)
+            val decoded = Base64.decode(encryptedBase64.trim(), Base64.DEFAULT)
+            val rawUrl = String(cipher.doFinal(decoded), Charsets.UTF_8).trim()
+                .replaceFirst("http://", "https://")
+            val upgraded = rawUrl
+                .replace("_96.mp4", "_320.mp4")
+                .replace("_160.mp4", "_320.mp4")
+                .replace("_48.mp4", "_320.mp4")
+            if (isAllowed320StreamHost(upgraded)) upgraded else null
+        }.getOrNull()
+    }
+
+    private fun isStrict320SongMatch(
+        track: Track,
+        titleTokens: List<String>,
+        artistTokens: List<String>,
+        candTitle: String,
+        candArtist: String,
+        candDurationSec: Long = 0L
+    ): Boolean {
+        if (titleTokens.isEmpty()) return false
+        val origLow = track.title.lowercase()
+        val ct = candTitle.lowercase()
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace("&#039;", "'")
+        val ca = candArtist.lowercase()
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace("&#039;", "'")
+        val combined = "$ct $ca"
+
+        // Block mismatched covers/remixes/karaoke/slowed versions unless requested in original track title
+        val variantBlock = listOf("remix", "cover", "karaoke", "slowed", "sped up", "speed up", "lofi", "lo-fi", "8d", "instrumental", "unplugged", "live", "mashup")
+        if (variantBlock.any { w -> ct.contains(w) && !origLow.contains(w) }) return false
+
+        val titleHits = titleTokens.count { tok -> ct.contains(tok) }
+        val titleOk = if (titleTokens.size <= 2) titleHits == titleTokens.size
+        else (titleHits.toFloat() / titleTokens.size.toFloat()) >= 0.80f
+        if (!titleOk) return false
+
+        val genericArtist = artistTokens.isEmpty() || track.artist.equals("YouTube", true) || track.artist == "אמן"
+        if (!genericArtist && artistTokens.none { tok -> combined.contains(tok) }) return false
+
+        if (track.durationMs > 20_000L && candDurationSec > 20L) {
+            val diffSec = abs((track.durationMs / 1000L) - candDurationSec)
+            if (diffSec > 18L) return false
+        }
+        return true
+    }
+
+    /**
+     * Verified Non-Malicious 320kbps High-Bitrate Stream Resolver:
+     * Runs ONLY when the user explicitly selects 320kbps (VERY_HIGH / LOSSLESS) in Settings.
+     * Races official JioSaavn Direct API (320kbps AAC), vetted FOSS JioSaavn mirror (saavn.sumit.co),
+     * and official Audius Decentralized Open Audio Protocol (up to 320kbps MP3) in parallel (2.0s cap),
+     * cancelling losing sockets immediately and verifying exact title + artist + duration + audio bytes.
+     */
+    private suspend fun resolve320KbpsVerifiedStream(
+        track: Track,
+        forDownload: Boolean = false
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
+        val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
+        val titleTokens = tokenizeMatchText(cleanTitle)
+        val artistTokens = tokenizeMatchText(cleanArtist)
+        if (titleTokens.isEmpty()) return@withContext null
+
+        val queryText = "$cleanTitle $cleanArtist".trim()
+        val encQ = URLEncoder.encode(queryText, "UTF-8")
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+
+        val totalProbes = 2 + jiosaavn320ApiMirrors.size
+        val winner = CompletableDeferred<ResolvedStreams?>()
+        val doneFlag = AtomicBoolean(false)
+        val remaining = AtomicInteger(totalProbes)
+        val raceCalls = ConcurrentHashMap.newKeySet<Call>()
+
+        fun cancelLosers() {
+            raceCalls.toList().forEach { runCatching { it.cancel() } }
+            raceCalls.clear()
+        }
+
+        fun submitProbe(block: () -> ResolvedStreams?) {
+            raceScope.launch {
+                val res = if (!doneFlag.get()) runCatching { block() }.getOrNull() else null
+                if (res != null && doneFlag.compareAndSet(false, true)) {
+                    winner.complete(res)
+                    cancelLosers()
+                } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                    winner.complete(null)
+                }
+            }
+        }
+
+        // 1. Official JioSaavn Direct API (https://www.jiosaavn.com/api.php -> aac.saavncdn.com 320kbps AAC)
+        submitProbe {
+            val req = Request.Builder()
+                .url("https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&ctx=web6dot0&api_version=4&q=$encQ&n=6&p=1")
+                .header("User-Agent", ua)
+                .header("Accept", "application/json")
+                .build()
+            val call = fastProxyClient.newCall(req)
+            raceCalls.add(call)
+            if (doneFlag.get()) { runCatching { call.cancel() }; return@submitProbe null }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val results = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("results") ?: return@use null
+                    for (i in 0 until results.length().coerceAtMost(6)) {
+                        if (doneFlag.get()) return@use null
+                        val item = results.optJSONObject(i) ?: continue
+                        val more = item.optJSONObject("more_info") ?: continue
+                        val has320 = more.optString("320kbps", "false").equals("true", ignoreCase = true)
+                        if (!has320) continue
+                        val candTitle = item.optString("title").ifBlank { item.optString("song") }.trim()
+                        val candArtist = more.optJSONObject("artistMap")
+                            ?.optJSONArray("primary_artists")
+                            ?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name") }.joinToString(", ") }
+                            .orEmpty()
+                            .ifBlank { item.optString("subtitle").trim() }
+                        val candDurSec = more.optString("duration").toLongOrNull() ?: 0L
+                        if (!isStrict320SongMatch(track, titleTokens, artistTokens, candTitle, candArtist, candDurSec)) continue
+                        val encUrl = more.optString("encrypted_media_url").trim()
+                        val stream320 = decryptJioSaavnMediaUrl320(encUrl) ?: continue
+                        if (!doneFlag.get() && verifyMediaStreamDeep(stream320, ua, strictAudioOnly = true)) {
+                            return@use ResolvedStreams(
+                                audioUrl = stream320,
+                                userAgent = ua,
+                                codecLabel = "320kbps JioSaavn AAC"
+                            )
+                        }
+                    }
+                    null
+                }
+            } finally {
+                raceCalls.remove(call)
+            }
+        }
+
+        // 2. Vetted Open-Source JioSaavn API Mirror (saavn.sumit.co -> verified official aac.saavncdn.com 320kbps)
+        jiosaavn320ApiMirrors.forEach { mirrorBase ->
+            submitProbe {
+                if (!isSafePublicHttpsHost(mirrorBase)) return@submitProbe null
+                val req = Request.Builder()
+                    .url("$mirrorBase/api/search/songs?query=$encQ&limit=6")
+                    .header("User-Agent", ua)
+                    .header("Accept", "application/json")
+                    .build()
+                val call = fastProxyClient.newCall(req)
+                raceCalls.add(call)
+                if (doneFlag.get()) { runCatching { call.cancel() }; return@submitProbe null }
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful || doneFlag.get()) return@use null
+                        val results = JSONObject(resp.body?.string() ?: return@use null)
+                            .optJSONObject("data")?.optJSONArray("results") ?: return@use null
+                        for (i in 0 until results.length().coerceAtMost(6)) {
+                            if (doneFlag.get()) return@use null
+                            val item = results.optJSONObject(i) ?: continue
+                            val candTitle = item.optString("name").trim()
+                            val candArtist = item.optJSONObject("artists")
+                                ?.optJSONArray("primary")
+                                ?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name") }.joinToString(", ") }
+                                .orEmpty()
+                            val candDurSec = item.optLong("duration", 0L)
+                            if (!isStrict320SongMatch(track, titleTokens, artistTokens, candTitle, candArtist, candDurSec)) continue
+                            val dlArr = item.optJSONArray("downloadUrl") ?: continue
+                            var url320 = ""
+                            for (j in 0 until dlArr.length()) {
+                                val d = dlArr.optJSONObject(j) ?: continue
+                                if (d.optString("quality").contains("320")) {
+                                    url320 = d.optString("url").trim()
+                                    break
+                                }
+                            }
+                            if (url320.isNotBlank() && isAllowed320StreamHost(url320) &&
+                                !doneFlag.get() && verifyMediaStreamDeep(url320, ua, strictAudioOnly = true)
+                            ) {
+                                return@use ResolvedStreams(
+                                    audioUrl = url320,
+                                    userAgent = ua,
+                                    codecLabel = "320kbps Saavn AAC"
+                                )
+                            }
+                        }
+                        null
+                    }
+                } finally {
+                    raceCalls.remove(call)
+                }
+            }
+        }
+
+        // 3. Official Audius Decentralized Open Audio Protocol (https://api.audius.co/v1 — up to 320kbps MP3)
+        submitProbe {
+            val audiusUa = "OmniBeat/12.5 (Android)"
+            val req = Request.Builder()
+                .url("https://api.audius.co/v1/tracks/search?query=$encQ&app_name=OmniBeat")
+                .header("Accept", "application/json")
+                .header("User-Agent", audiusUa)
+                .build()
+            val call = fastProxyClient.newCall(req)
+            raceCalls.add(call)
+            if (doneFlag.get()) { runCatching { call.cancel() }; return@submitProbe null }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val data = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("data") ?: return@use null
+                    for (i in 0 until data.length().coerceAtMost(6)) {
+                        if (doneFlag.get()) return@use null
+                        val item = data.optJSONObject(i) ?: continue
+                        val tId = item.optString("id").trim()
+                        val tTitle = item.optString("title").trim()
+                        val tArtist = item.optJSONObject("user")?.optString("name").orEmpty().trim()
+                        val tDurSec = item.optLong("duration", 0L)
+                        val isStreamable = item.optBoolean("is_streamable", true)
+                        if (tId.isBlank() || !isStreamable) continue
+                        if (!isStrict320SongMatch(track, titleTokens, artistTokens, tTitle, tArtist, tDurSec)) continue
+                        val streamUrl = "https://api.audius.co/v1/tracks/$tId/stream?app_name=OmniBeat"
+                        if (!doneFlag.get() && verifyMediaStreamDeep(streamUrl, audiusUa, strictAudioOnly = true)) {
+                            return@use ResolvedStreams(
+                                audioUrl = streamUrl,
+                                userAgent = audiusUa,
+                                codecLabel = "320kbps Audius"
+                            )
+                        }
+                    }
+                    null
+                }
+            } finally {
+                raceCalls.remove(call)
+            }
+        }
+
+        val timeoutMs = if (forDownload) 3_200L else 2_000L
+        val best = withTimeoutOrNull(timeoutMs) { winner.await() }
+        doneFlag.set(true)
+        cancelLosers()
+        best
+    }
+
+    private suspend fun resolveOpenMusicBackupStream(track: Track, preferHighBitrate: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val titleTokens = tokenizeMatchText(cleanTitle)
@@ -4685,16 +5020,23 @@ class StreamRepository(private val context: Context) {
                 fastProxyClient.newCall(metaReq).execute().use { resp ->
                     if (!resp.isSuccessful || doneFlag.get()) return@use null
                     val files = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("result") ?: return@use null
-                    var bestFile: String? = null
+                    val candidates = mutableListOf<Pair<Int, String>>()
                     for (i in 0 until files.length()) {
                         val f = files.optJSONObject(i) ?: continue
                         val name = f.optString("name").trim()
                         val lower = name.lowercase()
-                        if (lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".ogg") || lower.endsWith(".opus")) {
-                            bestFile = name
-                            break
+                        val fmt = f.optString("format").lowercase()
+                        val score = when {
+                            preferHighBitrate && lower.endsWith(".flac") -> 100
+                            preferHighBitrate && (lower.contains("320") || fmt.contains("320")) && lower.endsWith(".mp3") -> 95
+                            lower.endsWith(".opus") || lower.endsWith(".m4a") -> 80
+                            lower.endsWith(".mp3") -> 70
+                            lower.endsWith(".ogg") -> 60
+                            else -> 0
                         }
+                        if (score > 0) candidates.add(score to name)
                     }
+                    val bestFile = candidates.maxByOrNull { it.first }?.second
                     if (bestFile.isNullOrBlank()) return@use null
                     val encFile = URLEncoder.encode(bestFile, "UTF-8").replace("+", "%20")
                     val streamUrl = "https://archive.org/download/$matchedId/$encFile"
@@ -4715,11 +5057,20 @@ class StreamRepository(private val context: Context) {
         hit
     }
 
-    private fun fetchCobaltAudio(videoId: String): ResolvedStreams? {
+    private fun fetchCobaltAudio(videoId: String, quality: AudioQuality = AudioQuality.HIGH): ResolvedStreams? {
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
+        val want320 = quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256
+        val bitrateStr = when {
+            want320 -> "320"
+            quality == AudioQuality.HIGH -> "256"
+            quality == AudioQuality.LOW -> "64"
+            else -> "128"
+        }
         val body = JSONObject().apply {
             put("url", "https://www.youtube.com/watch?v=$videoId")
-            put("downloadMode", "audio"); put("audioFormat", "mp3")
+            put("downloadMode", "audio")
+            put("audioFormat", "mp3")
+            put("audioBitrate", bitrateStr)
         }.toString()
         for (base in healthiestServers(cobaltInstances, 4)) {
             val res = runCatching {
@@ -4728,7 +5079,7 @@ class StreamRepository(private val context: Context) {
                 fastProxyClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val u = JSONObject(resp.body?.string() ?: return@use null).optString("url")
-                    if (u.startsWith("http") && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) ResolvedStreams(u, userAgent = ua, codecLabel = "MP3 Audio") else null
+                    if (u.startsWith("http") && verifyMediaStreamDeep(u, ua, strictAudioOnly = true)) ResolvedStreams(u, userAgent = ua, codecLabel = "${bitrateStr}kbps Cobalt MP3") else null
                 }
             }.getOrNull()
             if (res != null) return res
