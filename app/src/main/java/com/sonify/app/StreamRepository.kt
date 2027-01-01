@@ -127,7 +127,15 @@ data class VerifiedStreamingServersPrefs(
     val enableSponsorBlockAdShield: Boolean = true,
     val showStreamSourceBadgeInPlayer: Boolean = true,
     val friendlyWebViewLabel: Boolean = true,
-    val youtubeStreamOnly: Boolean = false
+    val youtubeStreamOnly: Boolean = true,
+    val enableLosslessServers: Boolean = false,
+    val preferHiRes24BitLossless: Boolean = false,
+    val enableHiFiApiLossless: Boolean = true,
+    val enableQobuzProxyLossless: Boolean = true,
+    val enableArchiveFlacLossless: Boolean = true,
+    val losslessWifiOnly: Boolean = true,
+    val timeoutLosslessMs: Int = 5500,
+    val customLosslessServerUrl: String = ""
 )
 
 data class BackupServersLiveStatus(
@@ -135,6 +143,14 @@ data class BackupServersLiveStatus(
     val invidiousCount: Int,
     val cobaltCount: Int,
     val jiosaavnMirrorCount: Int,
+    val cooledDownCount: Int,
+    val lastRegistryRefreshMs: Long
+)
+
+data class LosslessServersLiveStatus(
+    val hifiApiCount: Int,
+    val qobuzProxyCount: Int,
+    val hasCustomServer: Boolean,
     val cooledDownCount: Int,
     val lastRegistryRefreshMs: Long
 )
@@ -172,7 +188,15 @@ object VerifiedStreamingServersStore {
                 enableSponsorBlockAdShield = p.getBoolean("enable_sponsorblock_ad_shield", true),
                 showStreamSourceBadgeInPlayer = p.getBoolean("show_stream_source_badge_player", true),
                 friendlyWebViewLabel = p.getBoolean("friendly_webview_label", true),
-                youtubeStreamOnly = p.getBoolean("youtube_stream_only", false)
+                youtubeStreamOnly = p.getBoolean("youtube_stream_only_v2", true),
+                enableLosslessServers = p.getBoolean("enable_lossless_servers", false),
+                preferHiRes24BitLossless = p.getBoolean("prefer_hires_24bit_lossless", false),
+                enableHiFiApiLossless = p.getBoolean("enable_hifi_api_lossless", true),
+                enableQobuzProxyLossless = p.getBoolean("enable_qobuz_proxy_lossless", true),
+                enableArchiveFlacLossless = p.getBoolean("enable_archive_flac_lossless", true),
+                losslessWifiOnly = p.getBoolean("lossless_wifi_only", true),
+                timeoutLosslessMs = p.getInt("timeout_lossless_ms", 5500).coerceIn(3000, 10000),
+                customLosslessServerUrl = p.getString("custom_lossless_server_url", "")?.trim().orEmpty()
             )
             _prefs.value = cfg
             loaded = true
@@ -187,7 +211,9 @@ object VerifiedStreamingServersStore {
         val rawNext = transform(ensureLoaded(context))
         val next = rawNext.copy(
             timeout320Ms = rawNext.timeout320Ms.coerceIn(2000, 8000),
-            durationTolerance320Sec = rawNext.durationTolerance320Sec.coerceIn(10, 60)
+            durationTolerance320Sec = rawNext.durationTolerance320Sec.coerceIn(10, 60),
+            timeoutLosslessMs = rawNext.timeoutLosslessMs.coerceIn(3000, 10000),
+            customLosslessServerUrl = rawNext.customLosslessServerUrl.trim().trimEnd('/')
         )
         _prefs.value = next
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -207,7 +233,15 @@ object VerifiedStreamingServersStore {
             .putBoolean("enable_sponsorblock_ad_shield", next.enableSponsorBlockAdShield)
             .putBoolean("show_stream_source_badge_player", next.showStreamSourceBadgeInPlayer)
             .putBoolean("friendly_webview_label", next.friendlyWebViewLabel)
-            .putBoolean("youtube_stream_only", next.youtubeStreamOnly)
+            .putBoolean("youtube_stream_only_v2", next.youtubeStreamOnly)
+            .putBoolean("enable_lossless_servers", next.enableLosslessServers)
+            .putBoolean("prefer_hires_24bit_lossless", next.preferHiRes24BitLossless)
+            .putBoolean("enable_hifi_api_lossless", next.enableHiFiApiLossless)
+            .putBoolean("enable_qobuz_proxy_lossless", next.enableQobuzProxyLossless)
+            .putBoolean("enable_archive_flac_lossless", next.enableArchiveFlacLossless)
+            .putBoolean("lossless_wifi_only", next.losslessWifiOnly)
+            .putInt("timeout_lossless_ms", next.timeoutLosslessMs)
+            .putString("custom_lossless_server_url", next.customLosslessServerUrl)
             .apply()
         return next
     }
@@ -356,9 +390,34 @@ class StreamRepository(private val context: Context) {
         "https://jiosaavn-api-privatecvc2.vercel.app"
     )
 
+    // Curated open-source HiFi-API (Tidal FLAC 16-bit & 24-bit Hi-Res) mirrors — also auto-refreshed from live uptime trackers
+    private val defaultHiFiApiInstances = listOf(
+        "https://triton.squid.wtf",
+        "https://wolf.qqdl.site",
+        "https://maus.qqdl.site",
+        "https://hund.qqdl.site",
+        "https://katze.qqdl.site",
+        "https://api.monochrome.tf",
+        "https://hifi.geeked.wtf"
+    )
+
+    // Curated open-source Qobuz Lossless FLAC proxy instances (16-bit/44.1kHz & 24-bit Hi-Res FLAC)
+    private val defaultQobuzProxyInstances = listOf(
+        "https://qobuz.squid.wtf",
+        "https://dab.yeet.su"
+    )
+
+    // Live JSON uptime registries for healthy public HiFi-API endpoints
+    private val hifiUptimeTrackers = listOf(
+        "https://tidal-uptime.jiffy-puffs-1j.workers.dev",
+        "https://tidal-uptime.props-76styles.workers.dev"
+    )
+
     // Live thread-safe instance pools (seeded with vetted defaults + refreshed safely from official registries)
     private val pipedInstances = CopyOnWriteArrayList(defaultPipedInstances)
     private val invidiousInstances = CopyOnWriteArrayList(defaultInvidiousInstances)
+    private val hifiApiInstances = CopyOnWriteArrayList(defaultHiFiApiInstances)
+    private val qobuzProxyInstances = CopyOnWriteArrayList(defaultQobuzProxyInstances)
     private val registryRefreshStarted = AtomicBoolean(false)
 
     // Real-time proxy server health & latency tracker (skips dead mirrors for 3 min, prioritizes fastest!)
@@ -401,6 +460,104 @@ class StreamRepository(private val context: Context) {
             cooledDownCount = cooled,
             lastRegistryRefreshMs = lastFetch
         )
+    }
+
+    fun getLosslessServersStatus(): LosslessServersLiveStatus {
+        val now = System.currentTimeMillis()
+        val cfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        val losslessHosts = (hifiApiInstances + qobuzProxyInstances).toSet()
+        val cooled = losslessHosts.count { (proxyServerCooldownUntil[it] ?: 0L) > now }
+        val lastFetch = runCatching {
+            context.applicationContext
+                .getSharedPreferences("sonify_backup_registries_v1", Context.MODE_PRIVATE)
+                .getLong("last_lossless_fetch_ms", 0L)
+        }.getOrDefault(0L)
+        return LosslessServersLiveStatus(
+            hifiApiCount = hifiApiInstances.size,
+            qobuzProxyCount = qobuzProxyInstances.size,
+            hasCustomServer = isSafePublicHttpsHost(cfg.customLosslessServerUrl),
+            cooledDownCount = cooled,
+            lastRegistryRefreshMs = lastFetch
+        )
+    }
+
+    fun forceRefreshLosslessServersNow(onFinished: (LosslessServersLiveStatus) -> Unit = {}) {
+        raceScope.launch {
+            runCatching { refreshLosslessHiFiRegistryBlocking(forceNow = true) }
+            val statusNow = getLosslessServersStatus()
+            withContext(Dispatchers.Main) { onFinished(statusNow) }
+        }
+    }
+
+    private fun refreshLosslessHiFiRegistryBlocking(forceNow: Boolean) {
+        val p = context.applicationContext.getSharedPreferences("sonify_backup_registries_v1", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        runCatching {
+            val saved = JSONArray(p.getString("hifi_api_json", "[]") ?: "[]")
+            for (i in 0 until saved.length()) {
+                val u = saved.optString(i).trim().trimEnd('/')
+                if (isSafePublicHttpsHost(u) && !hifiApiInstances.contains(u)) hifiApiInstances.add(u)
+            }
+        }
+        val lastFetch = p.getLong("last_lossless_fetch_ms", 0L)
+        if (!forceNow && (now - lastFetch) < 12L * 3_600_000L) return
+
+        val discovered = mutableListOf<String>()
+        for (trackerUrl in hifiUptimeTrackers) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(trackerUrl)
+                    .header("User-Agent", "OmniBeat/12.6 (Android)")
+                    .header("Accept", "application/json")
+                    .build()
+                fastProxyClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string()?.trim().orEmpty()
+                    if (body.isBlank()) return@use
+                    fun collectUrls(node: Any?) {
+                        when (node) {
+                            is JSONObject -> {
+                                val status = node.optString("status").lowercase()
+                                val ok = status.isBlank() || status == "up" || status == "ok" || status == "online" || node.optBoolean("up", true)
+                                val urlCand = node.optString("url")
+                                    .ifBlank { node.optString("api") }
+                                    .ifBlank { node.optString("endpoint") }
+                                    .trim().trimEnd('/')
+                                if (ok && isSafePublicHttpsHost(urlCand)) {
+                                    discovered.add(urlCand)
+                                }
+                                val keys = node.keys()
+                                while (keys.hasNext()) {
+                                    val v = node.opt(keys.next())
+                                    if (v is JSONObject || v is JSONArray) collectUrls(v)
+                                }
+                            }
+                            is JSONArray -> {
+                                for (i in 0 until node.length()) {
+                                    val el = node.opt(i)
+                                    if (el is String) {
+                                        val clean = el.trim().trimEnd('/')
+                                        if (isSafePublicHttpsHost(clean)) discovered.add(clean)
+                                    } else {
+                                        collectUrls(el)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (body.startsWith("{")) collectUrls(JSONObject(body))
+                    else if (body.startsWith("[")) collectUrls(JSONArray(body))
+                }
+            }
+            if (discovered.size >= 4) break
+        }
+        discovered.distinct().take(16).forEach { u ->
+            if (!hifiApiInstances.contains(u)) hifiApiInstances.add(u)
+        }
+        p.edit()
+            .putLong("last_lossless_fetch_ms", now)
+            .putString("hifi_api_json", JSONArray(discovered.distinct().take(16)).toString())
+            .apply()
     }
 
     fun clearBackupServerCooldowns() {
@@ -501,6 +658,7 @@ class StreamRepository(private val context: Context) {
                     .putString("piped_json", JSONArray(discoveredPiped.distinct().take(20)).toString())
                     .putString("inv_json", JSONArray(discoveredInv.distinct().take(18)).toString())
                     .apply()
+                runCatching { refreshLosslessHiFiRegistryBlocking(forceNow = forceNow) }
             }
             if (onFinished != null) {
                 val statusNow = getBackupServersStatus()
@@ -566,6 +724,25 @@ class StreamRepository(private val context: Context) {
             isOnWifi = isOnWifi(),
             isWeakNetwork = isWeakNetwork()
         )
+    }
+
+    /**
+     * True when Lossless FLAC streaming/downloading is enabled, Data Saver is OFF,
+     * YouTube Stream Only is not overriding playback, and Wi-Fi-only guard is satisfied.
+     */
+    fun isLosslessRequested(settings: AppSettings, forDownload: Boolean = false): Boolean {
+        if (settings.dataSaver) return false
+        val srv = VerifiedStreamingServersStore.ensureLoaded(context)
+        if (!forDownload && srv.youtubeStreamOnly) return false
+        val raw = when {
+            forDownload -> settings.downloadQuality
+            isOnWifi() -> settings.wifiQuality
+            else -> settings.cellularQuality
+        }
+        val explicitlyLosslessQuality = raw == AudioQuality.LOSSLESS
+        if (!srv.enableLosslessServers && !explicitlyLosslessQuality) return false
+        if (!forDownload && srv.losslessWifiOnly && !isOnWifi()) return false
+        return true
     }
 
     /**
@@ -704,6 +881,38 @@ class StreamRepository(private val context: Context) {
             val cmdDl = SonifyComedyHub.downloadDirectComedyAudio(track, targetFile, onProgress)
             if (cmdDl.first) launchArtworkNonBlocking()
             return@coroutineScope cmdDl
+        }
+
+        // Lossless FLAC Verified Download Path (when Lossless servers are enabled in Settings!)
+        if (track.source == StreamSource.YOUTUBE && !track.isPodcastOrAudiobook && isLosslessRequested(settings, forDownload = true)) {
+            val flacStream = runCatching { resolveLosslessVerifiedStream(track, forDownload = true) }.getOrNull()
+            if (flacStream != null && !flacStream.audioUrl.contains(".m3u8", true)) {
+                var lastSpeedMbps = 0f
+                val okFlac = InnerTubeTurboStreamEngine.downloadFileTurbo(
+                    context = context,
+                    streamUrl = flacStream.audioUrl,
+                    targetFile = targetFile,
+                    expectedSizeBytes = -1L,
+                    userAgent = flacStream.userAgent,
+                    maxThreadsOverride = maxThreadsOverride
+                ) { pct, speed ->
+                    lastSpeedMbps = speed
+                    onProgress(pct)
+                }
+                if (okFlac && targetFile.exists() && targetFile.length() > 65_536L) {
+                    launchArtworkNonBlocking()
+                    DownloadTelemetryStore.record(
+                        context = context,
+                        trackTitle = track.title,
+                        sourceEngine = flacStream.codecLabel,
+                        sizeMb = targetFile.length() / (1024f * 1024f),
+                        speedMbps = lastSpeedMbps,
+                        success = true
+                    )
+                    val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
+                    return@coroutineScope true to "${flacStream.codecLabel}$spdTxt"
+                }
+            }
         }
 
         // 320kbps Verified High-Bitrate Download Path (only when user explicitly chose 320kbps / Lossless in Settings!)
@@ -3993,12 +4202,17 @@ class StreamRepository(private val context: Context) {
             val url = "$base/rest/stream.view?id=$encId&$formatParam&$auth"
             return@withContext ResolvedStreams(audioUrl = url, isLossless = quality == AudioQuality.LOSSLESS, codecLabel = if (quality == AudioQuality.LOSSLESS) "FLAC Lossless" else "${quality.kbps}kbps")
         }
-        val want320 = is320KbpsRequested(settings, forDownload)
-        if (want320 && attemptIndex == 0 && !track.isPodcastOrAudiobook && track.title.isNotBlank()) {
+        val wantLossless = isLosslessRequested(settings, forDownload)
+        if (wantLossless && attemptIndex == 0 && !track.isPodcastOrAudiobook && track.title.isNotBlank()) {
+            val verifiedFlac = runCatching { resolveLosslessVerifiedStream(track, forDownload = forDownload) }.getOrNull()
+            if (verifiedFlac != null) return@withContext verifiedFlac
+        }
+        val want320 = is320KbpsRequested(settings, forDownload) || (wantLossless && VerifiedStreamingServersStore.ensureLoaded(context).enable320KbpsServers)
+        if (want320 && attemptIndex <= 1 && !track.isPodcastOrAudiobook && track.title.isNotBlank()) {
             val verified320 = runCatching { resolve320KbpsVerifiedStream(track, forDownload = forDownload) }.getOrNull()
             if (verified320 != null) return@withContext verified320
         }
-        val effectiveYtQuality = if (want320 && quality.kbps < 256) AudioQuality.VERY_HIGH else quality
+        val effectiveYtQuality = if ((wantLossless || want320) && quality.kbps < 256) AudioQuality.VERY_HIGH else quality
         resolveYouTubeNonWrapping(track.id, effectiveYtQuality, attemptIndex, strictAudioOnly = forDownload)
             ?: if (!track.isPodcastOrAudiobook && track.title.isNotBlank()) {
                 resolveOpenMusicBackupStream(track, preferHighBitrate = want320)
@@ -4919,6 +5133,424 @@ class StreamRepository(private val context: Context) {
             if (diffSec > maxToleranceSec) return false
         }
         return true
+    }
+
+    private fun extractStreamUrlFromHiFiResponse(rawBody: String): Pair<String?, Boolean> {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null to false
+        val rootObj = runCatching {
+            if (trimmed.startsWith("[")) JSONArray(trimmed).optJSONObject(0) else JSONObject(trimmed)
+        }.getOrNull() ?: return null to false
+        val dataObj = rootObj.optJSONObject("data") ?: rootObj
+
+        val bitDepth = dataObj.optInt("bitDepth", rootObj.optInt("bitDepth", 16))
+        val qualityStr = dataObj.optString("audioQuality", rootObj.optString("audioQuality", "")).uppercase()
+        val isHiRes = bitDepth >= 24 || qualityStr.contains("HI_RES")
+
+        // Direct URL fields supported across HiFi-API / Monochrome versions
+        val directCandidates = listOf(
+            dataObj.optString("OriginalTrackUrl"),
+            rootObj.optString("OriginalTrackUrl"),
+            dataObj.optString("streamUrl"),
+            dataObj.optString("url"),
+            rootObj.optString("url"),
+            dataObj.optJSONArray("urls")?.optString(0).orEmpty()
+        )
+        for (cand in directCandidates) {
+            val clean = cand.trim()
+            if (clean.startsWith("https://") && !clean.contains(" ", true)) {
+                return clean to isHiRes
+            }
+        }
+
+        // Base64-encoded Tidal manifest (JSON {urls:[...]} OR MPEG-DASH XML <BaseURL>...</BaseURL>)
+        val manifestB64 = dataObj.optString("manifest").ifBlank { rootObj.optString("manifest") }.trim()
+        if (manifestB64.length >= 16) {
+            val decoded = runCatching {
+                String(Base64.decode(manifestB64, Base64.DEFAULT), Charsets.UTF_8).trim()
+            }.getOrNull().orEmpty()
+            if (decoded.startsWith("{")) {
+                val mObj = runCatching { JSONObject(decoded) }.getOrNull()
+                val mime = mObj?.optString("mimeType").orEmpty().lowercase()
+                val firstUrl = mObj?.optJSONArray("urls")?.optString(0)?.trim().orEmpty()
+                if (firstUrl.startsWith("https://") && (!mime.contains("video"))) {
+                    return firstUrl to (isHiRes || mime.contains("flac"))
+                }
+            } else if (decoded.contains("<BaseURL>", ignoreCase = true)) {
+                val baseUrl = Regex("<BaseURL>\\s*(https://[^<\\s]+)\\s*</BaseURL>", RegexOption.IGNORE_CASE)
+                    .find(decoded)?.groupValues?.get(1)
+                    ?.replace("&amp;", "&")
+                    ?.trim()
+                if (!baseUrl.isNullOrBlank() && baseUrl.startsWith("https://")) {
+                    return baseUrl to isHiRes
+                }
+            }
+        }
+        return null to false
+    }
+
+    private fun probeHiFiApiLosslessInstance(
+        base: String,
+        track: Track,
+        encQ: String,
+        titleTokens: List<String>,
+        artistTokens: List<String>,
+        wantHiRes: Boolean,
+        raceCalls: MutableSet<Call>,
+        doneFlag: AtomicBoolean
+    ): ResolvedStreams? {
+        if (doneFlag.get() || !isSafePublicHttpsHost(base)) return null
+        val ua = "OmniBeat/12.6 (Android)"
+        val t0 = System.currentTimeMillis()
+        var activeCall: Call? = null
+        val hit = runCatching {
+            val searchReq = Request.Builder()
+                .url("$base/search/?s=$encQ")
+                .header("User-Agent", ua)
+                .header("Accept", "application/json")
+                .build()
+            val sCall = fastProxyClient.newCall(searchReq)
+            activeCall = sCall
+            raceCalls.add(sCall)
+            if (doneFlag.get()) { runCatching { sCall.cancel() }; return@runCatching null }
+
+            val matchedTrackId = sCall.execute().use { resp ->
+                if (!resp.isSuccessful || doneFlag.get()) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html")) return@use null
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!body.startsWith("{") && !body.startsWith("[")) return@use null
+                val items = when {
+                    body.startsWith("[") -> JSONArray(body)
+                    else -> {
+                        val root = JSONObject(body)
+                        val data = root.optJSONObject("data")
+                        data?.optJSONArray("items")
+                            ?: data?.optJSONObject("tracks")?.optJSONArray("items")
+                            ?: root.optJSONArray("items")
+                            ?: root.optJSONObject("tracks")?.optJSONArray("items")
+                            ?: return@use null
+                    }
+                }
+                var bestId: String? = null
+                for (i in 0 until items.length().coerceAtMost(8)) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val idStr = item.optString("id").trim()
+                    if (idStr.isBlank()) continue
+                    val cTitle = item.optString("title").trim()
+                    val cArtist = item.optJSONObject("artist")?.optString("name").orEmpty().ifBlank {
+                        item.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
+                    }.trim()
+                    val cDurSec = item.optLong("duration", 0L)
+                    if (isStrict320SongMatch(track, titleTokens, artistTokens, cTitle, cArtist, cDurSec)) {
+                        bestId = idStr
+                        break
+                    }
+                }
+                bestId
+            }
+            raceCalls.remove(sCall)
+            activeCall = null
+            if (matchedTrackId.isNullOrBlank() || doneFlag.get()) return@runCatching null
+
+            val qualitiesToTry = if (wantHiRes) listOf("HI_RES_LOSSLESS", "LOSSLESS") else listOf("LOSSLESS")
+            for (qParam in qualitiesToTry) {
+                if (doneFlag.get()) return@runCatching null
+                val trReq = Request.Builder()
+                    .url("$base/track/?id=$matchedTrackId&quality=$qParam")
+                    .header("User-Agent", ua)
+                    .header("Accept", "application/json")
+                    .build()
+                val tCall = fastProxyClient.newCall(trReq)
+                activeCall = tCall
+                raceCalls.add(tCall)
+                val resolvedPair = tCall.execute().use { resp ->
+                    if (!resp.isSuccessful || doneFlag.get()) return@use null
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    if (ct.contains("text/html")) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    extractStreamUrlFromHiFiResponse(body)
+                }
+                raceCalls.remove(tCall)
+                activeCall = null
+                val streamUrl = resolvedPair?.first
+                val isHiRes = resolvedPair?.second == true || qParam == "HI_RES_LOSSLESS"
+                if (!streamUrl.isNullOrBlank() && !doneFlag.get() && verifyMediaStreamDeep(streamUrl, ua, strictAudioOnly = true)) {
+                    return@runCatching ResolvedStreams(
+                        audioUrl = streamUrl,
+                        isLossless = true,
+                        userAgent = ua,
+                        codecLabel = if (isHiRes && wantHiRes) "FLAC 24-bit Hi-Res" else "FLAC Lossless"
+                    )
+                }
+            }
+            null
+        }.getOrNull()
+        val wasCanceled = activeCall?.isCanceled() == true || doneFlag.get()
+        activeCall?.let { raceCalls.remove(it) }
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0)
+        else if (!wasCanceled) markProxyFailure(base)
+        return hit
+    }
+
+    private fun probeQobuzProxyLosslessInstance(
+        base: String,
+        track: Track,
+        encQ: String,
+        titleTokens: List<String>,
+        artistTokens: List<String>,
+        wantHiRes: Boolean,
+        raceCalls: MutableSet<Call>,
+        doneFlag: AtomicBoolean
+    ): ResolvedStreams? {
+        if (doneFlag.get() || !isSafePublicHttpsHost(base)) return null
+        val ua = "OmniBeat/12.6 (Android)"
+        val t0 = System.currentTimeMillis()
+        var activeCall: Call? = null
+        val hit = runCatching {
+            val searchUrl = if (base.contains("dab.", ignoreCase = true)) {
+                "$base/api/search?q=$encQ&type=track"
+            } else {
+                "$base/api/get-music?q=$encQ&offset=0"
+            }
+            val sCall = fastProxyClient.newCall(
+                Request.Builder().url(searchUrl).header("User-Agent", ua).header("Accept", "application/json").build()
+            )
+            activeCall = sCall
+            raceCalls.add(sCall)
+            if (doneFlag.get()) { runCatching { sCall.cancel() }; return@runCatching null }
+
+            val matchedTrackId = sCall.execute().use { resp ->
+                if (!resp.isSuccessful || doneFlag.get()) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html")) return@use null
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!body.startsWith("{")) return@use null
+                val root = JSONObject(body)
+                val data = root.optJSONObject("data") ?: root
+                val items = data.optJSONObject("tracks")?.optJSONArray("items")
+                    ?: data.optJSONArray("tracks")
+                    ?: data.optJSONArray("items")
+                    ?: return@use null
+                var bestId: String? = null
+                for (i in 0 until items.length().coerceAtMost(8)) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val idStr = item.optString("id").trim()
+                    if (idStr.isBlank()) continue
+                    val cTitle = item.optString("title").trim()
+                    val cArtist = item.optJSONObject("performer")?.optString("name").orEmpty()
+                        .ifBlank { item.optString("artist") }
+                        .ifBlank { item.optJSONObject("artist")?.optString("name").orEmpty() }
+                        .trim()
+                    val cDurSec = item.optLong("duration", 0L)
+                    if (isStrict320SongMatch(track, titleTokens, artistTokens, cTitle, cArtist, cDurSec)) {
+                        bestId = idStr
+                        break
+                    }
+                }
+                bestId
+            }
+            raceCalls.remove(sCall)
+            activeCall = null
+            if (matchedTrackId.isNullOrBlank() || doneFlag.get()) return@runCatching null
+
+            val qCode = if (wantHiRes) "27" else "6"
+            val dlUrl = if (base.contains("dab.", ignoreCase = true)) {
+                "$base/api/stream?trackId=$matchedTrackId&quality=$qCode"
+            } else {
+                "$base/api/download-music?track_id=$matchedTrackId&quality=$qCode"
+            }
+            val dCall = fastProxyClient.newCall(
+                Request.Builder().url(dlUrl).header("User-Agent", ua).header("Accept", "application/json").build()
+            )
+            activeCall = dCall
+            raceCalls.add(dCall)
+            val streamUrl = dCall.execute().use { resp ->
+                if (!resp.isSuccessful || doneFlag.get()) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html")) return@use null
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!body.startsWith("{")) return@use null
+                val root = JSONObject(body)
+                val data = root.optJSONObject("data") ?: root
+                data.optString("url").ifBlank { root.optString("url") }.trim()
+            }
+            raceCalls.remove(dCall)
+            activeCall = null
+            if (!streamUrl.isNullOrBlank() && streamUrl.startsWith("https://") && !doneFlag.get() &&
+                verifyMediaStreamDeep(streamUrl, ua, strictAudioOnly = true)
+            ) {
+                ResolvedStreams(
+                    audioUrl = streamUrl,
+                    isLossless = true,
+                    userAgent = ua,
+                    codecLabel = if (wantHiRes) "Qobuz FLAC Hi-Res" else "Qobuz FLAC Lossless"
+                )
+            } else null
+        }.getOrNull()
+        val wasCanceled = activeCall?.isCanceled() == true || doneFlag.get()
+        activeCall?.let { raceCalls.remove(it) }
+        if (hit != null) markProxySuccess(base, System.currentTimeMillis() - t0)
+        else if (!wasCanceled) markProxyFailure(base)
+        return hit
+    }
+
+    private fun probeArchiveOrgFlacOnly(
+        track: Track,
+        cleanTitle: String,
+        titleTokens: List<String>,
+        artistTokens: List<String>,
+        raceCalls: MutableSet<Call>,
+        doneFlag: AtomicBoolean
+    ): ResolvedStreams? {
+        if (doneFlag.get() || titleTokens.isEmpty()) return null
+        val ua = "OmniBeat/12.6 (Android)"
+        var activeCall: Call? = null
+        return runCatching {
+            val safeTitle = cleanTitle.filter { it != '"' && it != '(' && it != ')' }
+            val rawQ = "title:($safeTitle) AND mediatype:(audio) AND format:(Flac)"
+            val encQ = URLEncoder.encode(rawQ, "UTF-8")
+            val sCall = fastProxyClient.newCall(
+                Request.Builder()
+                    .url("https://archive.org/advancedsearch.php?q=$encQ&fl[]=identifier&fl[]=title&fl[]=creator&rows=5&output=json")
+                    .header("User-Agent", ua)
+                    .build()
+            )
+            activeCall = sCall
+            raceCalls.add(sCall)
+            if (doneFlag.get()) { runCatching { sCall.cancel() }; return@runCatching null }
+            val matchedId = sCall.execute().use { resp ->
+                if (!resp.isSuccessful || doneFlag.get()) return@use null
+                val docs = JSONObject(resp.body?.string() ?: return@use null)
+                    .optJSONObject("response")?.optJSONArray("docs") ?: return@use null
+                var picked: String? = null
+                for (i in 0 until docs.length()) {
+                    val d = docs.optJSONObject(i) ?: continue
+                    val id = d.optString("identifier").trim()
+                    val dTitle = d.optString("title").trim()
+                    val dCreator = d.optString("creator").trim()
+                    if (id.isNotBlank() && isStrict320SongMatch(track, titleTokens, artistTokens, dTitle, dCreator, 0L)) {
+                        picked = id
+                        break
+                    }
+                }
+                picked
+            }
+            raceCalls.remove(sCall)
+            activeCall = null
+            if (matchedId.isNullOrBlank() || doneFlag.get()) return@runCatching null
+
+            val mCall = fastProxyClient.newCall(
+                Request.Builder().url("https://archive.org/metadata/$matchedId/files").header("User-Agent", ua).build()
+            )
+            activeCall = mCall
+            raceCalls.add(mCall)
+            val flacFile = mCall.execute().use { resp ->
+                if (!resp.isSuccessful || doneFlag.get()) return@use null
+                val files = JSONObject(resp.body?.string() ?: return@use null).optJSONArray("result") ?: return@use null
+                var picked: String? = null
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val name = f.optString("name").trim()
+                    if (name.endsWith(".flac", ignoreCase = true)) {
+                        picked = name
+                        break
+                    }
+                }
+                picked
+            }
+            raceCalls.remove(mCall)
+            activeCall = null
+            if (flacFile.isNullOrBlank() || doneFlag.get()) return@runCatching null
+            val encFile = URLEncoder.encode(flacFile, "UTF-8").replace("+", "%20")
+            val streamUrl = "https://archive.org/download/$matchedId/$encFile"
+            if (verifyMediaStreamDeep(streamUrl, ua, strictAudioOnly = true)) {
+                ResolvedStreams(audioUrl = streamUrl, isLossless = true, userAgent = ua, codecLabel = "Archive FLAC Lossless")
+            } else null
+        }.getOrNull().also {
+            activeCall?.let { raceCalls.remove(it) }
+        }
+    }
+
+    /**
+     * Verified Lossless FLAC Streaming Resolver:
+     * Races Custom Self-Hosted Lossless Server (if configured), vetted HiFi-API (Tidal 16/24-bit FLAC),
+     * Qobuz Lossless proxies, and official Internet Archive FLAC in parallel, cancelling losing sockets
+     * immediately as soon as a verified FLAC stream wins!
+     */
+    private suspend fun resolveLosslessVerifiedStream(
+        track: Track,
+        forDownload: Boolean = false
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val srvCfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
+        val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
+        val titleTokens = tokenizeMatchText(cleanTitle)
+        val artistTokens = tokenizeMatchText(cleanArtist)
+        if (titleTokens.isEmpty()) return@withContext null
+
+        val queryText = "$cleanTitle $cleanArtist".trim()
+        val encQ = URLEncoder.encode(queryText, "UTF-8")
+        val wantHiRes = srvCfg.preferHiRes24BitLossless
+
+        val customUrl = srvCfg.customLosslessServerUrl.trim().trimEnd('/').takeIf { isSafePublicHttpsHost(it) }
+        val hifiPool = if (srvCfg.enableHiFiApiLossless) healthiestServers(hifiApiInstances, 4) else emptyList()
+        val qobuzPool = if (srvCfg.enableQobuzProxyLossless) healthiestServers(qobuzProxyInstances, 2) else emptyList()
+        val useArchiveFlac = srvCfg.enableArchiveFlacLossless
+
+        val totalProbes = (if (customUrl != null) 1 else 0) + hifiPool.size + qobuzPool.size + (if (useArchiveFlac) 1 else 0)
+        if (totalProbes == 0) return@withContext null
+
+        val winner = CompletableDeferred<ResolvedStreams?>()
+        val doneFlag = AtomicBoolean(false)
+        val remaining = AtomicInteger(totalProbes)
+        val raceCalls = ConcurrentHashMap.newKeySet<Call>()
+
+        fun cancelLosers() {
+            raceCalls.toList().forEach { runCatching { it.cancel() } }
+            raceCalls.clear()
+        }
+
+        fun submitLossless(block: () -> ResolvedStreams?) {
+            raceScope.launch {
+                val res = if (!doneFlag.get()) runCatching { block() }.getOrNull() else null
+                if (res != null && doneFlag.compareAndSet(false, true)) {
+                    winner.complete(res)
+                    cancelLosers()
+                } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                    winner.complete(null)
+                }
+            }
+        }
+
+        if (customUrl != null) {
+            submitLossless {
+                probeHiFiApiLosslessInstance(customUrl, track, encQ, titleTokens, artistTokens, wantHiRes, raceCalls, doneFlag)
+                    ?: probeQobuzProxyLosslessInstance(customUrl, track, encQ, titleTokens, artistTokens, wantHiRes, raceCalls, doneFlag)
+            }
+        }
+        hifiPool.forEach { base ->
+            submitLossless {
+                probeHiFiApiLosslessInstance(base, track, encQ, titleTokens, artistTokens, wantHiRes, raceCalls, doneFlag)
+            }
+        }
+        qobuzPool.forEach { base ->
+            submitLossless {
+                probeQobuzProxyLosslessInstance(base, track, encQ, titleTokens, artistTokens, wantHiRes, raceCalls, doneFlag)
+            }
+        }
+        if (useArchiveFlac) {
+            submitLossless {
+                probeArchiveOrgFlacOnly(track, cleanTitle, titleTokens, artistTokens, raceCalls, doneFlag)
+            }
+        }
+
+        val baseTimeout = srvCfg.timeoutLosslessMs.coerceIn(3000, 10000).toLong()
+        val timeoutMs = if (forDownload) (baseTimeout + 2_000L) else baseTimeout
+        val best = withTimeoutOrNull(timeoutMs) { winner.await() }
+        doneFlag.set(true)
+        cancelLosers()
+        best
     }
 
     /**

@@ -469,8 +469,15 @@ fun AppViewModel.clearOfficialVideoLookupCache() {
     }
 }
 
-internal fun ResolvedStreams.isVerified320KbpsStream(): Boolean {
+internal fun ResolvedStreams.isVerifiedLosslessStream(): Boolean {
     return isLossless ||
+        codecLabel.contains("FLAC", ignoreCase = true) ||
+        codecLabel.contains("Lossless", ignoreCase = true) ||
+        codecLabel.contains("Hi-Res", ignoreCase = true)
+}
+
+internal fun ResolvedStreams.isVerified320KbpsStream(): Boolean {
+    return isVerifiedLosslessStream() ||
         codecLabel.contains("320", ignoreCase = true) ||
         audioUrl.contains("saavncdn.com", ignoreCase = true) ||
         audioUrl.contains("jiosaavn.com", ignoreCase = true) ||
@@ -478,13 +485,15 @@ internal fun ResolvedStreams.isVerified320KbpsStream(): Boolean {
 }
 
 internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
+    val wantLossless = !track.isPodcastOrAudiobook && repo.isLosslessRequested(settings, forDownload = false)
     val want320 = !track.isPodcastOrAudiobook && repo.is320KbpsRequested(settings, forDownload = false)
+    val wantHighTier = wantLossless || want320
     if (attempt == 0) {
         val offlineFile = repo.getOfflineFile(track.id)
         if (offlineFile.exists() && offlineFile.length() > 4096) {
             return ResolvedStreams(offlineFile.toURI().toString(), isLossless = track.source != StreamSource.YOUTUBE, isOffline = true, codecLabel = "OFFLINE")
         }
-        if (!want320) {
+        if (!wantHighTier) {
             val precacheFile = repo.getPrecachedAudioFile(track.id)
             if (precacheFile.exists() && precacheFile.length() > 48_000) {
                 precacheFile.setLastModified(System.currentTimeMillis())
@@ -494,16 +503,19 @@ internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: A
     }
     if (attempt == 0 && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
         val cached = resolvedStreamCache[track.id]
-        if (cached != null && (System.currentTimeMillis() - cached.second) < 90L * 60_000L && (!want320 || cached.first.isVerified320KbpsStream())) {
+        val cachedMeetsTier = cached != null &&
+            (!wantLossless || cached.first.isVerifiedLosslessStream()) &&
+            (!want320 || cached.first.isVerified320KbpsStream())
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 90L * 60_000L && cachedMeetsTier) {
             return cached.first
         }
         PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
-            ?.takeIf { !want320 || it.isVerified320KbpsStream() }
+            ?.takeIf { (!wantLossless || it.isVerifiedLosslessStream()) && (!want320 || it.isVerified320KbpsStream()) }
             ?.let { diskHit ->
                 resolvedStreamCache[track.id] = diskHit to System.currentTimeMillis()
                 return diskHit
             }
-        if (!want320) {
+        if (!wantHighTier) {
             val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
             InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbps)?.let { hit ->
                 resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
@@ -692,7 +704,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
                 t.id in offlineSet ||
                 repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
 
-        val want320Prefetch = repo.is320KbpsRequested(settings, forDownload = false)
+        val want320Prefetch = repo.isLosslessRequested(settings, forDownload = false) || repo.is320KbpsRequested(settings, forDownload = false)
         if (want320Prefetch) {
             if (next1 != null && next1.source == StreamSource.YOUTUBE && !next1.isPodcastOrAudiobook && !isAlreadyOffline(next1)) {
                 runCatching { resolveFastWithCache(next1, settings, attempt = 0) }
@@ -834,8 +846,10 @@ fun AppViewModel.playTrack(
     }
 
     val settings = state.settings
-    val want320 = !isSamplePreview && !track.isPodcastOrAudiobook && !settings.offlineMode &&
-        repo.is320KbpsRequested(settings, forDownload = false)
+    val wantLossless = !isSamplePreview && !track.isPodcastOrAudiobook && !settings.offlineMode &&
+        repo.isLosslessRequested(settings, forDownload = false)
+    val want320 = wantLossless || (!isSamplePreview && !track.isPodcastOrAudiobook && !settings.offlineMode &&
+        repo.is320KbpsRequested(settings, forDownload = false))
     val offlineFile = repo.getOfflineFile(track.id)
     val precacheFile = repo.getPrecachedAudioFile(track.id)
     val instantLocalStream: ResolvedStreams? = when {
@@ -907,10 +921,14 @@ fun AppViewModel.playTrack(
     } else if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
         val prefKbpsNow = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
         resolvedStreamCache[track.id]
-            ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L && (!want320 || it.first.isVerified320KbpsStream()) }
+            ?.takeIf {
+                (System.currentTimeMillis() - it.second) < 90L * 60_000L &&
+                    (!wantLossless || it.first.isVerifiedLosslessStream()) &&
+                    (!want320 || it.first.isVerified320KbpsStream())
+            }
             ?.first
             ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
-                ?.takeIf { !want320 || it.isVerified320KbpsStream() }
+                ?.takeIf { (!wantLossless || it.isVerifiedLosslessStream()) && (!want320 || it.isVerified320KbpsStream()) }
                 ?.also { hit ->
                     resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
                 }
@@ -1221,13 +1239,20 @@ fun AppViewModel.playTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(
-                    when {
-                        isEduDirectTrack -> 10_000L
-                        cachedStream.isVerified320KbpsStream() -> 7_500L
-                        else -> 2_200L
-                    }
-                )
+                val startBufMs = audioEngine.getCurrentBufferedPositionMs()
+                val baseWaitMs = when {
+                    cachedStream.isVerifiedLosslessStream() -> 11_500L
+                    isEduDirectTrack -> 10_500L
+                    cachedStream.isVerified320KbpsStream() -> 9_500L
+                    else -> 4_500L
+                }
+                delay(baseWaitMs)
+                // If bytes are actively downloading into the buffer, grant one extra grace window instead of killing a healthy high-quality stream!
+                if (!audioEngine.isActuallyPlaying() &&
+                    (audioEngine.getCurrentBufferedPositionMs() > startBufMs + 1_000L || audioEngine.getBufferedAheadMs() >= 1_200L)
+                ) {
+                    delay(4_500L)
+                }
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1236,6 +1261,7 @@ fun AppViewModel.playTrack(
                     st.samplesFeed == null &&
                     !st.isResolvingStream &&
                     !audioEngine.isActuallyPlaying() &&
+                    audioEngine.getBufferedAheadMs() < 1_500L &&
                     kotlin.math.abs(st.positionMs - expectedPos) < 400L
                 if (stillStuck) {
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, cachedStream.codecLabel)
@@ -1487,13 +1513,20 @@ internal fun AppViewModel.resolveAndStartTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
             val expectedPos = startAtMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(
-                    when {
-                        isEduDirect -> 10_000L
-                        resolved.isVerified320KbpsStream() -> 7_500L
-                        else -> 2_400L
-                    }
-                )
+                val startBufMs = audioEngine.getCurrentBufferedPositionMs()
+                val baseWaitMs = when {
+                    resolved.isVerifiedLosslessStream() -> 11_500L
+                    isEduDirect -> 10_500L
+                    resolved.isVerified320KbpsStream() -> 9_500L
+                    else -> 4_500L
+                }
+                delay(baseWaitMs)
+                // Never kill a healthy high-quality / Lossless stream while it is actively filling its initial buffer!
+                if (!audioEngine.isActuallyPlaying() &&
+                    (audioEngine.getCurrentBufferedPositionMs() > startBufMs + 1_000L || audioEngine.getBufferedAheadMs() >= 1_200L)
+                ) {
+                    delay(4_500L)
+                }
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1502,6 +1535,7 @@ internal fun AppViewModel.resolveAndStartTrack(
                     st.samplesFeed == null &&
                     !st.isResolvingStream &&
                     !audioEngine.isActuallyPlaying() &&
+                    audioEngine.getBufferedAheadMs() < 1_500L &&
                     kotlin.math.abs(st.positionMs - expectedPos) < 400L
                 if (stillStuck) {
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, resolved.codecLabel)
@@ -1535,6 +1569,7 @@ internal fun AppViewModel.handleStreamStutterRecovery() {
     val track = state.currentTrack ?: return
     if (!audioEngine.isPlaybackDesired()) return
     if (track.source != StreamSource.YOUTUBE || state.settings.offlineMode || state.isResolvingStream) return
+    if (!state.isVideoMode && (audioEngine.isActuallyPlaying() || audioEngine.getBufferedAheadMs() >= 2_500L)) return
 
     if (state.isVideoMode) {
         val clipId = state.activeVideoClipId ?: track.id
@@ -1675,7 +1710,7 @@ fun AppViewModel.toggleVideoClipMode() {
         val ytStreamOnlyExit = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly &&
             track.source == StreamSource.YOUTUBE && !state.settings.offlineMode
         val want320Audio = !ytStreamOnlyExit && !track.isPodcastOrAudiobook && !state.settings.offlineMode &&
-            repo.is320KbpsRequested(state.settings, forDownload = false)
+            (repo.isLosslessRequested(state.settings, forDownload = false) || repo.is320KbpsRequested(state.settings, forDownload = false))
         val cachedAudio = instantLocal
             ?: if (ytStreamOnlyExit) null else {
                 resolvedStreamCache[track.id]
@@ -1888,7 +1923,7 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                 val allowVidRetry = state.isVideoMode && inFg
                 val clipId = if (allowVidRetry) (state.activeVideoClipId ?: current.id) else null
                 val want320Retry = !allowVidRetry && !current.isPodcastOrAudiobook && !state.settings.offlineMode &&
-                    repo.is320KbpsRequested(state.settings, forDownload = false)
+                    (repo.isLosslessRequested(state.settings, forDownload = false) || repo.is320KbpsRequested(state.settings, forDownload = false))
                 val ytOnlyRetry = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly
                 val preferWebDirectOnly = (inFg || ytOnlyRetry) &&
                     !want320Retry &&

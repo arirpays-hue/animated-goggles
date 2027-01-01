@@ -326,7 +326,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("פרופילים מהירים להזרמת מוזיקה (320kbps / מאוזן / חיסכון / יציבות)", "One-Tap Music Streaming Presets (320kbps / Balanced / Saver / Stability)", "פרופיל הזרמה מוכן מהיר 320 מאוזן חיסכון יציבות streaming presets quick setup", SettingsSection.STREAM_QUALITY, Icons.Rounded.Bolt, "sq_presets"),
             SettingsSearchEntry("מקור המוזיקה הראשי (YouTube / OpenSubsonic / קבצי מכשיר)", "Primary Music Source (YouTube / OpenSubsonic / Local Files)", "שירותי הזרמה שירות הזרמה ספקי הזרמה youtube subsonic navidrome lossless flac local מקור שרת streaming services", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
             SettingsSearchEntry("איכות שמע, הורדות, קודק אודיו (Opus / AAC) ותווית שרת בנגן", "Audio & Download Quality, Preferred Codec (Opus / AAC) & Player Badge", "איכות שמע 320 320kbps קודק opus aac m4a wifi סלולר איכות הורדה עדכן הורדות תווית שרת youtube stream webview bitrate codec quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
-            SettingsSearchEntry("שרתי 320kbps מאומתים (JioSaavn / Audius / Cobalt), זמן המתנה והתאמה", "Verified 320kbps Servers (JioSaavn / Audius / Cobalt), Timeout & Match Tolerance", "320 320kbps איכות 320 שרתים 320 jiosaavn saavn aac audius cobalt mp3 timeout משך התאמה high bitrate lossless", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_320kbps"),
+            SettingsSearchEntry("שרתי הזרמה באיכות Lossless FLAC (Hi-Res 24-bit, Tidal HiFi, Qobuz, Archive)", "Lossless FLAC Streaming Servers (24-bit Hi-Res, HiFi-API, Qobuz, Archive)", "lossless flac hi-res hires 24bit 16bit לוסלס פלאק ללא דחיסה איכות אולפן tidal qobuz hifi monochrome archive שרת מותאם אישית", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_lossless"),
+            SettingsSearchEntry("שרתי 320kbps מאומתים (JioSaavn / Audius / Cobalt), זמן המתנה והתאמה", "Verified 320kbps Servers (JioSaavn / Audius / Cobalt), Timeout & Match Tolerance", "320 320kbps איכות 320 שרתים 320 jiosaavn saavn aac audius cobalt mp3 timeout משך התאמה high bitrate", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_320kbps"),
             SettingsSearchEntry("הזרמת מוזיקה דרך YouTube Stream בלבד (ללא InnerTube / 320kbps)", "Stream Music via YouTube Stream Only (Direct YouTube Stream)", "יוטיוב סטרים בלבד יוטיוב סטרים youtube stream only webview web direct הזרמה ישירה ללא שרתים חיצוניים", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayCircleOutline, "sq_yt_stream_only"),
             SettingsSearchEntry("מנוע YouTube, גיבוי WebView, מגן תקיעת 15 שניות ומגן פרסומות", "YouTube Engine, WebView Fallback, 15s Freeze Guard & Ad Shield", "מנוע הזרמה youtube engine webview exoplayer 15 שניות תקיעה po token probe פרסומות חסויות sponsorblock ad shield fallback", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayArrow, "sq_yt_engine"),
             SettingsSearchEntry("14 שרתי InnerTube Turbo (Android VR, visionOS, Smart TV, Speed Test)", "14 InnerTube Turbo Servers (Android VR, visionOS, Smart TV, Speed Test)", "שירותי הזרמה ספקי הזרמה מקורות סטרים 14 שרתים אינרטוב innertube speed test android vr music embed studio ios producer visionos tvhtml5 smart tv mweb web_remix web_creator מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות streaming", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
@@ -1306,7 +1307,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 if (verifiedServersPrefs.youtubeStreamOnly) {
                                     add("YouTube Stream בלבד".takeIf { !isEn } ?: "YouTube Stream Only")
                                 } else {
-                                    if (hasAny320) add("320kbps ✓")
+                                    if (!s.dataSaver && verifiedServersPrefs.enableLosslessServers) {
+                                        add(if (verifiedServersPrefs.preferHiRes24BitLossless) "FLAC 24-bit ✓" else "Lossless FLAC ✓")
+                                    } else if (hasAny320) {
+                                        add("320kbps ✓")
+                                    }
                                     add(verifiedServersPrefs.preferredAudioCodec.label(isEn).substringBefore(" ("))
                                 }
                             }
@@ -1960,8 +1965,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         if (verifiedServersPrefs.wifiOnlyStreaming) add(str.t("Wi-Fi בלבד", "Wi-Fi Only"))
                                         if (s.streamSource == StreamSource.YOUTUBE && verifiedServersPrefs.youtubeStreamOnly) {
                                             add(str.t("מצב YouTube Stream בלבד", "YouTube Stream Only"))
-                                        } else if (s.streamSource == StreamSource.YOUTUBE && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers && active320Scopes.isNotEmpty()) {
-                                            add("320kbps (${active320Scopes.joinToString("/")})")
+                                        } else {
+                                            if (s.streamSource == StreamSource.YOUTUBE && !s.dataSaver && verifiedServersPrefs.enableLosslessServers) {
+                                                add(if (verifiedServersPrefs.preferHiRes24BitLossless) "Lossless FLAC 24-bit" else "Lossless FLAC")
+                                            }
+                                            if (s.streamSource == StreamSource.YOUTUBE && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers && active320Scopes.isNotEmpty()) {
+                                                add("320kbps (${active320Scopes.joinToString("/")})")
+                                            }
                                         }
                                     }.joinToString(" • "),
                                     color = SpotifySubtle,
@@ -2034,7 +2044,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     if ((showQualityTab || showEngineTab) && s.streamSource == StreamSource.YOUTUBE) {
                         SettingsSectionCard(
-                            title = str.t("YouTube Stream בלבד (הזרמה ישירה)", "YouTube Stream Only (Direct Stream)"),
+                            title = str.t("YouTube Stream בלבד (ברירת מחדל • הזרמה ישירה)", "YouTube Stream Only (Default • Direct Stream)"),
                             anchorFullKey = "STREAM_QUALITY:sq_yt_stream_only",
                             anchorYMap = anchorYMap,
                             highlightedKey = highlightedAnchorKey
@@ -2042,8 +2052,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             SettingsSwitchRow(
                                 title = str.t("הזרם מוזיקה דרך YouTube Stream בלבד", "Stream Music via YouTube Stream Only"),
                                 subtitle = str.t(
-                                    "מזרים את כל השירים אונליין ישירות דרך YouTube Stream בלבד — ללא שרתי InnerTube, 320kbps חיצוניים או שרתי גיבוי (הורדות אופליין וקובצי מכשיר ממשיכים לנגן מקומית).",
-                                    "Streams all online music exclusively via YouTube Stream — bypassing InnerTube, external 320kbps & backup mirrors (offline downloads & local files still play locally)."
+                                    "מופעל כברירת מחדל ליציבות מירבית — מזרים אונליין ישירות דרך YouTube Stream ללא שרתי InnerTube / Lossless / 320kbps חיצוניים. כבה כדי להשתמש בשרתי Lossless FLAC, 320kbps ו-EQ 10 ערוצים.",
+                                    "ON by default for maximum reliability — streams online directly via YouTube Stream without external Lossless/320kbps/InnerTube servers. Turn off to use Lossless FLAC, 320kbps & 10-band EQ."
                                 ),
                                 checked = verifiedServersPrefs.youtubeStreamOnly
                             ) { on ->
@@ -2098,6 +2108,53 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     it != YouTubeEngineMode.WEB_DIRECT && it != YouTubeEngineMode.EXOPLAYER_ONLY
                                 } ?: YouTubeEngineMode.entries.first()
                                 val maxStabilityBuffer = AudioBufferProfile.entries.maxByOrNull { it.maxMs } ?: AudioBufferProfile.HIGH_STABILITY
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.updateSettings(
+                                            s.copy(
+                                                wifiQuality = top320,
+                                                cellularQuality = AudioQuality.HIGH,
+                                                downloadQuality = top320,
+                                                dataSaver = false,
+                                                autoAdjustQuality = false,
+                                                audioBufferProfile = maxStabilityBuffer,
+                                                ytEngineMode = smartYtEngine
+                                            )
+                                        )
+                                        VerifiedStreamingServersStore.update(context) {
+                                            it.copy(
+                                                youtubeStreamOnly = false,
+                                                enableLosslessServers = true,
+                                                preferHiRes24BitLossless = true,
+                                                enableHiFiApiLossless = true,
+                                                enableQobuzProxyLossless = true,
+                                                enableArchiveFlacLossless = true,
+                                                enable320KbpsServers = true,
+                                                preferredAudioCodec = PreferredAudioCodec.OPUS,
+                                                wifiOnlyStreaming = false
+                                            )
+                                        }
+                                        vm.clearStreamingCachesOnly()
+                                        if (state.currentTrack != null && state.currentTrack.source == StreamSource.YOUTUBE && !s.offlineMode && state.currentTrack.id !in state.offlineTrackIds) {
+                                            vm.forceReloadCurrentStreamAtPosition(silent = true)
+                                        }
+                                        vm.notifyStatus(str.t("הופעל פרופיל Lossless FLAC Hi-Res (24-bit/16-bit + גיבוי 320kbps)", "Lossless FLAC Hi-Res profile applied (24/16-bit + 320kbps fallback)"))
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.2.dp, lgAccent().copy(alpha = 0.85f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Rounded.Album, null, tint = lgAccent(), modifier = Modifier.size(19.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(horizontalAlignment = Alignment.Start) {
+                                            Text(str.t("Lossless FLAC (איכות אולפן 16/24-bit)", "Lossless FLAC (Studio 16/24-bit Hi-Res)"), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                            Text(str.t("HiFi-API • Qobuz • Archive FLAC + גיבוי 320kbps ובאפר מוגדל", "HiFi-API • Qobuz • Archive FLAC + 320kbps fallback & anti-stall buffer"), color = SpotifySubtle, fontSize = 10.5.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = {
@@ -2216,6 +2273,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                             )
                                             VerifiedStreamingServersStore.update(context) {
                                                 it.copy(
+                                                    youtubeStreamOnly = false,
+                                                    enableLosslessServers = false,
                                                     enablePoToken320KbProbe = true,
                                                     allowWebViewAutoFallback = true,
                                                     enableBackupProxyMirrors = true,
@@ -2431,6 +2490,17 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     }
                                 }
                             }
+                        }
+
+                        // Verified Lossless FLAC Streaming Servers Card
+                        if (s.streamSource == StreamSource.YOUTUBE) {
+                            VerifiedLosslessServersSettingsCard(
+                                state = state,
+                                vm = vm,
+                                anchorFullKey = "STREAM_QUALITY:sq_lossless",
+                                anchorYMap = anchorYMap,
+                                highlightedAnchorKey = highlightedAnchorKey
+                            )
                         }
 
                         // Verified 320kbps Streaming Servers Card
@@ -3304,6 +3374,280 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
+private fun VerifiedLosslessServersSettingsCard(
+    state: UiState,
+    vm: AppViewModel,
+    anchorFullKey: String,
+    anchorYMap: MutableMap<String, Int>,
+    highlightedAnchorKey: String?
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val s = state.settings
+    val prefs by VerifiedStreamingServersStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }
+
+    var liveStatus by remember { mutableStateOf(vm.repo.getLosslessServersStatus()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var customServerInput by remember(prefs.customLosslessServerUrl) { mutableStateOf(prefs.customLosslessServerUrl) }
+
+    val isLiveNow = prefs.enableLosslessServers && !s.dataSaver && !prefs.youtubeStreamOnly
+
+    SettingsSectionCard(
+        title = str.t("שרתי הזרמה באיכות Lossless (FLAC 16/24-bit)", "Lossless FLAC Streaming Servers (16/24-bit)"),
+        anchorFullKey = anchorFullKey,
+        anchorYMap = anchorYMap,
+        highlightedKey = highlightedAnchorKey
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isLiveNow) lgHighlightTint() else lgCardBg())
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    if (isLiveNow) Icons.Rounded.CheckCircle else Icons.Rounded.Album,
+                    null,
+                    tint = if (isLiveNow) lgAccent() else SpotifySubtle,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        s.dataSaver -> str.t("מושהה (חיסכון בנתונים פעיל)", "Paused (Data Saver ON)")
+                        prefs.youtubeStreamOnly -> str.t("מושהה (מצב YouTube Stream בלבד פעיל)", "Paused (YouTube Stream Only is ON)")
+                        isLiveNow && prefs.preferHiRes24BitLossless -> str.t("פעיל • FLAC 24-bit Hi-Res / 16-bit Lossless", "Active • FLAC 24-bit Hi-Res / 16-bit Lossless")
+                        isLiveNow -> str.t("פעיל • FLAC 16-bit CD Lossless (+ גיבוי 320kbps)", "Active • FLAC 16-bit CD Lossless (+ 320kbps fallback)")
+                        else -> str.t("כבוי — הפעל להזרמה והורדה באיכות FLAC ללא דחיסה", "Off — enable for uncompressed FLAC streaming & downloads")
+                    },
+                    color = if (isLiveNow) SpotifyWhite else SpotifySubtle,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val pills = buildList {
+                add("HiFi-API: ${liveStatus.hifiApiCount}")
+                add("Qobuz Proxy: ${liveStatus.qobuzProxyCount}")
+                add("Archive FLAC")
+                if (liveStatus.hasCustomServer) add(str.t("שרת אישי ✓", "Custom ✓"))
+                if (liveStatus.cooledDownCount > 0) {
+                    add(str.t("בהשהיה: ${liveStatus.cooledDownCount}", "Cooldown: ${liveStatus.cooledDownCount}"))
+                }
+            }
+            items(pills) { txt ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(lgCardBg())
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(txt, color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (prefs.youtubeStreamOnly && !s.dataSaver) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    VerifiedStreamingServersStore.update(context) {
+                        it.copy(enableLosslessServers = true, youtubeStreamOnly = false)
+                    }
+                    vm.clearStreamingCachesOnly()
+                    if (state.currentTrack != null && state.currentTrack.source == StreamSource.YOUTUBE && !s.offlineMode && state.currentTrack.id !in state.offlineTrackIds) {
+                        vm.forceReloadCurrentStreamAtPosition(silent = true)
+                    }
+                    vm.notifyStatus(str.t("מצב YouTube Stream בלבד כובה ושרתי Lossless FLAC הופעלו!", "Switched from YouTube Stream Only to Lossless FLAC servers!"))
+                },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.75f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Album, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(str.t("כבה YouTube Stream בלבד והפעל Lossless FLAC", "Switch Off YouTube Stream Only & Enable Lossless"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSwitchRow(
+            title = str.t("הפעל שרתי הזרמה באיכות Lossless (FLAC)", "Enable Lossless FLAC Streaming Servers"),
+            subtitle = str.t(
+                "מחפש ומנגן קובצי FLAC מקוריים ללא אובדן דחיסה (עדיפות #1 לפני 320kbps ו-YouTube, עם מנגנון באפר מוגדל למניעת קטיעות)",
+                "Streams true lossless FLAC audio (#1 priority before 320kbps & YouTube, with anti-stall buffer protection)"
+            ),
+            checked = prefs.enableLosslessServers
+        ) { on ->
+            VerifiedStreamingServersStore.update(context) {
+                it.copy(
+                    enableLosslessServers = on,
+                    youtubeStreamOnly = if (on) false else it.youtubeStreamOnly
+                )
+            }
+            vm.clearStreamingCachesOnly()
+            if (state.currentTrack != null && state.currentTrack.source == StreamSource.YOUTUBE && !s.offlineMode && state.currentTrack.id !in state.offlineTrackIds) {
+                vm.forceReloadCurrentStreamAtPosition(silent = true)
+            }
+            vm.notifyStatus(
+                if (on) str.t("שרתי Lossless FLAC הופעלו (YouTube Stream בלבד כובה)", "Lossless FLAC servers enabled")
+                else str.t("שרתי Lossless FLAC כובו", "Lossless FLAC servers disabled")
+            )
+        }
+
+        AnimatedVisibility(visible = prefs.enableLosslessServers) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSwitchRow(
+                    title = str.t("העדף Hi-Res 24-bit (עד 192kHz) כשזמין", "Prefer Hi-Res 24-bit (up to 192kHz) When Available"),
+                    subtitle = str.t(
+                        "כבוי = 16-bit/44.1kHz CD FLAC (מהיר ויציב יותר) • דלוק = מנסה 24-bit Hi-Res תחילה",
+                        "Off = 16-bit/44.1kHz CD FLAC (faster & smoother) • On = tries 24-bit Hi-Res first"
+                    ),
+                    checked = prefs.preferHiRes24BitLossless
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(preferHiRes24BitLossless = on) }
+                    vm.clearStreamingCachesOnly()
+                }
+                SettingsSwitchRow(
+                    title = str.t("Lossless ב-Wi-Fi בלבד (מגן על חבילת הסלולר)", "Lossless on Wi-Fi Only (Saves Cellular Data)"),
+                    subtitle = str.t(
+                        "קבצי FLAC שוקלים ~20–45MB לשיר • בסלולר יורד אוטומטית ל-320kbps/רגיל כשדלוק",
+                        "FLAC tracks are ~20–45MB/song • automatically falls back to 320kbps on cellular when ON"
+                    ),
+                    checked = prefs.losslessWifiOnly
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(losslessWifiOnly = on) }
+                }
+
+                HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSwitchRow(
+                    title = str.t("שרתי HiFi-API (Tidal 16/24-bit FLAC)", "HiFi-API Servers (Tidal 16/24-bit FLAC)"),
+                    subtitle = str.t(
+                        "רשת שרתי HiFi קוד-פתוח עם מעקב זמינות אוטומטי והתאמת שיר קשיחה",
+                        "Open-source HiFi-API mirror mesh with live uptime discovery & strict track matching"
+                    ),
+                    checked = prefs.enableHiFiApiLossless
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableHiFiApiLossless = on) }
+                }
+                SettingsSwitchRow(
+                    title = str.t("שרתי Qobuz Lossless Proxy (FLAC)", "Qobuz Lossless Proxy Servers (FLAC)"),
+                    subtitle = str.t(
+                        "פרוקסי Qobuz בקוד פתוח להזרמת FLAC 16-bit ו-24-bit",
+                        "Open-source Qobuz proxy mirrors for 16-bit & 24-bit FLAC streaming"
+                    ),
+                    checked = prefs.enableQobuzProxyLossless
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableQobuzProxyLossless = on) }
+                }
+                SettingsSwitchRow(
+                    title = str.t("Internet Archive Official FLAC (archive.org)", "Internet Archive Official FLAC (archive.org)"),
+                    subtitle = str.t(
+                        "מאגר האודיו הציבורי הרשמי לקובצי FLAC מאומתים",
+                        "Official public audio archive strictly filtered to verified .flac files"
+                    ),
+                    checked = prefs.enableArchiveFlacLossless
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableArchiveFlacLossless = on) }
+                }
+
+                HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 6.dp))
+                Text(
+                    str.t("זמן המתנה מרבי לשרתי Lossless לפני נפילה ל-320kbps:", "Max Lossless Wait Before 320kbps Fallback:"),
+                    color = SpotifyWhite,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(5.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(
+                        listOf(
+                            3500 to str.t("3.5 ש׳ (מהיר)", "3.5s (Fast)"),
+                            5500 to str.t("5.5 ש׳ (מומלץ)", "5.5s (Best)"),
+                            8000 to str.t("8.0 ש׳ (סבלני)", "8.0s (Patient)")
+                        )
+                    ) { (ms, lbl) ->
+                        FilterChip(
+                            selected = prefs.timeoutLosslessMs == ms,
+                            onClick = { VerifiedStreamingServersStore.update(context) { it.copy(timeoutLosslessMs = ms) } },
+                            label = { Text(lbl, fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = customServerInput,
+                    onValueChange = { nv ->
+                        customServerInput = nv
+                        VerifiedStreamingServersStore.update(context) { it.copy(customLosslessServerUrl = nv.trim().trimEnd('/')) }
+                    },
+                    label = { Text(str.t("כתובת שרת Lossless אישי (אופציונלי • HTTPS)", "Custom Lossless HiFi-API URL (Optional • HTTPS)"), fontSize = 12.sp) },
+                    placeholder = { Text("https://your-hifi-api.example.com", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!isRefreshing) {
+                                isRefreshing = true
+                                vm.repo.forceRefreshLosslessServersNow { updated ->
+                                    liveStatus = updated
+                                    isRefreshing = false
+                                    vm.notifyStatus(
+                                        str.t(
+                                            "רשימת שרתי Lossless רועננה: ${updated.hifiApiCount} HiFi-API • ${updated.qobuzProxyCount} Qobuz",
+                                            "Lossless servers refreshed: ${updated.hifiApiCount} HiFi-API • ${updated.qobuzProxyCount} Qobuz"
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        enabled = !isRefreshing && !s.offlineMode,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.7f)),
+                        modifier = Modifier.weight(1.25f)
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("מרענן שרתים...", "Refreshing..."), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("רענן שרתי Lossless", "Refresh Lossless"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            vm.repo.clearBackupServerCooldowns()
+                            liveStatus = vm.repo.getLosslessServersStatus()
+                            vm.notifyStatus(str.t("השהיות שרתי Lossless אופסו", "Lossless server health reset"))
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, lgCardBg()),
+                        modifier = Modifier.weight(0.85f)
+                    ) {
+                        Text(str.t("אפס השהיות", "Reset Health"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Verified320KbpsServersSettingsCard(
     state: UiState,
     vm: AppViewModel,
@@ -3326,7 +3670,7 @@ private fun Verified320KbpsServersSettingsCard(
     val cell320 = s.cellularQuality == AudioQuality.VERY_HIGH || s.cellularQuality == AudioQuality.LOSSLESS || s.cellularQuality.kbps >= 256
     val dl320 = s.downloadQuality == AudioQuality.VERY_HIGH || s.downloadQuality == AudioQuality.LOSSLESS || s.downloadQuality.kbps >= 256
     val any320Selected = wifi320 || cell320 || dl320
-    val isLiveNow = prefs.enable320KbpsServers && any320Selected && !s.dataSaver
+    val isLiveNow = prefs.enable320KbpsServers && any320Selected && !s.dataSaver && !prefs.youtubeStreamOnly
 
     SettingsSectionCard(
         title = str.t("שרתי הזרמה מאומתים באיכות 320kbps", "Verified 320kbps Streaming Servers"),
@@ -3354,6 +3698,7 @@ private fun Verified320KbpsServersSettingsCard(
                 Text(
                     text = when {
                         s.dataSaver -> str.t("מושהה (חיסכון בנתונים פעיל)", "Paused (Data Saver ON)")
+                        prefs.youtubeStreamOnly -> str.t("מושהה (מצב YouTube Stream בלבד פעיל)", "Paused (YouTube Stream Only is ON)")
                         !prefs.enable320KbpsServers -> str.t("כבוי ידנית", "Manually Disabled")
                         isLiveNow -> str.t("מוכן ופעיל ל-320kbps (HTTPS מאומת)", "Active for 320kbps (Verified HTTPS)")
                         else -> str.t("בהמתנה — יופעל אוטומטית כשתבחר 320kbps", "Standby — activates when 320kbps is picked")
@@ -3370,7 +3715,7 @@ private fun Verified320KbpsServersSettingsCard(
             Button(
                 onClick = {
                     vm.updateSettings(s.copy(wifiQuality = top320Quality, downloadQuality = top320Quality))
-                    VerifiedStreamingServersStore.update(context) { it.copy(enable320KbpsServers = true) }
+                    VerifiedStreamingServersStore.update(context) { it.copy(enable320KbpsServers = true, youtubeStreamOnly = false) }
                     vm.notifyStatus(
                         str.t(
                             "איכות 320kbps הופעלה ל-Wi-Fi ולהורדות (שרתי JioSaavn / Audius / Cobalt פעילים)",

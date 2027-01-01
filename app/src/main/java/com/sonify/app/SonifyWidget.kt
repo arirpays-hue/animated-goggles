@@ -73,8 +73,9 @@ object WidgetActionBridge {
         orbEnd = DEFAULT_ORB_END
     )
 
-    private val artCache = LruCache<String, Bitmap>(12)
-    private val songPaletteCache = LruCache<String, SongWidgetColors>(16)
+    private val artCache = LruCache<String, Bitmap>(16)
+    private val songPaletteCache = LruCache<String, SongWidgetColors>(20)
+    private val widgetExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile private var prefsLoaded: Boolean = false
     @Volatile private var lastTitle: String = "OmniBeat"
@@ -373,21 +374,43 @@ object WidgetActionBridge {
         }
     }
 
+    private fun decodeLocalPathIfPresent(rawUrl: String): Bitmap? {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return null
+        val path = when {
+            clean.startsWith("file://") -> clean.removePrefix("file://")
+            clean.startsWith("/") -> clean
+            else -> return null
+        }
+        return runCatching {
+            val f = File(path)
+            if (f.exists() && f.length() > 100L) BitmapFactory.decodeFile(f.absolutePath)?.takeIf { !it.isRecycled } else null
+        }.getOrNull()
+    }
+
+    private fun artCacheKey(url: String, trackId: String): String =
+        url.trim().ifBlank { if (trackId.isNotBlank()) "track:$trackId" else "" }
+
     fun getCachedArtworkBitmap(context: Context, url: String, trackId: String = ""): Bitmap? {
-        if (url.isNotBlank()) {
-            synchronized(stateLock) { artCache.get(url)?.takeIf { !it.isRecycled } }?.let { return it }
-            loadCurrentArtworkFromDisk(context, url)?.takeIf { !it.isRecycled }?.let { bmp ->
-                synchronized(stateLock) { artCache.put(url, bmp) }
+        val effectiveId = trackId.ifBlank { lastTrackId }
+        val cacheKey = artCacheKey(url, effectiveId)
+        if (cacheKey.isNotBlank()) {
+            synchronized(stateLock) { artCache.get(cacheKey)?.takeIf { !it.isRecycled } }?.let { return it }
+            loadCurrentArtworkFromDisk(context, cacheKey)?.takeIf { !it.isRecycled }?.let { bmp ->
+                synchronized(stateLock) { artCache.put(cacheKey, bmp) }
                 return bmp
             }
         }
-        val effectiveId = trackId.ifBlank { lastTrackId }
+        decodeLocalPathIfPresent(url)?.let { bmp ->
+            if (cacheKey.isNotBlank()) synchronized(stateLock) { artCache.put(cacheKey, bmp) }
+            return bmp
+        }
         if (effectiveId.isNotBlank()) {
             OfflineArtworkStore.getLocalArtworkFile(context, effectiveId)?.let { f ->
                 runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
                     ?.takeIf { !it.isRecycled }
                     ?.let { bmp ->
-                        if (url.isNotBlank()) synchronized(stateLock) { artCache.put(url, bmp) }
+                        if (cacheKey.isNotBlank()) synchronized(stateLock) { artCache.put(cacheKey, bmp) }
                         return bmp
                     }
             }
@@ -396,24 +419,30 @@ object WidgetActionBridge {
     }
 
     fun setArtworkBitmap(url: String, bitmap: Bitmap, context: Context? = null, trackId: String = "") {
-        if (url.isBlank() || bitmap.isRecycled) return
-        if (trackId.isNotBlank()) {
-            synchronized(stateLock) { lastTrackId = trackId }
-        }
+        if (bitmap.isRecycled) return
+        if (context != null) ensureStateLoaded(context)
+        val effectiveId = trackId.ifBlank { lastTrackId }
+        val cacheKey = artCacheKey(url, effectiveId)
+        if (cacheKey.isBlank()) return
         val colors = runCatching { extractSongColors(bitmap) }.getOrNull()
         synchronized(stateLock) {
-            artCache.put(url, bitmap)
+            if (trackId.isNotBlank()) lastTrackId = trackId
+            artCache.put(cacheKey, bitmap)
             if (colors != null) {
-                songPaletteCache.put(url, colors)
-                if (lastArtworkUrl.isBlank() || lastArtworkUrl == url) {
+                songPaletteCache.put(cacheKey, colors)
+                val curKey = artCacheKey(lastArtworkUrl, lastTrackId)
+                if (curKey.isBlank() || curKey == cacheKey) {
                     applyPalette(colors, isFromSong = true)
-                    paletteArtworkUrl = url
+                    paletteArtworkUrl = cacheKey
                 }
             }
             // Force next updateWidget to pick up newly loaded artwork & extracted song palette
             lastRenderedSignature = ""
         }
-        if (context != null) persistCurrentArtworkToDisk(context, url, bitmap)
+        if (context != null) {
+            val appCtx = context.applicationContext
+            widgetExecutor.execute { persistCurrentArtworkToDisk(appCtx, cacheKey, bitmap) }
+        }
     }
 
     fun setTileBitmap(url: String, bitmap: Bitmap) {
@@ -424,10 +453,16 @@ object WidgetActionBridge {
 
     fun updateQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
         val trimmed = tiles.take(4)
-        quickTiles = trimmed
-        persistedTiles = trimmed.map { PersistedWidgetTile(it.artworkUrl, it.playlistId, it.trackId) }
-        persistQuickTiles(context, trimmed)
-        refreshAllWidgets(context)
+        synchronized(stateLock) {
+            quickTiles = trimmed
+            persistedTiles = trimmed.map { PersistedWidgetTile(it.artworkUrl, it.playlistId, it.trackId) }
+            lastRenderedSignature = ""
+        }
+        val appCtx = context.applicationContext
+        widgetExecutor.execute {
+            persistQuickTiles(appCtx, trimmed)
+            refreshAllWidgetsSync(appCtx)
+        }
     }
 
     fun updateWidget(
@@ -438,31 +473,34 @@ object WidgetActionBridge {
         isPlaying: Boolean,
         isLiked: Boolean,
         @Suppress("UNUSED_PARAMETER") permille: Int,
-        trackId: String = ""
+        trackId: String = "",
+        forceRender: Boolean = false
     ) {
+        val appCtx = context.applicationContext
         val nextTitle = title.ifBlank { "OmniBeat" }
         val nextArtist = artist.ifBlank { "OmniBeat" }
         val effectiveTrackId = trackId.ifBlank { lastTrackId }
-        val cachedArt = getCachedArtworkBitmap(context, artworkUrl, effectiveTrackId)
+        val cacheKey = artCacheKey(artworkUrl, effectiveTrackId)
+        val cachedArt = getCachedArtworkBitmap(appCtx, artworkUrl, effectiveTrackId)
         val hasArt = cachedArt != null
 
-        val extractedIfNeeded = if (artworkUrl.isNotBlank() && cachedArt != null) {
-            val hit = synchronized(stateLock) { songPaletteCache.get(artworkUrl) }
+        val extractedIfNeeded = if (cacheKey.isNotBlank() && cachedArt != null) {
+            val hit = synchronized(stateLock) { songPaletteCache.get(cacheKey) }
             hit ?: runCatching { extractSongColors(cachedArt) }.getOrNull()?.also { col ->
-                synchronized(stateLock) { songPaletteCache.put(artworkUrl, col) }
+                synchronized(stateLock) { songPaletteCache.put(cacheKey, col) }
             }
-        } else if (artworkUrl.isNotBlank()) {
-            synchronized(stateLock) { songPaletteCache.get(artworkUrl) }
+        } else if (cacheKey.isNotBlank()) {
+            synchronized(stateLock) { songPaletteCache.get(cacheKey) }
         } else null
 
         val shouldRender: Boolean
         synchronized(stateLock) {
-            // Sync song-specific palette strictly to THIS artworkUrl (never let a previous song's color stick!)
-            if (artworkUrl.isNotBlank()) {
+            // Sync song-specific palette strictly to THIS track/artwork (never let a previous song's color stick!)
+            if (cacheKey.isNotBlank()) {
                 if (extractedIfNeeded != null) {
                     applyPalette(extractedIfNeeded, isFromSong = true)
-                    paletteArtworkUrl = artworkUrl
-                } else if (paletteArtworkUrl != artworkUrl) {
+                    paletteArtworkUrl = cacheKey
+                } else if (paletteArtworkUrl != cacheKey) {
                     applyPalette(defaultColors, isFromSong = false)
                     paletteArtworkUrl = ""
                 }
@@ -472,8 +510,8 @@ object WidgetActionBridge {
             }
 
             lastPlaying = isPlaying
-            val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
-            if (sig == lastRenderedSignature) {
+            val sig = "$nextTitle|$nextArtist|$cacheKey|$isPlaying|$isLiked|$hasSongPalette|$lastCardStartColor|$lastCardMidColor|$lastCardEndColor|$lastOrbStartColor|$lastOrbEndColor|$hasArt"
+            if (!forceRender && sig == lastRenderedSignature) {
                 shouldRender = false
             } else {
                 lastTitle = nextTitle
@@ -488,14 +526,16 @@ object WidgetActionBridge {
         }
 
         // Sync dynamic home-screen app icon safely (deferred while app is in foreground so it NEVER kills MainActivity!)
-        OmniBeatDynamicAppIcon.syncPlaybackState(context, isPlaying)
+        OmniBeatDynamicAppIcon.syncPlaybackState(appCtx, isPlaying)
 
         if (!shouldRender) return
-        if (cachedArt != null && artworkUrl.isNotBlank()) {
-            persistCurrentArtworkToDisk(context, artworkUrl, cachedArt)
+        widgetExecutor.execute {
+            if (cachedArt != null && cacheKey.isNotBlank()) {
+                persistCurrentArtworkToDisk(appCtx, cacheKey, cachedArt)
+            }
+            persistLightweightState(appCtx)
+            refreshAllWidgetsSync(appCtx)
         }
-        persistLightweightState(context)
-        refreshAllWidgets(context)
     }
 
     fun isMusicPlayingNow(): Boolean = lastPlaying
@@ -519,7 +559,11 @@ object WidgetActionBridge {
         return true
     }
 
-    fun refreshAllWidgets(context: Context) {
+    fun invalidateRenderedSignature() {
+        synchronized(stateLock) { lastRenderedSignature = "" }
+    }
+
+    internal fun refreshAllWidgetsSync(context: Context) {
         runCatching {
             val appCtx = context.applicationContext
             val manager = AppWidgetManager.getInstance(appCtx)
@@ -530,6 +574,11 @@ object WidgetActionBridge {
                 updateSingleWidget(appCtx, manager, id, opts)
             }
         }
+    }
+
+    fun refreshAllWidgets(context: Context) {
+        val appCtx = context.applicationContext
+        widgetExecutor.execute { refreshAllWidgetsSync(appCtx) }
     }
 
     private fun resolveWidgetSizeDp(context: Context, options: Bundle): Pair<Float, Float> {
@@ -738,8 +787,7 @@ object WidgetActionBridge {
             // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode — URL-verified disk cache & IPC-safe sizing)
             if (isExpanded) {
                 val tileViewIds = listOf(R.id.widget_tile_0, R.id.widget_tile_1, R.id.widget_tile_2, R.id.widget_tile_3, R.id.widget_tile_4)
-                val liveTiles = quickTiles
-                val savedTiles = persistedTiles
+                val (liveTiles, savedTiles) = synchronized(stateLock) { quickTiles to persistedTiles }
                 val tilePx = if (compactBudget) 72 else 96
                 val tileCorner = if (compactBudget) 12f else 15f
                 for (i in 0 until 5) {
@@ -764,6 +812,7 @@ object WidgetActionBridge {
 
                         val tileRaw = artUrl.takeIf { it.isNotBlank() }?.let { u ->
                             synchronized(stateLock) { artCache.get(u)?.takeIf { !it.isRecycled } }
+                                ?: decodeLocalPathIfPresent(u)?.also { bmp -> synchronized(stateLock) { artCache.put(u, bmp) } }
                         } ?: if (!targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank()) {
                             loadDiskTileBitmap(context, i, artUrl)
                                 ?: targetTrId?.takeIf { it.isNotBlank() }?.let { trId ->
@@ -1236,33 +1285,54 @@ class SonifyWidget : AppWidgetProvider() {
         const val ACTION_LIKE = "com.sonify.app.WIDGET_LIKE"
     }
 
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WidgetActionBridge.invalidateRenderedSignature()
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        WidgetActionBridge.invalidateRenderedSignature()
+    }
+
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetActionBridge.resetPlayingStateIfProcessDead(context)
+        val appCtx = context.applicationContext
+        WidgetActionBridge.resetPlayingStateIfProcessDead(appCtx)
         if (OmniBeatProcessAppHolder.isInitialized()) {
-            val app = context.applicationContext as? Application
+            val app = appCtx as? Application
             val liveVm = app?.let { runCatching { OmniBeatProcessAppHolder.getOrCreateViewModel(it) }.getOrNull() }
             val liveSt = liveVm?.uiState?.value
             val liveTrack = liveSt?.currentTrack
             if (liveTrack != null && liveVm != null) {
                 val livePlaying = liveVm.audioEngine.isCurrentlyPlaying() || liveSt.isResolvingStream
                 val liveLiked = liveSt.likedTracks.any { it.id == liveTrack.id }
+                // forceRender = true guarantees newly placed or launcher-restarted widgets NEVER stay blank!
                 WidgetActionBridge.updateWidget(
-                    context = context,
+                    context = appCtx,
                     title = liveTrack.title,
                     artist = liveTrack.artist,
                     artworkUrl = liveTrack.artworkUrl,
                     isPlaying = livePlaying,
                     isLiked = liveLiked,
                     permille = 0,
-                    trackId = liveTrack.id
+                    trackId = liveTrack.id,
+                    forceRender = true
                 )
                 return
             }
         }
-        appWidgetIds.forEach { id ->
-            val opts = appWidgetManager.getAppWidgetOptions(id)
-            WidgetActionBridge.updateSingleWidget(context, appWidgetManager, id, opts)
-        }
+        val pending = runCatching { goAsync() }.getOrNull()
+        val idsCopy = appWidgetIds.copyOf()
+        Thread {
+            try {
+                idsCopy.forEach { id ->
+                    val opts = appWidgetManager.getAppWidgetOptions(id)
+                    WidgetActionBridge.updateSingleWidget(appCtx, appWidgetManager, id, opts)
+                }
+            } finally {
+                runCatching { pending?.finish() }
+            }
+        }.start()
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -1271,7 +1341,16 @@ class SonifyWidget : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle
     ) {
-        WidgetActionBridge.updateSingleWidget(context, appWidgetManager, appWidgetId, newOptions)
+        val appCtx = context.applicationContext
+        val pending = runCatching { goAsync() }.getOrNull()
+        val optsCopy = Bundle(newOptions)
+        Thread {
+            try {
+                WidgetActionBridge.updateSingleWidget(appCtx, appWidgetManager, appWidgetId, optsCopy)
+            } finally {
+                runCatching { pending?.finish() }
+            }
+        }.start()
     }
 
     private fun dispatchWidgetAction(context: Context, action: String) {

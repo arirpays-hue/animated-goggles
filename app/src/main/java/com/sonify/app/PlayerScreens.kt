@@ -1843,14 +1843,23 @@ fun NowPlayingScreen(
     LaunchedEffect(isScrollAtTop) { onScrollAtTopChanged?.invoke(isScrollAtTop) }
     val streamServerPrefs by VerifiedStreamingServersStore.prefs.collectAsState()
     LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }
+    val isLosslessTargetActive = !isPodcast && !state.settings.offlineMode &&
+        track.source == StreamSource.YOUTUBE &&
+        vm.repo.isLosslessRequested(state.settings, forDownload = false)
     val is320TargetActive = !isPodcast && !state.settings.offlineMode &&
         track.source == StreamSource.YOUTUBE &&
         vm.repo.is320KbpsRequested(state.settings, forDownload = false)
-    val is320ActiveStream = state.resolvedStreams?.codecLabel?.contains("320", ignoreCase = true) == true
+    val is320ActiveStream = state.resolvedStreams?.let {
+        it.isLossless ||
+            it.codecLabel.contains("FLAC", ignoreCase = true) ||
+            it.codecLabel.contains("Lossless", ignoreCase = true) ||
+            it.codecLabel.contains("320", ignoreCase = true)
+    } == true
     val qualityLabel = when {
         state.isUsingWebEngine -> if (streamServerPrefs.youtubeStreamOnly || streamServerPrefs.friendlyWebViewLabel) "YouTube Stream" else "YouTube WebView"
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
         state.isResolvingStream && streamServerPrefs.youtubeStreamOnly -> "YouTube Stream..."
+        state.isResolvingStream && isLosslessTargetActive -> str.t("מחפש שרת Lossless FLAC...", "Connecting Lossless FLAC...")
         state.isResolvingStream && is320TargetActive -> str.t("מחפש שרת 320kbps...", "Connecting 320kbps...")
         else -> state.settings.streamSource.label(str.isEn).substringBefore(" (")
     }

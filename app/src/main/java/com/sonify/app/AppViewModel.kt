@@ -445,6 +445,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile internal var lastStableTrackId: String = ""
     @Volatile internal var lastStablePosMs: Long = 0L
+    @Volatile internal var trackStartedWallMs: Long = 0L
     @Volatile internal var lastLyricsTrackId: String = ""
     @Volatile internal var lastLyricsDurationUsedMs: Long = 0L
     @Volatile internal var midSongLyricsResyncAttemptedForTrackId: String = ""
@@ -685,7 +686,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (trk != null && stNow.samplesFeed == null && !bmp.isRecycled) {
                 audioEngine.updateMediaSessionArtwork(trk, bmp)
                 val app = getApplication<Application>()
-                WidgetActionBridge.setArtworkBitmap(trk.artworkUrl, bmp, app)
+                WidgetActionBridge.setArtworkBitmap(trk.artworkUrl, bmp, app, trackId = trk.id)
                 val isLiked = stNow.likedTracks.any { it.id == trk.id }
                 val activePlaying = stNow.isPlaying || audioEngine.isPlaybackDesired() || stNow.isResolvingStream
                 pushWidgetAsync(trk.title, trk.artist, trk.artworkUrl, activePlaying, isLiked, 0)
@@ -698,11 +699,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val effectiveDur = if (dur > 0) dur else track?.durationMs ?: 0L
             val now = System.currentTimeMillis()
 
-            // Auto-recover silently if a throttled YouTube stream stutters 3+ times in 22 seconds
+            // Auto-recover silently if a throttled stream genuinely stalls 3+ times — NEVER interrupt high-quality/Lossless
+            // initial buffering during the first seconds or when buffer already has >= 1.5s ahead!
             if (buffering && !wasBufferingPrevTick && hasTrackPlaybackBegun && !prevState.isUsingWebEngine &&
                 prevState.samplesFeed == null && track != null && track.source == StreamSource.YOUTUBE && !prevState.settings.offlineMode
             ) {
-                if (stutterGuard.recordBufferStallAndShouldRecover(now)) {
+                val isHighQualityStream = prevState.resolvedStreams?.let { it.isVerifiedLosslessStream() || it.isVerified320KbpsStream() } == true
+                val startupGraceMs = if (isHighQualityStream) 14_000L else 6_000L
+                val pastGrace = (now - trackStartedWallMs) >= startupGraceMs
+                if (pastGrace && audioEngine.getBufferedAheadMs() < 1_500L && stutterGuard.recordBufferStallAndShouldRecover(now)) {
                     handleStreamStutterRecovery()
                 }
             }
@@ -1482,6 +1487,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal fun resetPositionStabilizer(trackId: String, posMs: Long) {
         lastStableTrackId = trackId
         lastStablePosMs = posMs.coerceAtLeast(0L)
+        trackStartedWallMs = System.currentTimeMillis()
         hasTrackPlaybackBegun = false
         pendingJumpPosMs = -1L
         pendingJumpConfirmCount = 0

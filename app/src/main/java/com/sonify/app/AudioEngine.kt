@@ -11,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
 import android.media.AudioDeviceInfo
+import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaDescription
 import android.media.MediaMetadata as PlatformMediaMetadata
@@ -932,6 +934,7 @@ class WebYouTubeEngine(private val context: Context) {
                 Object.defineProperty(document, 'hidden', { configurable: true, get: function() { return false; } });
                 Object.defineProperty(document, 'webkitHidden', { configurable: true, get: function() { return false; } });
                 Object.defineProperty(document, 'visibilityState', { configurable: true, get: function() { return 'visible'; } });
+                document.hasFocus = function() { return true; };
                 document.addEventListener('visibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
               } catch(e) {}
 
@@ -1287,6 +1290,66 @@ class AudioEngine(private val context: Context) {
     @Volatile private var ttsInitializing = false
     @Volatile private var pendingTtsAnnouncement: Pair<String, Boolean>? = null
     private var mediaSession: MediaSession? = null
+    private var webAudioFocusRequest: AudioFocusRequest? = null
+    private val webAudioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (!webEngine.isActive()) return@OnAudioFocusChangeListener
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                mainHandler.post { setPlaying(false) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                mainHandler.post {
+                    if (webEngine.isPlaying()) webEngine.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                mainHandler.post { webEngine.setVolume(0.25f) }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                mainHandler.post {
+                    applyCompositeVolume()
+                    if (desiredPlayState && webEngine.isActive()) webEngine.play()
+                }
+            }
+        }
+    }
+
+    private fun requestWebAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = webAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        PlatformAudioAttributes.Builder()
+                            .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                            .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(webAudioFocusListener, mainHandler)
+                    .build()
+                    .also { webAudioFocusRequest = it }
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    webAudioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }
+    }
+
+    private fun abandonWebAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webAudioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(webAudioFocusListener)
+            }
+        }
+    }
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -1551,6 +1614,7 @@ class AudioEngine(private val context: Context) {
         lastWebPlaying = false
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
+            abandonWebAudioFocus()
         }
         runCatching {
             player.playWhenReady = false
@@ -1711,16 +1775,16 @@ class AudioEngine(private val context: Context) {
      * - Generous 2,400ms rebuffer runway & 30s–90s buffer window so HD video clips stay butter-smooth!
      */
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        val minBuf = profile.minMs.coerceIn(15_000, 26_000)
-        val minAllowedMaxBuf = minBuf + 12_000
-        val maxBuf = profile.maxMs.coerceIn(minAllowedMaxBuf, maxOf(minAllowedMaxBuf, 48_000))
+        val minBuf = profile.minMs.coerceIn(18_000, 28_000)
+        val minAllowedMaxBuf = minBuf + 16_000
+        val maxBuf = profile.maxMs.coerceIn(minAllowedMaxBuf, maxOf(minAllowedMaxBuf, 60_000))
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 160,
-                /* bufferForPlaybackAfterRebufferMs = */ 900
+                /* bufferForPlaybackMs = */ 450,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_800
             )
             .setBackBuffer(12_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -2027,6 +2091,18 @@ class AudioEngine(private val context: Context) {
             }
             mediaSession?.setPlaybackState(pbBuilder.build())
         }
+    }
+
+    fun getCurrentBufferedPositionMs(): Long {
+        if (webEngine.isActive()) return webEngine.currentPositionMs()
+        return runCatching { player.bufferedPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+    }
+
+    fun getBufferedAheadMs(): Long {
+        if (webEngine.isActive()) return if (webEngine.isPlaying()) 8_000L else 0L
+        return runCatching {
+            (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+        }.getOrDefault(0L)
     }
 
     fun isComfortablyBuffered(): Boolean {
@@ -2413,6 +2489,7 @@ class AudioEngine(private val context: Context) {
         fadeInJob?.cancel()
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
+            abandonWebAudioFocus()
         }
         // Cleanly reset decoder & A/V sync clock when transitioning between Audio-Only <-> Video Clip mode
         // (Audio -> Audio stays zero-teardown for instant track switching!)
@@ -2499,12 +2576,26 @@ class AudioEngine(private val context: Context) {
             if (!isLocalUri) {
                 InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
             }
-            val isDirectPodcastAudio = !isLocalUri && !resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) && (
+            val isHighBitrateOrDirectExternal = !isLocalUri && !resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) && (
+                resolved.isLossless ||
+                resolved.codecLabel.contains("FLAC", ignoreCase = true) ||
+                resolved.codecLabel.contains("Lossless", ignoreCase = true) ||
+                resolved.codecLabel.contains("Hi-Res", ignoreCase = true) ||
+                resolved.codecLabel.contains("320kbps", ignoreCase = true) ||
+                resolved.codecLabel.contains("Cobalt", ignoreCase = true) ||
+                resolved.codecLabel.contains("Qobuz", ignoreCase = true) ||
+                resolved.codecLabel.contains("Audius", ignoreCase = true) ||
+                resolved.codecLabel.contains("Saavn", ignoreCase = true) ||
+                resolved.audioUrl.contains("saavncdn.com", ignoreCase = true) ||
+                resolved.audioUrl.contains("jiosaavn.com", ignoreCase = true) ||
+                resolved.audioUrl.contains("audius.co", ignoreCase = true) ||
+                resolved.audioUrl.contains("archive.org", ignoreCase = true) ||
                 SonifyEducationalHub.isDirectEducationalTrack(track) ||
                 resolved.codecLabel.contains("RSS", ignoreCase = true) ||
-                resolved.codecLabel.contains("Archive.org", ignoreCase = true) ||
+                resolved.codecLabel.contains("Archive", ignoreCase = true) ||
                 resolved.codecLabel.contains("LibriVox", ignoreCase = true)
             )
+            val isDirectPodcastAudio = isHighBitrateOrDirectExternal
             val isDirectFastAudio = !isLocalUri && !isDirectPodcastAudio && (
                 (resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
                     !resolved.audioUrl.contains(".m3u8", ignoreCase = true)) ||
@@ -2512,11 +2603,6 @@ class AudioEngine(private val context: Context) {
                 resolved.audioUrl.contains("itunes.apple.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("mzstatic.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("piped", ignoreCase = true) ||
-                resolved.audioUrl.contains("saavncdn.com", ignoreCase = true) ||
-                resolved.audioUrl.contains("jiosaavn.com", ignoreCase = true) ||
-                resolved.audioUrl.contains("audius.co", ignoreCase = true) ||
-                resolved.codecLabel.contains("320kbps", ignoreCase = true) ||
-                resolved.codecLabel.contains("Cobalt", ignoreCase = true) ||
                 resolved.codecLabel.contains("CDN", ignoreCase = true) ||
                 resolved.codecLabel.contains("Piped", ignoreCase = true) ||
                 resolved.codecLabel.contains("InnerTube", ignoreCase = true)
@@ -2585,6 +2671,7 @@ class AudioEngine(private val context: Context) {
         webEngine.setVideoObjectFitCover(objectFitCover)
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
         applyCompositeVolume()
+        if (autoPlay) requestWebAudioFocus() else abandonWebAudioFocus()
         updateMediaSessionPlayback(isPlaying = autoPlay, isBuffering = autoPlay, posMs = startAtMs, force = true)
         webEngine.loadVideo(videoId, startAtMs, title, artist, autoPlay = autoPlay)
         if (autoPlay) acquireLocksIfAllowed() else releaseLocks()
@@ -2624,10 +2711,12 @@ class AudioEngine(private val context: Context) {
                         webEngine.seekTo((curWebPos - smartRewindMs).coerceAtLeast(0L))
                     }
                 }
+                requestWebAudioFocus()
                 webEngine.play()
                 acquireLocksIfAllowed()
             } else {
                 webEngine.pause()
+                abandonWebAudioFocus()
                 releaseLocks()
             }
             lastWebPlaying = playing
