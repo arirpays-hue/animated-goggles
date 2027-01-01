@@ -14,6 +14,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -77,6 +80,75 @@ data class AiPlaylistBuildResult(
     val poweredByAi: Boolean = false,
     val fallbackNote: String? = null
 )
+
+data class VerifiedStreamingServersPrefs(
+    val enable320KbpsServers: Boolean = true,
+    val enableJioSaavn320: Boolean = true,
+    val enableAudius320: Boolean = true,
+    val enableCobalt320: Boolean = true,
+    val enableBackupProxyMirrors: Boolean = true,
+    val enableLiveRegistryRefresh: Boolean = true,
+    val enableOpenMusicFallback: Boolean = true
+)
+
+data class BackupServersLiveStatus(
+    val pipedCount: Int,
+    val invidiousCount: Int,
+    val cobaltCount: Int,
+    val jiosaavnMirrorCount: Int,
+    val cooledDownCount: Int,
+    val lastRegistryRefreshMs: Long
+)
+
+object VerifiedStreamingServersStore {
+    private const val PREF_NAME = "sonify_verified_stream_servers_v1"
+
+    private val _prefs = MutableStateFlow(VerifiedStreamingServersPrefs())
+    val prefs: StateFlow<VerifiedStreamingServersPrefs> = _prefs.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): VerifiedStreamingServersPrefs {
+        if (loaded) return _prefs.value
+        synchronized(this) {
+            if (loaded) return _prefs.value
+            val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val cfg = VerifiedStreamingServersPrefs(
+                enable320KbpsServers = p.getBoolean("enable_320_servers", true),
+                enableJioSaavn320 = p.getBoolean("enable_jiosaavn_320", true),
+                enableAudius320 = p.getBoolean("enable_audius_320", true),
+                enableCobalt320 = p.getBoolean("enable_cobalt_320", true),
+                enableBackupProxyMirrors = p.getBoolean("enable_backup_proxies", true),
+                enableLiveRegistryRefresh = p.getBoolean("enable_live_registry", true),
+                enableOpenMusicFallback = p.getBoolean("enable_open_music_fallback", true)
+            )
+            _prefs.value = cfg
+            loaded = true
+            return cfg
+        }
+    }
+
+    fun update(
+        context: Context,
+        transform: (VerifiedStreamingServersPrefs) -> VerifiedStreamingServersPrefs
+    ): VerifiedStreamingServersPrefs {
+        val next = transform(ensureLoaded(context))
+        _prefs.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("enable_320_servers", next.enable320KbpsServers)
+            .putBoolean("enable_jiosaavn_320", next.enableJioSaavn320)
+            .putBoolean("enable_audius_320", next.enableAudius320)
+            .putBoolean("enable_cobalt_320", next.enableCobalt320)
+            .putBoolean("enable_backup_proxies", next.enableBackupProxyMirrors)
+            .putBoolean("enable_live_registry", next.enableLiveRegistryRefresh)
+            .putBoolean("enable_open_music_fallback", next.enableOpenMusicFallback)
+            .apply()
+        return next
+    }
+
+    fun resetDefaults(context: Context): VerifiedStreamingServersPrefs =
+        update(context) { VerifiedStreamingServersPrefs() }
+}
 
 class StreamRepository(private val context: Context) {
 
@@ -245,8 +317,44 @@ class StreamRepository(private val context: Context) {
      * - Official Invidious registry: https://api.invidious.io/instances.json?sort_by=health
      * Strict HTTPS-only, uptime >= 85%, non-malicious host validation. Cached for 12 hours.
      */
+    fun getBackupServersStatus(): BackupServersLiveStatus {
+        val now = System.currentTimeMillis()
+        val cooled = proxyServerCooldownUntil.values.count { it > now }
+        val lastFetch = runCatching {
+            context.applicationContext
+                .getSharedPreferences("sonify_backup_registries_v1", Context.MODE_PRIVATE)
+                .getLong("last_fetch_ms", 0L)
+        }.getOrDefault(0L)
+        return BackupServersLiveStatus(
+            pipedCount = pipedInstances.size,
+            invidiousCount = invidiousInstances.size,
+            cobaltCount = cobaltInstances.size,
+            jiosaavnMirrorCount = jiosaavn320ApiMirrors.size + 1,
+            cooledDownCount = cooled,
+            lastRegistryRefreshMs = lastFetch
+        )
+    }
+
+    fun clearBackupServerCooldowns() {
+        proxyServerCooldownUntil.clear()
+        proxyServerLatencyMs.clear()
+    }
+
     fun refreshVerifiedBackupServersAsync() {
         if (!registryRefreshStarted.compareAndSet(false, true)) return
+        refreshVerifiedBackupServersInternal(forceNow = false, onFinished = null)
+    }
+
+    fun forceRefreshVerifiedBackupServersNow(onFinished: (BackupServersLiveStatus) -> Unit = {}) {
+        refreshVerifiedBackupServersInternal(forceNow = true, onFinished = onFinished)
+    }
+
+    private fun refreshVerifiedBackupServersInternal(
+        forceNow: Boolean,
+        onFinished: ((BackupServersLiveStatus) -> Unit)?
+    ) {
+        val cfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        if (!forceNow && !cfg.enableLiveRegistryRefresh) return
         raceScope.launch {
             runCatching {
                 val p = context.applicationContext.getSharedPreferences("sonify_backup_registries_v1", Context.MODE_PRIVATE)
@@ -264,7 +372,7 @@ class StreamRepository(private val context: Context) {
                         if (isSafePublicHttpsHost(u) && !invidiousInstances.contains(u)) invidiousInstances.add(u)
                     }
                 }
-                if ((now - lastFetch) < 12L * 3_600_000L) return@runCatching
+                if (!forceNow && (now - lastFetch) < 12L * 3_600_000L) return@runCatching
 
                 val discoveredPiped = mutableListOf<String>()
                 runCatching {
@@ -325,6 +433,10 @@ class StreamRepository(private val context: Context) {
                     .putString("piped_json", JSONArray(discoveredPiped.distinct().take(20)).toString())
                     .putString("inv_json", JSONArray(discoveredInv.distinct().take(18)).toString())
                     .apply()
+            }
+            if (onFinished != null) {
+                val statusNow = getBackupServersStatus()
+                withContext(Dispatchers.Main) { onFinished(statusNow) }
             }
         }
     }
@@ -394,6 +506,7 @@ class StreamRepository(private val context: Context) {
      */
     fun is320KbpsRequested(settings: AppSettings, forDownload: Boolean = false): Boolean {
         if (settings.dataSaver) return false
+        if (!VerifiedStreamingServersStore.ensureLoaded(context).enable320KbpsServers) return false
         val raw = when {
             forDownload -> settings.downloadQuality
             isOnWifi() -> settings.wifiQuality
@@ -4433,6 +4546,7 @@ class StreamRepository(private val context: Context) {
         quality: AudioQuality,
         strictAudioOnly: Boolean
     ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        if (!VerifiedStreamingServersStore.ensureLoaded(context).enableBackupProxyMirrors) return@withContext null
         val pipedTop = healthiestServers(pipedInstances, 4)
         val invTop = healthiestServers(invidiousInstances, 3)
         val cobTop = healthiestServers(cobaltInstances, 2)
@@ -4480,7 +4594,8 @@ class StreamRepository(private val context: Context) {
     ): ResolvedStreams? {
         if (doneFlag?.get() == true) return null
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
-        val want320 = quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256
+        val serverCfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        val want320 = serverCfg.enable320KbpsServers && serverCfg.enableCobalt320 && (quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256)
         val bitrateStr = when {
             want320 -> "320"
             quality == AudioQuality.HIGH -> "256"
@@ -4756,7 +4871,13 @@ class StreamRepository(private val context: Context) {
         val encQ = URLEncoder.encode(queryText, "UTF-8")
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
 
-        val totalProbes = 2 + jiosaavn320ApiMirrors.size
+        val serverCfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        if (!serverCfg.enable320KbpsServers) return@withContext null
+        val useSaavn = serverCfg.enableJioSaavn320
+        val useAudius = serverCfg.enableAudius320
+        val totalProbes = (if (useSaavn) 1 + jiosaavn320ApiMirrors.size else 0) + (if (useAudius) 1 else 0)
+        if (totalProbes == 0) return@withContext null
+
         val winner = CompletableDeferred<ResolvedStreams?>()
         val doneFlag = AtomicBoolean(false)
         val remaining = AtomicInteger(totalProbes)
@@ -4780,7 +4901,7 @@ class StreamRepository(private val context: Context) {
         }
 
         // 1. Official JioSaavn Direct API (https://www.jiosaavn.com/api.php -> aac.saavncdn.com 320kbps AAC)
-        submitProbe {
+        if (useSaavn) submitProbe {
             val req = Request.Builder()
                 .url("https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&ctx=web6dot0&api_version=4&q=$encQ&n=6&p=1")
                 .header("User-Agent", ua)
@@ -4825,7 +4946,7 @@ class StreamRepository(private val context: Context) {
         }
 
         // 2. Vetted Open-Source JioSaavn API Mirror (saavn.sumit.co -> verified official aac.saavncdn.com 320kbps)
-        jiosaavn320ApiMirrors.forEach { mirrorBase ->
+        if (useSaavn) jiosaavn320ApiMirrors.forEach { mirrorBase ->
             submitProbe {
                 if (!isSafePublicHttpsHost(mirrorBase)) return@submitProbe null
                 val req = Request.Builder()
@@ -4879,7 +5000,7 @@ class StreamRepository(private val context: Context) {
         }
 
         // 3. Official Audius Decentralized Open Audio Protocol (https://api.audius.co/v1 — up to 320kbps MP3)
-        submitProbe {
+        if (useAudius) submitProbe {
             val audiusUa = "OmniBeat/12.5 (Android)"
             val req = Request.Builder()
                 .url("https://api.audius.co/v1/tracks/search?query=$encQ&app_name=OmniBeat")
@@ -4927,6 +5048,7 @@ class StreamRepository(private val context: Context) {
     }
 
     private suspend fun resolveOpenMusicBackupStream(track: Track, preferHighBitrate: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
+        if (!VerifiedStreamingServersStore.ensureLoaded(context).enableOpenMusicFallback) return@withContext null
         val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val titleTokens = tokenizeMatchText(cleanTitle)
@@ -5059,7 +5181,8 @@ class StreamRepository(private val context: Context) {
 
     private fun fetchCobaltAudio(videoId: String, quality: AudioQuality = AudioQuality.HIGH): ResolvedStreams? {
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"
-        val want320 = quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256
+        val serverCfg = VerifiedStreamingServersStore.ensureLoaded(context)
+        val want320 = serverCfg.enable320KbpsServers && serverCfg.enableCobalt320 && (quality == AudioQuality.VERY_HIGH || quality == AudioQuality.LOSSLESS || quality.kbps >= 256)
         val bitrateStr = when {
             want320 -> "320"
             quality == AudioQuality.HIGH -> "256"

@@ -89,9 +89,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val onUiAccent = if (lgRuntime.isActive) lgRuntime.onResolvedAccent else Color.Black
     val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     val movieDisplayPrefs by OmniBeatMoviesStore.displayPrefs.collectAsState()
+    val verifiedServersPrefs by VerifiedStreamingServersStore.prefs.collectAsState()
     LaunchedEffect(Unit) {
         LiquidGlassDesignStore.ensureLoaded(context)
         OmniBeatMoviesStore.ensureLoaded(context)
+        VerifiedStreamingServersStore.ensureLoaded(context)
     }
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
@@ -313,8 +315,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
             SettingsSearchEntry("שירותי הזרמה ומקור שמע (YouTube Music / Subsonic / קבצי מכשיר)", "Streaming Services & Stream Source (YouTube / Subsonic / Local)", "שירותי הזרמה שירות הזרמה ספקי הזרמה youtube subsonic navidrome lossless flac local מקור שרת streaming services", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
             SettingsSearchEntry("מנוע הזרמה של YouTube", "YouTube Engine Mode", "מנוע הזרמה youtube engine web exoplayer", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayArrow, "sq_yt_engine"),
-            SettingsSearchEntry("שירותי הזרמה מהירים (InnerTube Turbo: visionOS, Android VR, TVHTML5)", "Fast Streaming Services (InnerTube Turbo: visionOS, Android VR, TVHTML5)", "שירותי הזרמה ספקי הזרמה מקורות סטרים אינרטוב innertube android vr visionos tvhtml5 web_remix web_creator מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות streaming", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
-            SettingsSearchEntry("איכות שמע והורדות (Wi-Fi / סלולר / אופליין / עדכן את כל ההורדות)", "Audio & Download Quality (Wi-Fi / Cellular / Offline / Update All)", "איכות שמע wifi סלולר איכות הורדה עדכן הורדות bitrate quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
+            SettingsSearchEntry("14 שרתי InnerTube Turbo (Android VR, iOS Producer, Smart TV, visionOS)", "14 InnerTube Turbo Servers (Android VR, iOS Producer, Smart TV, visionOS)", "שירותי הזרמה ספקי הזרמה מקורות סטרים 14 שרתים אינרטוב innertube android vr music embed studio ios producer visionos tvhtml5 smart tv mweb web_remix web_creator מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות streaming", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
+            SettingsSearchEntry("איכות שמע והורדות (Wi-Fi / סלולר / 320kbps / עדכן את כל ההורדות)", "Audio & Download Quality (Wi-Fi / Cellular / 320kbps / Update All)", "איכות שמע 320 320kbps גבוהה במיוחד lossless wifi סלולר איכות הורדה עדכן הורדות bitrate quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
+            SettingsSearchEntry("שרתי הזרמה מאומתים באיכות 320kbps (JioSaavn / Audius / Cobalt)", "Verified 320kbps Streaming Servers (JioSaavn / Audius / Cobalt)", "320 320kbps איכות 320 שרתים 320 jiosaavn saavn aac audius cobalt mp3 high bitrate lossless הזרמה מאומתת לא זדוניים", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_320kbps"),
+            SettingsSearchEntry("רשת שרתי גיבוי מאומתים (Piped / Invidious / Cobalt / Audius / Archive.org)", "Verified Backup Streaming Network (Piped / Invidious / Cobalt / Audius / Archive.org)", "שרתי גיבוי גיבוי piped invidious cobalt audius archive internet archive מאגרים רשמיים ריענון אוטומטי לא זדוניים https backup mirrors fallback", SettingsSection.STREAM_QUALITY, Icons.Rounded.Shield, "sq_backup_servers"),
             SettingsSearchEntry("מהירות ניגון", "Playback Speed", "מהירות ניגון speed 1.5x 2x קצב", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Speed, "pb_speed"),
             SettingsSearchEntry("הגנת רשת חלשה, Buffer ו-WakeLock", "Weak-Network Shield, Buffer & WakeLock", "buffer wakelock קטיעות כיבוי מסך רשת חלשה", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.NetworkCheck, "pb_buffer"),
             SettingsSearchEntry("עוצמה, נרמול, Crossfade, Automix, Autoplay, Canvas ופודקאסטים באודיו בלבד", "Volume, Normalization, Crossfade, Automix, Autoplay, Canvas & Audio-Only Podcasts", "crossfade gapless automix autoplay mono איזון canvas נרמול עוצמה מעברים אודיו בלבד פודקאסט", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline, "pb_volume_trans"),
@@ -523,7 +527,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     else -> when (state.settingsSection) {
                         SettingsSection.ROOT -> str.settings
                         SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill")
-                        SettingsSection.STREAM_QUALITY -> str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Quality")
+                        SettingsSection.STREAM_QUALITY -> str.t("שירותי הזרמה, 320kbps וגיבויים", "Streaming, 320kbps & Backups")
                         SettingsSection.PLAYBACK_AUDIO -> str.t("סאונד מותאם למכשיר וניגון", "Adaptive Sound & Playback")
                         SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים ושיפור AI", "10-Band EQ & AI Sound Master")
                         SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
@@ -1111,9 +1115,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 suggestions = outcome.didYouMean,
                                 keyboardFixedQuery = outcome.keyboardFixedQuery,
                                 quickFallbackTopics = if (isEn) {
-                                    listOf("Audio stutters", "Headphones too quiet", "Dark screen at night", "Lyrics out of sync", "Downloads", "AI API")
+                                    listOf("Audio stutters", "320kbps", "Backup servers", "Dark screen at night", "Lyrics out of sync", "Downloads")
                                 } else {
-                                    listOf("הסאונד נתקע", "ווליום חלש באוזניות", "מסך שחור בלילה", "מילים לא מסונכרנות", "הורדות", "ניעור")
+                                    listOf("הסאונד נתקע", "320kbps", "שרתי גיבוי", "מסך שחור בלילה", "מילים לא מסונכרנות", "הורדות")
                                 },
                                 isEn = isEn,
                                 emptyHeadlineHe = "לא נמצאה הגדרה תואמת",
@@ -1273,6 +1277,19 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         } else {
                             str.t("סגנון רגיל • עבור למצב זכוכית נוזלית מלא עם השתקפות ועיוות", "Classic Mode • Switch to full Liquid Glass with reflection & refraction")
                         }
+                        val hasAny320 = !s.dataSaver && verifiedServersPrefs.enable320KbpsServers && (
+                            s.wifiQuality == AudioQuality.VERY_HIGH || s.wifiQuality == AudioQuality.LOSSLESS || s.wifiQuality.kbps >= 256 ||
+                                s.cellularQuality == AudioQuality.VERY_HIGH || s.cellularQuality == AudioQuality.LOSSLESS || s.cellularQuality.kbps >= 256 ||
+                                s.downloadQuality == AudioQuality.VERY_HIGH || s.downloadQuality == AudioQuality.LOSSLESS || s.downloadQuality.kbps >= 256
+                            )
+                        val streamTileSummary = buildList {
+                            add(s.streamSource.label(isEn).substringBefore(" ("))
+                            add(s.wifiQuality.shortLabel(isEn, s.streamSource))
+                            if (s.streamSource == StreamSource.YOUTUBE) {
+                                add(str.t("${InnerTubeClientProfile.entries.size} שרתים + גיבויים", "${InnerTubeClientProfile.entries.size} servers + backups"))
+                                if (hasAny320) add("320kbps ✓")
+                            }
+                        }.joinToString(" • ")
 
                         SettingsNavTile(
                             Icons.Rounded.AutoAwesome,
@@ -1299,7 +1316,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.ANDROID_AUTO) }
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API והתראות", "AI API, Lyrics & Notifications"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { navigateTo(SettingsSection.AI_NOTIFICATIONS) }
-                        SettingsNavTile(Icons.Rounded.HighQuality, str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
+                        SettingsNavTile(Icons.Rounded.HighQuality, str.t("שירותי הזרמה, 320kbps וגיבויים", "Streaming, 320kbps & Backups"), streamTileSummary, isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { navigateTo(SettingsSection.STORAGE_OFFLINE) }
                         val movieSaverCount = movieDisplayPrefs.activeDataSaverOptionsCount
                         val movieSaverSummary = when {
@@ -1923,6 +1940,56 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QualityRow(str.t("הזרמה ב-Wi-Fi", "Wi-Fi Streaming"), quals, s.wifiQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(wifiQuality = it)) }
                             QualityRow(str.t("הזרמה בסלולר", "Cellular Streaming"), quals, s.cellularQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(cellularQuality = it)) }
                             QualityRow(str.t("איכות הורדה לאופליין (~2–4.5MB לשיר)", "Offline Download Quality (~2–4.5MB/song)"), quals, s.downloadQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(downloadQuality = it)) }
+                            if (s.streamSource == StreamSource.YOUTUBE) {
+                                val active320Scopes = buildList {
+                                    if (s.wifiQuality == AudioQuality.VERY_HIGH || s.wifiQuality == AudioQuality.LOSSLESS || s.wifiQuality.kbps >= 256) add("Wi-Fi")
+                                    if (s.cellularQuality == AudioQuality.VERY_HIGH || s.cellularQuality == AudioQuality.LOSSLESS || s.cellularQuality.kbps >= 256) add(str.t("סלולר", "Cellular"))
+                                    if (s.downloadQuality == AudioQuality.VERY_HIGH || s.downloadQuality == AudioQuality.LOSSLESS || s.downloadQuality.kbps >= 256) add(str.t("הורדות", "Downloads"))
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (active320Scopes.isNotEmpty() && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers) lgHighlightTint()
+                                            else lgCardBg()
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        if (active320Scopes.isNotEmpty() && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers) Icons.Rounded.HighQuality else Icons.Rounded.Info,
+                                        null,
+                                        tint = if (active320Scopes.isNotEmpty() && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers) lgAccent() else SpotifySubtle,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            s.dataSaver -> str.t(
+                                                "חיסכון בנתונים פעיל • שרתי 320kbps מושהים זמנית",
+                                                "Data Saver is ON • 320kbps servers paused"
+                                            )
+                                            !verifiedServersPrefs.enable320KbpsServers -> str.t(
+                                                "שרתי 320kbps כבויים ידנית למטה",
+                                                "Verified 320kbps servers turned off below"
+                                            )
+                                            active320Scopes.isNotEmpty() -> str.t(
+                                                "שרתי 320kbps מאומתים פעילים עבור: ${active320Scopes.joinToString(", ")}",
+                                                "Verified 320kbps servers active for: ${active320Scopes.joinToString(", ")}"
+                                            )
+                                            else -> str.t(
+                                                "בחר 320kbps / גבוהה במיוחד למעלה כדי להפעיל שרתי 320kbps מאומתים אוטומטית",
+                                                "Pick 320kbps / Very High above to auto-activate verified 320kbps servers"
+                                            )
+                                        },
+                                        color = if (active320Scopes.isNotEmpty() && !s.dataSaver && verifiedServersPrefs.enable320KbpsServers) SpotifyWhite else SpotifySubtle,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                            }
                             val isRedownloadingAll = state.activeBulkDownloadPlaylistId == REDOWNLOAD_OFFLINE_PLAYLIST_ID
                             val downloadQualityChanged = state.lastAppliedDownloadQuality != null &&
                                 s.downloadQuality != state.lastAppliedDownloadQuality
@@ -2009,6 +2076,24 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                             SettingsSwitchRow(str.t("התאמת איכות אוטומטית ברשת חלשה", "Auto-Adjust Quality on Weak Signal"), "", s.autoAdjustQuality) { vm.updateSettings(s.copy(autoAdjustQuality = it)) }
                         }
+                    }
+
+                    if (s.streamSource == StreamSource.YOUTUBE) {
+                        Verified320KbpsServersSettingsCard(
+                            state = state,
+                            vm = vm,
+                            anchorFullKey = "STREAM_QUALITY:sq_320kbps",
+                            anchorYMap = anchorYMap,
+                            highlightedAnchorKey = highlightedAnchorKey
+                        )
+
+                        VerifiedBackupServersSettingsCard(
+                            state = state,
+                            vm = vm,
+                            anchorFullKey = "STREAM_QUALITY:sq_backup_servers",
+                            anchorYMap = anchorYMap,
+                            highlightedAnchorKey = highlightedAnchorKey
+                        )
                     }
 
                     if (s.streamSource == StreamSource.OPENSUBSONIC) {
@@ -2533,7 +2618,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             title = { Text(str.t("איפוס הגדרות", "Reset Settings?"), color = SpotifyWhite) },
             text = { Text(str.t("יאפס את כל ההגדרות והפיצ'רים באפליקציה לברירת המחדל (הפלייליסטים, השירים שאהבת, ההורדות, ההיסטוריה ומפתח ה-API יישמרו במלואם).", "Resets ALL app settings & features to factory defaults (playlists, liked songs, downloads, history & API key are fully preserved)."), color = SpotifySubtle) },
             confirmButton = {
-                TextButton(onClick = { vm.resetSettingsToDefaults(); showResetConfirm = false }) {
+                TextButton(onClick = {
+                    VerifiedStreamingServersStore.resetDefaults(context)
+                    vm.resetSettingsToDefaults()
+                    showResetConfirm = false
+                }) {
                     Text(str.t("אפס", "Reset"), color = lgAccent(), fontWeight = FontWeight.Bold)
                 }
             },
@@ -2709,6 +2798,285 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     }
 }
 
+@Composable
+private fun Verified320KbpsServersSettingsCard(
+    state: UiState,
+    vm: AppViewModel,
+    anchorFullKey: String,
+    anchorYMap: MutableMap<String, Int>,
+    highlightedAnchorKey: String?
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val isEn = str.isEn
+    val s = state.settings
+    val prefs by VerifiedStreamingServersStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }
+
+    val quals = remember(s.streamSource) { s.streamSource.supportedQualities() }
+    val top320Quality = remember(quals) {
+        quals.lastOrNull { it == AudioQuality.VERY_HIGH || it == AudioQuality.LOSSLESS || it.kbps >= 256 }
+    }
+    val wifi320 = s.wifiQuality == AudioQuality.VERY_HIGH || s.wifiQuality == AudioQuality.LOSSLESS || s.wifiQuality.kbps >= 256
+    val cell320 = s.cellularQuality == AudioQuality.VERY_HIGH || s.cellularQuality == AudioQuality.LOSSLESS || s.cellularQuality.kbps >= 256
+    val dl320 = s.downloadQuality == AudioQuality.VERY_HIGH || s.downloadQuality == AudioQuality.LOSSLESS || s.downloadQuality.kbps >= 256
+    val any320Selected = wifi320 || cell320 || dl320
+    val isLiveNow = prefs.enable320KbpsServers && any320Selected && !s.dataSaver
+
+    SettingsSectionCard(
+        title = str.t("שרתי הזרמה מאומתים באיכות 320kbps", "Verified 320kbps Streaming Servers"),
+        anchorFullKey = anchorFullKey,
+        anchorYMap = anchorYMap,
+        highlightedKey = highlightedAnchorKey
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isLiveNow) lgHighlightTint() else lgCardBg())
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    if (isLiveNow) Icons.Rounded.CheckCircle else Icons.Rounded.HighQuality,
+                    null,
+                    tint = if (isLiveNow) lgAccent() else SpotifySubtle,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        s.dataSaver -> str.t("מושהה (חיסכון בנתונים פעיל)", "Paused (Data Saver ON)")
+                        !prefs.enable320KbpsServers -> str.t("כבוי ידנית", "Manually Disabled")
+                        isLiveNow -> str.t("מוכן ופעיל ל-320kbps (HTTPS מאומת)", "Active for 320kbps (Verified HTTPS)")
+                        else -> str.t("בהמתנה — יופעל אוטומטית כשתבחר 320kbps", "Standby — activates when 320kbps is picked")
+                    },
+                    color = if (isLiveNow) SpotifyWhite else SpotifySubtle,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        if (!any320Selected && top320Quality != null && !s.dataSaver) {
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    vm.updateSettings(s.copy(wifiQuality = top320Quality, downloadQuality = top320Quality))
+                    VerifiedStreamingServersStore.update(context) { it.copy(enable320KbpsServers = true) }
+                    vm.notifyStatus(
+                        str.t(
+                            "איכות 320kbps הופעלה ל-Wi-Fi ולהורדות (שרתי JioSaavn / Audius / Cobalt פעילים)",
+                            "320kbps enabled for Wi-Fi & Downloads (JioSaavn / Audius / Cobalt active)"
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.HighQuality, null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    str.t("הפעל איכות 320kbps ל-Wi-Fi ולהורדות", "Enable 320kbps for Wi-Fi & Downloads"),
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSwitchRow(
+            title = str.t("הפעל שרתי 320kbps כשנבחרה איכות 320", "Use Verified 320kbps Servers When 320kbps Is Selected"),
+            subtitle = str.t(
+                "פונה לשרתים מאומתים בלבד עם התאמה קשיחה של שם שיר, אמן ומשך (±18 שניות) וחסימת קאברים/רמיקסים",
+                "Races verified non-malicious 320kbps servers with strict title/artist/duration (±18s) matching"
+            ),
+            checked = prefs.enable320KbpsServers
+        ) { on ->
+            VerifiedStreamingServersStore.update(context) { it.copy(enable320KbpsServers = on) }
+        }
+
+        AnimatedVisibility(visible = prefs.enable320KbpsServers) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSwitchRow(
+                    title = str.t("JioSaavn רשמי + מראת קוד פתוח (320kbps AAC)", "JioSaavn Official + FOSS Mirror (320kbps AAC)"),
+                    subtitle = str.t(
+                        "אימות דומיין קשיח לשרת הרשמי aac.saavncdn.com בלבד",
+                        "Strict HTTPS whitelist to official aac.saavncdn.com CDN only"
+                    ),
+                    checked = prefs.enableJioSaavn320
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableJioSaavn320 = on) }
+                }
+                SettingsSwitchRow(
+                    title = str.t("Audius Open Audio Protocol (עד 320kbps MP3)", "Audius Open Audio Protocol (up to 320kbps MP3)"),
+                    subtitle = str.t(
+                        "רשת הזרמת מוזיקה פתוחה ומבוזרת (api.audius.co)",
+                        "Open-source decentralized audio streaming protocol (api.audius.co)"
+                    ),
+                    checked = prefs.enableAudius320
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableAudius320 = on) }
+                }
+                SettingsSwitchRow(
+                    title = str.t("Cobalt 320kbps (audioBitrate=320)", "Cobalt 320kbps (audioBitrate=320)"),
+                    subtitle = str.t(
+                        "מבקש ביטרייט 320kbps בשרתי Cobalt המאומתים + תעדוף Opus/AAC גבוה ב-YouTube",
+                        "Requests 320kbps on verified Cobalt mirrors + prioritizes high-bitrate Opus/AAC on YouTube"
+                    ),
+                    checked = prefs.enableCobalt320
+                ) { on ->
+                    VerifiedStreamingServersStore.update(context) { it.copy(enableCobalt320 = on) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerifiedBackupServersSettingsCard(
+    state: UiState,
+    vm: AppViewModel,
+    anchorFullKey: String,
+    anchorYMap: MutableMap<String, Int>,
+    highlightedAnchorKey: String?
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val isEn = str.isEn
+    val prefs by VerifiedStreamingServersStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { VerifiedStreamingServersStore.ensureLoaded(context) }
+
+    var liveStatus by remember { mutableStateOf(vm.repo.getBackupServersStatus()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+
+    val totalMirrors = liveStatus.pipedCount + liveStatus.invidiousCount + liveStatus.cobaltCount
+
+    SettingsSectionCard(
+        title = str.t("רשת שרתי גיבוי מאומתים (ללא שרתים זדוניים)", "Verified Backup Streaming Network (Non-Malicious)"),
+        anchorFullKey = anchorFullKey,
+        anchorYMap = anchorYMap,
+        highlightedKey = highlightedAnchorKey
+    ) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val pills = buildList {
+                add("Piped: ${liveStatus.pipedCount}")
+                add("Invidious: ${liveStatus.invidiousCount}")
+                add("Cobalt: ${liveStatus.cobaltCount}")
+                add("Audius + Archive.org")
+                if (liveStatus.cooledDownCount > 0) {
+                    add(str.t("בהשהיה: ${liveStatus.cooledDownCount}", "Cooldown: ${liveStatus.cooledDownCount}"))
+                }
+            }
+            items(pills) { txt ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(lgCardBg())
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(txt, color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = str.t(
+                "סה״כ $totalMirrors שרתי גיבוי HTTPS פעילים + סינון אבטחה אוטומטי (חוסם HTTP, כתובות IP, .onion ודומיינים חשודים).",
+                "Total $totalMirrors vetted HTTPS backup mirrors + automatic security filter (blocks HTTP, raw IPs, .onion & suspicious TLDs)."
+            ),
+            color = SpotifySubtle,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp
+        )
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSwitchRow(
+            title = str.t("מרוץ שרתי גיבוי מקבילי (Piped / Invidious / Cobalt)", "Parallel Backup Proxy Race (Piped / Invidious / Cobalt)"),
+            subtitle = str.t(
+                "בודק 9 שרתים במקביל (4 Piped + 3 Invidious + 2 Cobalt) ומבטל את השאר ברגע שמנצח מאומת",
+                "Races 9 mirrors in parallel (4 Piped + 3 Invidious + 2 Cobalt) and cancels losers immediately"
+            ),
+            checked = prefs.enableBackupProxyMirrors
+        ) { on ->
+            VerifiedStreamingServersStore.update(context) { it.copy(enableBackupProxyMirrors = on) }
+        }
+
+        SettingsSwitchRow(
+            title = str.t("ריענון אוטומטי ממאגרי קוד פתוח רשמיים (כל 12 שעות)", "Auto-Refresh Official Open-Source Registries (12h)"),
+            subtitle = str.t(
+                "מושך רק מ-TeamPiped ו-Invidious הרשמיים שרתים עם זמינות 85%+ תחת מסנן אבטחה",
+                "Fetches only 85%+ uptime HTTPS instances from official TeamPiped & Invidious registries"
+            ),
+            checked = prefs.enableLiveRegistryRefresh
+        ) { on ->
+            VerifiedStreamingServersStore.update(context) { it.copy(enableLiveRegistryRefresh = on) }
+        }
+
+        SettingsSwitchRow(
+            title = str.t("גיבוי חוצה-קטלוג (Audius + Internet Archive)", "Cross-Catalog Open-Music Fallback (Audius + Archive.org)"),
+            subtitle = str.t(
+                "אם שיר חסום או נמחק מיוטיוב — מחפש אודיו רשמי תואם ב-Audius וב-Archive.org",
+                "If blocked on YouTube, searches strict title+artist matches on Audius & Internet Archive"
+            ),
+            checked = prefs.enableOpenMusicFallback
+        ) { on ->
+            VerifiedStreamingServersStore.update(context) { it.copy(enableOpenMusicFallback = on) }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    if (!isRefreshing) {
+                        isRefreshing = true
+                        vm.repo.forceRefreshVerifiedBackupServersNow { updated ->
+                            liveStatus = updated
+                            isRefreshing = false
+                            vm.notifyStatus(
+                                str.t(
+                                    "רשימת שרתי הגיבוי רועננה: ${updated.pipedCount} Piped • ${updated.invidiousCount} Invidious • ${updated.cobaltCount} Cobalt",
+                                    "Backup servers refreshed: ${updated.pipedCount} Piped • ${updated.invidiousCount} Invidious • ${updated.cobaltCount} Cobalt"
+                                )
+                            )
+                        }
+                    }
+                },
+                enabled = !isRefreshing && !state.settings.offlineMode,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.7f)),
+                modifier = Modifier.weight(1.25f)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(str.t("מרענן מאגרים...", "Refreshing..."), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Rounded.Refresh, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(str.t("רענן מאגרים רשמיים", "Refresh Registries"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    vm.repo.clearBackupServerCooldowns()
+                    liveStatus = vm.repo.getBackupServersStatus()
+                    vm.notifyStatus(str.t("השהיות וזמני השרתים אופסו", "Server cooldowns & latency reset"))
+                },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, lgCardBg()),
+                modifier = Modifier.weight(0.85f)
+            ) {
+                Text(str.t("אפס השהיות", "Reset Health"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+    }
+}
 
 @Composable
 private fun AdaptiveDeviceMasteringCard(
@@ -3324,9 +3692,8 @@ private fun openDeveloperSupportEmail(
         val chooser = Intent.createChooser(
             fallbackIntent,
             if (isEn) "Send email to developer" else "שלח מייל למפתח"
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        )
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
         true
     }.getOrDefault(false)
