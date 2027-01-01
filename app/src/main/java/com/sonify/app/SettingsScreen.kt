@@ -2037,6 +2037,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             ) {
                                 val qualsYt = s.streamSource.supportedQualities()
                                 val top320 = qualsYt.lastOrNull { it == AudioQuality.VERY_HIGH || it == AudioQuality.LOSSLESS || it.kbps >= 256 } ?: AudioQuality.VERY_HIGH
+                                val smartYtEngine = YouTubeEngineMode.entries.firstOrNull {
+                                    it != YouTubeEngineMode.WEB_DIRECT && it != YouTubeEngineMode.EXOPLAYER_ONLY
+                                } ?: YouTubeEngineMode.entries.first()
+                                val maxStabilityBuffer = AudioBufferProfile.entries.maxByOrNull { it.maxMs } ?: AudioBufferProfile.HIGH_STABILITY
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = {
@@ -2047,7 +2051,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                                     downloadQuality = top320,
                                                     dataSaver = false,
                                                     autoAdjustQuality = false,
-                                                    ytEngineMode = YouTubeEngineMode.AUTO_SMART
+                                                    ytEngineMode = smartYtEngine
                                                 )
                                             )
                                             VerifiedStreamingServersStore.update(context) {
@@ -2082,7 +2086,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                                     dataSaver = false,
                                                     autoAdjustQuality = true,
                                                     audioBufferProfile = AudioBufferProfile.HIGH_STABILITY,
-                                                    ytEngineMode = YouTubeEngineMode.AUTO_SMART
+                                                    ytEngineMode = smartYtEngine
                                                 )
                                             )
                                             VerifiedStreamingServersStore.update(context) {
@@ -2146,9 +2150,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                                     cellularQuality = AudioQuality.NORMAL,
                                                     dataSaver = false,
                                                     autoAdjustQuality = true,
-                                                    audioBufferProfile = AudioBufferProfile.EXTREME_WEAK_NET,
+                                                    audioBufferProfile = maxStabilityBuffer,
                                                     keepWakeLockAudio = true,
-                                                    ytEngineMode = YouTubeEngineMode.AUTO_SMART
+                                                    ytEngineMode = smartYtEngine
                                                 )
                                             )
                                             VerifiedStreamingServersStore.update(context) {
