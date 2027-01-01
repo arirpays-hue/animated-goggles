@@ -159,6 +159,11 @@ object PlaybackDiskManager {
         }
     }
 
+    fun clearWarmStreamIndex(context: Context) {
+        warmStreamIndex.clear()
+        runCatching { File(context.applicationContext.cacheDir, WARM_INDEX_FILE).delete() }
+    }
+
     /**
      * Sub-1ms instant stream lookup from RAM/persisted warm index.
      * Avoids redundant YouTube/InnerTube API round-trips when replaying or switching to prewarmed tracks!

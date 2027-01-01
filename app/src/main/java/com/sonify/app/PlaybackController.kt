@@ -469,32 +469,47 @@ fun AppViewModel.clearOfficialVideoLookupCache() {
     }
 }
 
+internal fun ResolvedStreams.isVerified320KbpsStream(): Boolean {
+    return isLossless ||
+        codecLabel.contains("320", ignoreCase = true) ||
+        audioUrl.contains("saavncdn.com", ignoreCase = true) ||
+        audioUrl.contains("jiosaavn.com", ignoreCase = true) ||
+        audioUrl.contains("audius.co", ignoreCase = true)
+}
+
 internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
+    val want320 = !track.isPodcastOrAudiobook && repo.is320KbpsRequested(settings, forDownload = false)
     if (attempt == 0) {
         val offlineFile = repo.getOfflineFile(track.id)
         if (offlineFile.exists() && offlineFile.length() > 4096) {
             return ResolvedStreams(offlineFile.toURI().toString(), isLossless = track.source != StreamSource.YOUTUBE, isOffline = true, codecLabel = "OFFLINE")
         }
-        val precacheFile = repo.getPrecachedAudioFile(track.id)
-        if (precacheFile.exists() && precacheFile.length() > 48_000) {
-            precacheFile.setLastModified(System.currentTimeMillis())
-            return ResolvedStreams(precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+        if (!want320) {
+            val precacheFile = repo.getPrecachedAudioFile(track.id)
+            if (precacheFile.exists() && precacheFile.length() > 48_000) {
+                precacheFile.setLastModified(System.currentTimeMillis())
+                return ResolvedStreams(precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+            }
         }
     }
     if (attempt == 0 && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
         val cached = resolvedStreamCache[track.id]
-        if (cached != null && (System.currentTimeMillis() - cached.second) < 90L * 60_000L) {
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 90L * 60_000L && (!want320 || cached.first.isVerified320KbpsStream())) {
             return cached.first
         }
-        PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)?.let { diskHit ->
-            resolvedStreamCache[track.id] = diskHit to System.currentTimeMillis()
-            return diskHit
-        }
-        val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
-        InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbps)?.let { hit ->
-            resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
-            PlaybackDiskManager.rememberResolvedStream(getApplication(), track.id, hit)
-            return hit
+        PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
+            ?.takeIf { !want320 || it.isVerified320KbpsStream() }
+            ?.let { diskHit ->
+                resolvedStreamCache[track.id] = diskHit to System.currentTimeMillis()
+                return diskHit
+            }
+        if (!want320) {
+            val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+            InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbps)?.let { hit ->
+                resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
+                PlaybackDiskManager.rememberResolvedStream(getApplication(), track.id, hit)
+                return hit
+            }
         }
     }
     val fresh = repo.resolveStreams(track, settings, attemptIndex = attempt)
@@ -676,17 +691,24 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
                 t.id in offlineSet ||
                 repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
 
-        val upcomingYtIds = listOfNotNull(next1, next2, next3)
-            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !isAlreadyOffline(it) }
-            .map { it.id }
-        if (upcomingYtIds.isNotEmpty()) {
-            val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
-            runCatching {
-                InnerTubeTurboStreamEngine.prefetchQueueTracks(
-                    context = getApplication(),
-                    videoIds = upcomingYtIds,
-                    preferredKbps = prefKbps
-                )
+        val want320Prefetch = repo.is320KbpsRequested(settings, forDownload = false)
+        if (want320Prefetch) {
+            if (next1 != null && next1.source == StreamSource.YOUTUBE && !next1.isPodcastOrAudiobook && !isAlreadyOffline(next1)) {
+                runCatching { resolveFastWithCache(next1, settings, attempt = 0) }
+            }
+        } else {
+            val upcomingYtIds = listOfNotNull(next1, next2, next3)
+                .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !isAlreadyOffline(it) }
+                .map { it.id }
+            if (upcomingYtIds.isNotEmpty()) {
+                val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+                runCatching {
+                    InnerTubeTurboStreamEngine.prefetchQueueTracks(
+                        context = getApplication(),
+                        videoIds = upcomingYtIds,
+                        preferredKbps = prefKbps
+                    )
+                }
             }
         }
 
@@ -810,6 +832,9 @@ fun AppViewModel.playTrack(
         }
     }
 
+    val settings = state.settings
+    val want320 = !isSamplePreview && !track.isPodcastOrAudiobook && !settings.offlineMode &&
+        repo.is320KbpsRequested(settings, forDownload = false)
     val offlineFile = repo.getOfflineFile(track.id)
     val precacheFile = repo.getPrecachedAudioFile(track.id)
     val instantLocalStream: ResolvedStreams? = when {
@@ -829,7 +854,7 @@ fun AppViewModel.playTrack(
                 codecLabel = if (isFlac) "FLAC Lossless" else "LOCAL"
             )
         }
-        precacheFile.exists() && precacheFile.length() > 48_000L -> {
+        !want320 && precacheFile.exists() && precacheFile.length() > 48_000L -> {
             precacheFile.setLastModified(System.currentTimeMillis())
             ResolvedStreams(
                 audioUrl = precacheFile.toURI().toString(),
@@ -850,22 +875,26 @@ fun AppViewModel.playTrack(
         return
     }
 
-    val settings = state.settings
-    // Offline / Local / Disk-Precached files ALWAYS take #1 priority — NEVER look up online stream cache for them!
+    // Offline / Local files ALWAYS take #1 priority.
+    // When 320kbps is selected, NEVER let a pre-warmed 128k YouTube InnerTube URL bypass verified 320kbps servers!
     val cachedStream: ResolvedStreams? = if (instantLocalStream != null) {
         instantLocalStream
     } else if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
         val prefKbpsNow = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
         resolvedStreamCache[track.id]
-            ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L }
+            ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L && (!want320 || it.first.isVerified320KbpsStream()) }
             ?.first
-            ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)?.also { hit ->
-                resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
-            }
-            ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbpsNow)?.also { hit ->
-                resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
-                PlaybackDiskManager.rememberResolvedStream(getApplication(), track.id, hit)
-            }
+            ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
+                ?.takeIf { !want320 || it.isVerified320KbpsStream() }
+                ?.also { hit ->
+                    resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
+                }
+            ?: if (!want320) {
+                InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbpsNow)?.also { hit ->
+                    resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
+                    PlaybackDiskManager.rememberResolvedStream(getApplication(), track.id, hit)
+                }
+            } else null
     } else null
 
     activeResolveTrackJob?.cancel()
@@ -1588,12 +1617,15 @@ fun AppViewModel.toggleVideoClipMode() {
             else -> null
         }
 
+        val want320Audio = !track.isPodcastOrAudiobook && !state.settings.offlineMode &&
+            repo.is320KbpsRequested(state.settings, forDownload = false)
         val cachedAudio = instantLocal
             ?: resolvedStreamCache[track.id]
-                ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L }
+                ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L && (!want320Audio || it.first.isVerified320KbpsStream()) }
                 ?.first
             ?: PlaybackDiskManager.getInstantCachedStream(getApplication(), track.id)
-            ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id)
+                ?.takeIf { !want320Audio || it.isVerified320KbpsStream() }
+            ?: if (!want320Audio) InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id) else null
 
         if (cachedAudio != null) {
             audioEngine.playResolved(cachedAudio, track, videoMode = false, startPositionMs = pos, autoPlay = playing)

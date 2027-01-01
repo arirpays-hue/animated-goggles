@@ -2670,6 +2670,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
         val prev = _uiState.value.settings
+        val qualityChanged = newSettings.wifiQuality != prev.wifiQuality ||
+            newSettings.cellularQuality != prev.cellularQuality ||
+            newSettings.dataSaver != prev.dataSaver
+        if (qualityChanged) {
+            resolvedStreamCache.clear()
+            InnerTubeTurboStreamEngine.clearCache()
+            PlaybackDiskManager.clearWarmStreamIndex(getApplication())
+        }
         val sourceChanged = newSettings.streamSource != prev.streamSource ||
             newSettings.offlineMode != prev.offlineMode ||
             newSettings.language != prev.language ||
