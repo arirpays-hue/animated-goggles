@@ -416,6 +416,7 @@ object InnerTubeStreamPrefsStore {
             )
             val needsV3Migration = !p.getBoolean("migrated_10_servers_v3", false)
             val needsV4Migration = !p.getBoolean("migrated_14_servers_v4", false)
+            val needsFastOrderV5 = !p.getBoolean("migrated_fast_order_v5", false)
             val savedEnabled = runCatching {
                 val raw = p.getString("enabled_clients", null)
                 if (raw == null) InnerTubeClientProfile.entries.toSet()
@@ -432,16 +433,20 @@ object InnerTubeStreamPrefsStore {
                     migrated
                 }
             }.getOrDefault(InnerTubeClientProfile.entries.toSet())
-            if (needsV3Migration || needsV4Migration) {
+            val effectiveOrder = if (needsFastOrderV5) InnerTubeStreamSettings().streamOrder else savedOrder
+            if (needsV3Migration || needsV4Migration || needsFastOrderV5) {
+                val orderArr = JSONArray().apply { effectiveOrder.forEach { put(it.name) } }
                 p.edit()
+                    .putString("stream_order", orderArr.toString())
                     .putBoolean("migrated_10_servers_v3", true)
                     .putBoolean("migrated_14_servers_v4", true)
+                    .putBoolean("migrated_fast_order_v5", true)
                     .apply()
             }
 
             val threads = p.getInt("download_threads", 6).let { if (it in listOf(4, 6, 8)) it else 6 }
             val loadedCfg = InnerTubeStreamSettings(
-                streamOrder = savedOrder,
+                streamOrder = effectiveOrder,
                 enabledClients = savedEnabled,
                 parallelRaceMode = p.getBoolean("parallel_race", true),
                 turboParallelDownloads = p.getBoolean("turbo_dl", true),
@@ -594,10 +599,10 @@ object InnerTubeTurboStreamEngine {
     private val apiHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
         .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-        .connectTimeout(3000, TimeUnit.MILLISECONDS)
-        .readTimeout(3500, TimeUnit.MILLISECONDS)
-        .writeTimeout(2500, TimeUnit.MILLISECONDS)
-        .callTimeout(4500, TimeUnit.MILLISECONDS)
+        .connectTimeout(2000, TimeUnit.MILLISECONDS)
+        .readTimeout(2400, TimeUnit.MILLISECONDS)
+        .writeTimeout(1800, TimeUnit.MILLISECONDS)
+        .callTimeout(3000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -618,9 +623,9 @@ object InnerTubeTurboStreamEngine {
         .dispatcher(apiDispatcher)
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
-        .connectTimeout(2000, TimeUnit.MILLISECONDS)
-        .readTimeout(1800, TimeUnit.MILLISECONDS)
-        .callTimeout(2500, TimeUnit.MILLISECONDS)
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(1200, TimeUnit.MILLISECONDS)
+        .callTimeout(1700, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -871,35 +876,24 @@ object InnerTubeTurboStreamEngine {
             }
             bgHit
         } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
-            // Wave 1: 4-way parallel race (returns immediately in ~350-800ms on first winner; 3.2s cap prevents false cellular aborts!)
-            val wave1 = prioritized.take(4)
-            var raced = raceClients(wave1, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 3_200L)
-            if (raced == null && prioritized.size > 4) {
-                val wave2 = prioritized.drop(4).take(4)
+            // Filter out cipher-only desktop/mobile web clients unless they are the ONLY enabled clients
+            val directCapable = prioritized.filter {
+                it !in setOf(
+                    InnerTubeClientProfile.WEB_REMIX,
+                    InnerTubeClientProfile.MWEB,
+                    InnerTubeClientProfile.WEB_EMBEDDED,
+                    InnerTubeClientProfile.WEB_CREATOR
+                )
+            }.ifEmpty { prioritized }
+            // Wave 1: 6-way parallel race of fastest native/TV/HLS clients (first winner returns in ~300-700ms; 2.0s max cap!)
+            val wave1 = directCapable.take(6)
+            var raced = raceClients(wave1, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_000L)
+            if (raced == null && directCapable.size > 6) {
+                val wave2 = directCapable.drop(6).take(4)
                 raced = if (wave2.size >= 2) {
-                    raceClients(wave2, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_600L)
+                    raceClients(wave2, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_600L)
                 } else {
                     wave2.firstOrNull()?.let { c ->
-                        querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
-                    }
-                }
-            }
-            if (raced == null && prioritized.size > 8) {
-                val wave3 = prioritized.drop(8).take(4)
-                raced = if (wave3.size >= 2) {
-                    raceClients(wave3, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_200L)
-                } else {
-                    wave3.firstOrNull()?.let { c ->
-                        querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
-                    }
-                }
-            }
-            if (raced == null && prioritized.size > 12) {
-                val wave4 = prioritized.drop(12)
-                raced = if (wave4.size >= 2) {
-                    raceClients(wave4, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_800L)
-                } else {
-                    wave4.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
                     }
                 }
@@ -1640,7 +1634,7 @@ object InnerTubeTurboStreamEngine {
                     val n = input.read(buf)
                     if (n <= 0) break
                     totalRead += n
-                    if (System.currentTimeMillis() - tStart > 1_900L) return false
+                    if (System.currentTimeMillis() - tStart > 1_200L) return false
                 }
                 totalRead >= minBytes
             }
@@ -1672,10 +1666,12 @@ object InnerTubeTurboStreamEngine {
                 } finally {
                     releaseTrackedCall(call, isBackground, raceCalls)
                 }
+                val hasValidM3u = text.contains("#EXTM3U", ignoreCase = true)
                 val sub = Regex("TYPE=AUDIO.*?URI=\"(https?://[^\"]+)\"").find(text)?.groupValues?.get(1)
                     ?: text.lines().map { it.trim() }.firstOrNull { it.startsWith("http") }
                     ?: return false
-                return verifyStreamUnthrottled(sub, userAgent, depth + 1, isBackground, bgGen, raceCalls, fromHlsManifest = true)
+                // 1-RTT HLS verification: HTTP 200 + valid #EXTM3U + http audio URI is enough (saves 2 extra RTTs!)
+                return hasValidM3u && sub.startsWith("http")
             }
 
             // HLS segments reject Range headers on many YouTube edge servers -> plain GET first 4KB and close!
@@ -1922,7 +1918,7 @@ object InnerTubeTurboStreamEngine {
                     u.startsWith("http") && (!forDownload || !isHlsUrl(u))
                 }
             } else {
-                rankedAudios.take(2).firstOrNull { cand ->
+                rankedAudios.take(1).firstOrNull { cand ->
                     val u = cand.optString("url").trim()
                     u.isNotBlank() && (!forDownload || !isHlsUrl(u)) &&
                         verifyStreamUnthrottled(u, client.userAgent, 0, isBackground, bgGen, raceCalls)
@@ -1991,8 +1987,8 @@ object InnerTubeTurboStreamEngine {
 
     private fun markClientFail(client: InnerTubeClientProfile) {
         val count = consecutiveClientFails.getOrPut(client) { AtomicInteger(0) }.incrementAndGet()
-        if (count >= 3) {
-            failCooldownUntil[client] = System.currentTimeMillis() + 45_000L
+        if (count >= 2) {
+            failCooldownUntil[client] = System.currentTimeMillis() + 90_000L
             consecutiveClientFails[client]?.set(0)
         }
     }

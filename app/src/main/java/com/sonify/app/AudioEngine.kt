@@ -1886,8 +1886,8 @@ class AudioEngine(private val context: Context) {
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 450,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_800
+                /* bufferForPlaybackMs = */ 280,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500
             )
             .setBackBuffer(12_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)

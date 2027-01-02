@@ -4347,7 +4347,7 @@ class StreamRepository(private val context: Context) {
                 } else null
 
                 val flacHit = if (flacDeferred != null) {
-                    val capMs = srvCfgRace.timeoutLosslessMs.coerceIn(2000, 3200).toLong()
+                    val capMs = srvCfgRace.timeoutLosslessMs.coerceIn(1600, 2400).toLong()
                     withTimeoutOrNull(capMs) { flacDeferred.await() }
                 } else null
                 if (flacHit != null) {
@@ -4358,7 +4358,7 @@ class StreamRepository(private val context: Context) {
                 flacDeferred?.cancel()
 
                 val hit320 = if (kbps320Deferred != null) {
-                    val cap320Ms = if (tryLossless) 900L else srvCfgRace.timeout320Ms.coerceIn(1800, 2600).toLong()
+                    val cap320Ms = if (tryLossless) 300L else srvCfgRace.timeout320Ms.coerceIn(1400, 2000).toLong()
                     withTimeoutOrNull(cap320Ms) { kbps320Deferred.await() }
                 } else null
                 if (hit320 != null) {
@@ -4738,9 +4738,11 @@ class StreamRepository(private val context: Context) {
         }.getOrNull()
         if (parallelProxyHit != null) return parallelProxyHit
 
-        // Final heavy fallback: yt-dlp direct stream extraction
-        val ytDlpRes = runCatching { fetchYtDlpDirectStream(videoId, quality) }.getOrNull()
-        if (ytDlpRes != null) return ytDlpRes
+        // Heavy 9s yt-dlp extraction: only run for downloads or explicit retry attempts (never stall initial foreground tap!)
+        if (strictAudioOnly || startAttempt >= 1) {
+            val ytDlpRes = runCatching { fetchYtDlpDirectStream(videoId, quality) }.getOrNull()
+            if (ytDlpRes != null) return ytDlpRes
+        }
 
         // Only run sequential fallback strategies if InnerTubeTurboStreamEngine wasn't used
         if (!turboAttempted) {
@@ -5033,7 +5035,7 @@ class StreamRepository(private val context: Context) {
         invTop.forEach { base -> launchProbe { fetchSingleInvidiousInstance(base, videoId, quality, strictAudioOnly, raceCalls, doneFlag) } }
         cobTop.forEach { base -> launchProbe { fetchSingleCobaltInstance(base, videoId, quality, raceCalls, doneFlag) } }
 
-        val best = withTimeoutOrNull(3_800L) { winner.await() }
+        val best = withTimeoutOrNull(2_400L) { winner.await() }
         doneFlag.set(true)
         cancelAllLosers()
         best

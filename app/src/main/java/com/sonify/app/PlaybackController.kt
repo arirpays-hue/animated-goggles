@@ -676,7 +676,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     val legacyNet = NetworkUsageModeStore.isLegacyEnabled(getApplication())
     val power = SonifyPowerPrefsStore.ensureLoaded(getApplication())
     val srvCfgPrefetch = VerifiedStreamingServersStore.ensureLoaded(getApplication())
-    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || srvCfgPrefetch.youtubeStreamOnly || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
+    if (settings.offlineMode || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
     val onWifiNow = repo.isOnWifi()
     if (power.weakSignalProfileEnabled && !onWifiNow) return
 
@@ -725,8 +725,8 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
             }
         }
 
-        // Strict Data Saver guard: in Data Saver mode keep Stage-1 ~3KB URLs ONLY (0 preloaded audio bytes!)
-        if (_uiState.value.settings.dataSaver) return@launch
+        // Strict Data Saver / YouTube Stream Only guard: keep Stage-1 ~3KB URLs ONLY (0 extra audio bytes downloaded!)
+        if (_uiState.value.settings.dataSaver || srvCfgPrefetch.youtubeStreamOnly || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT) return@launch
 
         // STAGE 2 (Micro-Head Disk Prewarm — ONLY 220–320 KB instead of 4–6 MB full song!):
         // Waits past rapid-skip clicks (3.5s Wi-Fi / 6.5s Cellular), then warms ~15-20s of the next song
@@ -1251,74 +1251,69 @@ fun AppViewModel.playTrack(
         if (autoPlay && !isSamplePreview && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                // Parallel Safety Net: wait 750ms for fast WebView start; if still loading, quietly pre-resolve
-                // direct YouTube InnerTube audio in parallel so slow songs switch instantaneously at 2.6s!
-                delay(750L)
-                val stEarly = _uiState.value
-                if (stEarly.currentTrack?.id != track.id || !stEarly.isUsingWebEngine || audioEngine.isActuallyPlaying()) {
-                    return@launch
+                // TRUE First-To-Play Race (0ms delay): race direct YouTube InnerTube in parallel with WebView!
+                // Whichever is ready to play FIRST wins — and we NEVER kill a loading WebView unless a direct stream is ALREADY ready!
+                val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(64, 256)
+                val fastResolved: ResolvedStreams? = withContext(Dispatchers.IO) {
+                    resolvedStreamCache[track.id]
+                        ?.takeIf { (System.currentTimeMillis() - it.second) < 90L * 60_000L }
+                        ?.first
+                        ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbps)
+                        ?: runCatching {
+                            InnerTubeTurboStreamEngine.resolveTrackFast(
+                                context = getApplication(),
+                                videoId = track.id,
+                                preferredKbps = prefKbps,
+                                needVideo = false,
+                                forceRefresh = false,
+                                forDownload = false
+                            )?.let { fastYt ->
+                                ResolvedStreams(
+                                    audioUrl = fastYt.audioUrl,
+                                    videoUrl = fastYt.videoUrl,
+                                    userAgent = fastYt.sourceClient.userAgent,
+                                    codecLabel = fastYt.codecLabel
+                                )
+                            }
+                        }.getOrNull()
                 }
-                val preResolvedJob = viewModelScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(64, 256)
-                        val fastYt = InnerTubeTurboStreamEngine.resolveTrackFast(
-                            context = getApplication(),
-                            videoId = track.id,
-                            preferredKbps = prefKbps,
-                            needVideo = false,
-                            forceRefresh = false,
-                            forDownload = false
-                        )
-                        if (fastYt != null) {
-                            val rs = ResolvedStreams(
-                                audioUrl = fastYt.audioUrl,
-                                videoUrl = fastYt.videoUrl,
-                                userAgent = fastYt.sourceClient.userAgent,
-                                codecLabel = fastYt.codecLabel
-                            )
-                            resolvedStreamCache[track.id] = rs to System.currentTimeMillis()
-                        }
-                    }
-                }
-                delay(850L)
-                val st1 = _uiState.value
-                if (st1.currentTrack?.id == track.id && st1.isUsingWebEngine && audioEngine.isPlaybackDesired() && !audioEngine.isActuallyPlaying()) {
-                    audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
-                    audioEngine.webEngine.play()
-                } else {
-                    preResolvedJob.cancel()
-                    return@launch
-                }
-                delay(1_100L)
-                val st2 = _uiState.value
-                val webStillFrozen = st2.currentTrack?.id == track.id &&
-                    st2.isUsingWebEngine &&
-                    !st2.isVideoMode &&
+
+                val stAfter = _uiState.value
+                val stillWaitingOnWeb = stAfter.currentTrack?.id == track.id &&
+                    stAfter.isUsingWebEngine &&
+                    !stAfter.isVideoMode &&
                     audioEngine.isPlaybackDesired() &&
-                    !audioEngine.isActuallyPlaying() &&
-                    kotlin.math.abs(st2.positionMs - expectedPos) < 500L
-                if (webStillFrozen) {
-                    val readyFast = resolvedStreamCache[track.id]?.first
-                    if (readyFast != null) {
-                        preResolvedJob.cancel()
+                    !audioEngine.isActuallyPlaying()
+
+                if (fastResolved != null) {
+                    resolvedStreamCache[track.id] = fastResolved to System.currentTimeMillis()
+                    if (stillWaitingOnWeb) {
+                        // Direct YouTube stream won the race! Hand off atomically with 0ms delay!
                         audioEngine.webEngine.stopAndDeactivate()
-                        audioEngine.playResolved(readyFast, track, videoMode = false, startPositionMs = expectedPos, autoPlay = true)
+                        audioEngine.playResolved(fastResolved, track, videoMode = false, startPositionMs = expectedPos, autoPlay = true)
                         _uiState.update {
                             it.copy(
                                 isUsingWebEngine = false,
-                                resolvedStreams = readyFast,
+                                resolvedStreams = fastResolved,
                                 isResolvingStream = false,
                                 isVideoMode = false
                             )
                         }
-                    } else {
-                        preResolvedJob.cancel()
-                        audioEngine.webEngine.stopAndDeactivate()
-                        _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
-                        resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true, skipWebFallback = true)
                     }
-                } else {
-                    preResolvedJob.cancel()
+                    return@launch
+                }
+
+                // InnerTube had no fast stream -> NEVER kill WebView! Keep m.youtube.com alive and nudge playback cleanly!
+                for (waitMs in longArrayOf(800L, 1_800L)) {
+                    delay(waitMs)
+                    val stNudge = _uiState.value
+                    if (stNudge.currentTrack?.id != track.id || !stNudge.isUsingWebEngine || audioEngine.isActuallyPlaying()) {
+                        return@launch
+                    }
+                    if (audioEngine.isPlaybackDesired()) {
+                        audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
+                        audioEngine.webEngine.play()
+                    }
                 }
             }
         }
