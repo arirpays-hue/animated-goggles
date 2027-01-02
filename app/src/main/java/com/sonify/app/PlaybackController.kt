@@ -906,7 +906,10 @@ fun AppViewModel.playTrack(
     val isWorkoutDirectTrack = SonifyWorkoutHub.isDirectWorkoutTrack(track)
     val isComedyDirectTrack = SonifyComedyHub.isDirectComedyTrack(track)
     val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track) || isWorkoutDirectTrack || isComedyDirectTrack
-    val ytStreamOnlyMode = streamServerCfg.youtubeStreamOnly &&
+    val isHeadlessBg = forceAudioOnly || !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
+    // Detached WebView freezes when the app is closed (no Activity window) -> use native ExoPlayer in background!
+    val ytStreamOnlyMode = !isHeadlessBg &&
+        streamServerCfg.youtubeStreamOnly &&
         track.source == StreamSource.YOUTUBE &&
         !isEduDirectTrack &&
         !settings.offlineMode
@@ -1106,9 +1109,9 @@ fun AppViewModel.playTrack(
             }
         }
     }
-    val isHeadlessBg = forceAudioOnly || !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
     val useWebDirect = (
-        ytStreamOnlyMode &&
+        !isHeadlessBg &&
+            ytStreamOnlyMode &&
             cachedStream == null &&
             !isOfflineReady
         ) || (
@@ -1248,13 +1251,45 @@ fun AppViewModel.playTrack(
         if (autoPlay && !isSamplePreview && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(2_000L)
+                // Parallel Safety Net: wait 750ms for fast WebView start; if still loading, quietly pre-resolve
+                // direct YouTube InnerTube audio in parallel so slow songs switch instantaneously at 2.6s!
+                delay(750L)
+                val stEarly = _uiState.value
+                if (stEarly.currentTrack?.id != track.id || !stEarly.isUsingWebEngine || audioEngine.isActuallyPlaying()) {
+                    return@launch
+                }
+                val preResolvedJob = viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(64, 256)
+                        val fastYt = InnerTubeTurboStreamEngine.resolveTrackFast(
+                            context = getApplication(),
+                            videoId = track.id,
+                            preferredKbps = prefKbps,
+                            needVideo = false,
+                            forceRefresh = false,
+                            forDownload = false
+                        )
+                        if (fastYt != null) {
+                            val rs = ResolvedStreams(
+                                audioUrl = fastYt.audioUrl,
+                                videoUrl = fastYt.videoUrl,
+                                userAgent = fastYt.sourceClient.userAgent,
+                                codecLabel = fastYt.codecLabel
+                            )
+                            resolvedStreamCache[track.id] = rs to System.currentTimeMillis()
+                        }
+                    }
+                }
+                delay(850L)
                 val st1 = _uiState.value
                 if (st1.currentTrack?.id == track.id && st1.isUsingWebEngine && audioEngine.isPlaybackDesired() && !audioEngine.isActuallyPlaying()) {
                     audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
                     audioEngine.webEngine.play()
+                } else {
+                    preResolvedJob.cancel()
+                    return@launch
                 }
-                delay(2_800L)
+                delay(1_100L)
                 val st2 = _uiState.value
                 val webStillFrozen = st2.currentTrack?.id == track.id &&
                     st2.isUsingWebEngine &&
@@ -1263,9 +1298,27 @@ fun AppViewModel.playTrack(
                     !audioEngine.isActuallyPlaying() &&
                     kotlin.math.abs(st2.positionMs - expectedPos) < 500L
                 if (webStillFrozen) {
-                    audioEngine.webEngine.stopAndDeactivate()
-                    _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
-                    resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true, skipWebFallback = true)
+                    val readyFast = resolvedStreamCache[track.id]?.first
+                    if (readyFast != null) {
+                        preResolvedJob.cancel()
+                        audioEngine.webEngine.stopAndDeactivate()
+                        audioEngine.playResolved(readyFast, track, videoMode = false, startPositionMs = expectedPos, autoPlay = true)
+                        _uiState.update {
+                            it.copy(
+                                isUsingWebEngine = false,
+                                resolvedStreams = readyFast,
+                                isResolvingStream = false,
+                                isVideoMode = false
+                            )
+                        }
+                    } else {
+                        preResolvedJob.cancel()
+                        audioEngine.webEngine.stopAndDeactivate()
+                        _uiState.update { it.copy(isUsingWebEngine = false, isResolvingStream = true) }
+                        resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = expectedPos, autoPlay = true, skipWebFallback = true)
+                    }
+                } else {
+                    preResolvedJob.cancel()
                 }
             }
         }
@@ -1504,11 +1557,11 @@ internal fun AppViewModel.resolveAndStartTrack(
                 srvCfgRes.allowWebViewAutoFallback ||
                 settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT
             val canUseWebFallback = !skipWebFallback && allowWebFb &&
-                (OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() || srvCfgRes.youtubeStreamOnly) &&
+                OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() &&
                 track.source == StreamSource.YOUTUBE &&
                 (srvCfgRes.youtubeStreamOnly || settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) &&
                 !settings.offlineMode
-            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && !srvCfgRes.youtubeStreamOnly && track.source == StreamSource.YOUTUBE && !settings.offlineMode && attempt < 3) {
+            if (!OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && track.source == StreamSource.YOUTUBE && !settings.offlineMode && attempt < 3) {
                 delay(350L)
                 resolveAndStartTrack(track, attempt = attempt + 1, forceVideo = false, startAtMs = startAtMs, autoPlay = effectiveAutoPlay)
             } else if (canUseWebFallback) {
@@ -1959,7 +2012,7 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
                 val want320Retry = !allowVidRetry && !current.isPodcastOrAudiobook && !state.settings.offlineMode &&
                     (repo.isLosslessRequested(state.settings, forDownload = false) || repo.is320KbpsRequested(state.settings, forDownload = false))
                 val ytOnlyRetry = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly
-                val preferWebDirectOnly = (inFg || ytOnlyRetry) &&
+                val preferWebDirectOnly = inFg &&
                     !want320Retry &&
                     current.source == StreamSource.YOUTUBE &&
                     !SonifyEducationalHub.isDirectEducationalTrack(current) &&

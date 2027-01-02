@@ -314,6 +314,9 @@ class StreamRepository(private val context: Context) {
     }
     private val artistInfoCache = ConcurrentHashMap<String, SimilarArtist>()
     private val artistProfileCache = ConcurrentHashMap<String, Pair<ArtistProfileDetails, Long>>()
+    private val searchTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
+    private val searchPlaylistsCache = ConcurrentHashMap<String, Pair<List<RemotePlaylist>, Long>>()
+    private val searchArtistsCache = ConcurrentHashMap<String, Pair<List<SearchArtistResult>, Long>>()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -323,10 +326,18 @@ class StreamRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private val searchClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(4200, TimeUnit.MILLISECONDS)
+        .callTimeout(5500, TimeUnit.MILLISECONDS)
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .followRedirects(true)
+        .build()
+
     private val fastProxyClient = OkHttpClient.Builder()
-        .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .readTimeout(5500, TimeUnit.MILLISECONDS)
-        .callTimeout(7500, TimeUnit.MILLISECONDS)
+        .connectTimeout(2800, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .callTimeout(6000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -1123,43 +1134,72 @@ class StreamRepository(private val context: Context) {
             trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
             else -> trimmed
         }
+        val low = withProto.lowercase()
+        // Signed YouTube playlist / album collage URLs (sqp=, rs=, i9.ytimg.com/s_p/, yt3.ggpht.com)
+        // MUST keep their exact signature query/parameters or Google returns HTTP 404/403!
+        if (low.contains("sqp=") || low.contains("&rs=") || low.contains("?rs=") ||
+            low.contains("i9.ytimg.com") || low.contains("/s_p/") ||
+            low.contains("yt3.ggpht.com") || low.contains("yt3.googleusercontent.com")
+        ) {
+            return withProto
+        }
+        // Safe crisp square upgrade for unsigned lh3.googleusercontent.com playlist & album covers
+        if (low.contains("lh3.googleusercontent.com")) {
+            return when {
+                Regex("=w\\d+-h\\d+").containsMatchIn(withProto) ->
+                    withProto.replace(Regex("=w\\d+-h\\d+[^\\s&?]*"), "=w544-h544-l90-rj")
+                Regex("=s\\d+").containsMatchIn(withProto) ->
+                    withProto.replace(Regex("=s\\d+[^\\s&?]*"), "=s544-c-k-c0x00ffffff-no-rj")
+                else -> withProto
+            }
+        }
         return upgradeArtworkUrlGlobal(withProto)
     }
 
     /**
-     * Deeply extracts the highest-resolution thumbnail URL from any YouTube / YouTube Music renderer
-     * (fixes blank gray boxes on official Top 100 / Charts playlists where thumbnail nesting varies).
+     * Deeply extracts the highest-resolution thumbnail URL from BOTH legacy YouTube/YTM renderers
+     * (`thumbnails`) AND modern 2025-2026 ViewModels (`lockupViewModel`, `contentImage`,
+     * `collectionThumbnailViewModel`, `thumbnailViewModel`, `image.sources`).
      */
     private fun extractBestThumbnailUrl(node: Any?): String {
         var bestUrl = ""
         var bestWidth = -1
 
+        fun ingestUrlArray(arr: JSONArray?) {
+            if (arr == null || arr.length() == 0) return
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val u = t.optString("url").trim()
+                val w = t.optInt("width", i * 100)
+                if (u.isNotBlank() && (u.startsWith("http") || u.startsWith("//"))) {
+                    if (w >= bestWidth || bestUrl.isBlank()) {
+                        bestWidth = w
+                        bestUrl = u
+                    }
+                }
+            }
+        }
+
         fun scan(cur: Any?, depth: Int) {
-            if (cur == null || depth > 7) return
+            if (cur == null || depth > 9) return
             when (cur) {
                 is JSONObject -> {
-                    val thumbs = cur.optJSONArray("thumbnails")
-                    if (thumbs != null && thumbs.length() > 0) {
-                        for (i in 0 until thumbs.length()) {
-                            val t = thumbs.optJSONObject(i) ?: continue
-                            val u = t.optString("url").trim()
-                            val w = t.optInt("width", i * 100)
-                            if (u.isNotBlank() && (w >= bestWidth || bestUrl.isBlank())) {
-                                bestWidth = w
-                                bestUrl = u
-                            }
-                        }
-                    }
+                    ingestUrlArray(cur.optJSONArray("thumbnails"))
+                    ingestUrlArray(cur.optJSONArray("sources"))
                     val priorityKeys = listOf(
                         "thumbnail", "thumbnailRenderer", "musicThumbnailRenderer",
-                        "croppedSquareThumbnailRenderer", "foregroundThumbnail", "thumbnails"
+                        "musicAnimatedThumbnailRenderer", "croppedSquareThumbnailRenderer",
+                        "foregroundThumbnail", "contentImage", "collectionThumbnailViewModel",
+                        "primaryThumbnail", "thumbnailViewModel", "image", "thumbnailStack",
+                        "decoratedAvatarViewModel", "avatar", "avatarViewModel",
+                        "background", "thumbnails", "sources"
                     )
                     for (k in priorityKeys) {
                         if (cur.has(k)) scan(cur.opt(k), depth + 1)
                     }
                 }
                 is JSONArray -> {
-                    for (i in 0 until cur.length().coerceAtMost(4)) {
+                    for (i in 0 until cur.length().coerceAtMost(5)) {
                         scan(cur.opt(i), depth + 1)
                     }
                 }
@@ -1189,10 +1229,18 @@ class StreamRepository(private val context: Context) {
             else -> query
         }
 
-        val rawList = when (settings.streamSource) {
+        val searchCacheKey = "${settings.streamSource.name}|$podcastsOnly|$audiobooksOnly|$maxResults|${cleanQuery.trim().lowercase()}"
+        val nowMs = System.currentTimeMillis()
+        val cachedTracks = searchTracksCache[searchCacheKey]?.takeIf { (nowMs - it.second) < 3L * 60_000L }?.first
+        val rawList = cachedTracks ?: when (settings.streamSource) {
             StreamSource.YOUTUBE -> searchYouTubeStrict(cleanQuery, podcastsOnly, audiobooksOnly, maxResults)
             StreamSource.OPENSUBSONIC -> searchSubsonic(cleanQuery, settings)
             StreamSource.LOCAL -> searchLocalAudio(cleanQuery)
+        }.also { res ->
+            if (res.isNotEmpty()) {
+                if (searchTracksCache.size > 100) searchTracksCache.clear()
+                searchTracksCache[searchCacheKey] = res to nowMs
+            }
         }
 
         // Strict Hebrew filter for both Podcasts and Audiobooks when UI is in Hebrew
@@ -1218,6 +1266,10 @@ class StreamRepository(private val context: Context) {
     suspend fun searchArtists(query: String, maxResults: Int = 8): List<SearchArtistResult> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext emptyList()
+        val nowMs = System.currentTimeMillis()
+        searchArtistsCache[clean.lowercase()]?.let { (cached, ts) ->
+            if (cached.isNotEmpty() && (nowMs - ts) < 3L * 60_000L) return@withContext cached.take(maxResults)
+        }
         runCatching {
             val bodyJson = JSONObject().apply {
                 put("query", clean)
@@ -1228,10 +1280,12 @@ class StreamRepository(private val context: Context) {
                 .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
                 .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20260401.01.00")
                 .header("Origin", "https://music.youtube.com")
                 .header("Referer", "https://music.youtube.com/")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            searchClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val out = mutableListOf<SimilarArtist>()
                 extractYtMusicArtists(JSONObject(resp.body?.string() ?: return@use emptyList()), out)
@@ -1240,6 +1294,11 @@ class StreamRepository(private val context: Context) {
                     .map { a ->
                         if (a.artworkUrl.isNotBlank()) artistPhotoCache[a.name.lowercase()] = a.artworkUrl
                         SearchArtistResult(a.name, a.browseId, a.artworkUrl, a.subscribers)
+                    }.also { res ->
+                        if (res.isNotEmpty()) {
+                            if (searchArtistsCache.size > 80) searchArtistsCache.clear()
+                            searchArtistsCache[clean.lowercase()] = res to nowMs
+                        }
                     }
             }
         }.getOrDefault(emptyList())
@@ -2869,10 +2928,12 @@ class StreamRepository(private val context: Context) {
             .url("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20260401.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return searchClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) null else JSONObject(resp.body?.string() ?: return null)
         }
     }
@@ -2887,11 +2948,13 @@ class StreamRepository(private val context: Context) {
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20260401.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            searchClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val out = mutableListOf<ArtistRelease>()
                 extractYtMusicAlbums(JSONObject(resp.body?.string() ?: return@use emptyList()), out)
@@ -3336,11 +3399,13 @@ class StreamRepository(private val context: Context) {
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20260401.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .build()
 
-        return client.newCall(req).execute().use { resp ->
+        return searchClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
             val out = mutableListOf<Track>()
             extractYtMusicSongs(JSONObject(resp.body?.string() ?: return emptyList()), out, limit)
@@ -3348,25 +3413,36 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 2. Playlists Search, Browse & Complete Multi-Source Import ----------
+    // ---------- 2. Playlists & Albums Search, Browse & Complete Multi-Source Import ----------
     suspend fun searchPlaylists(query: String): List<RemotePlaylist> = withContext(Dispatchers.IO) {
+        val cleanKey = query.trim().lowercase()
+        val nowMs = System.currentTimeMillis()
+        searchPlaylistsCache[cleanKey]?.let { (cached, ts) ->
+            if (cached.isNotEmpty() && (nowMs - ts) < 3L * 60_000L) return@withContext cached
+        }
+
         val combined = mutableListOf<RemotePlaylist>()
-
-        val (featured, community) = coroutineScope {
-            val d1 = async { searchYtMusicPlaylistsByParam(query, "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=") }
-            val d2 = async { searchYtMusicPlaylistsByParam(query, "EgeKAQQoAEABagoQAxAEEAkQChAF") }
-            d1.await() to d2.await()
-        }
-        combined.addAll(featured)
-        combined.addAll(community)
-
-        if (combined.size < 6) {
-            combined.addAll(runCatching { searchYouTubeWebPlaylists(query) }.getOrDefault(emptyList()))
-        }
+        // Run Featured Playlists, Community Playlists, Albums, and YouTube WEB Playlists in ONE parallel RTT!
+        val parallelHits = withTimeoutOrNull(4_800L) {
+            kotlinx.coroutines.supervisorScope {
+                val d1 = async { runCatching { searchYtMusicPlaylistsByParam(query, "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=") }.getOrDefault(emptyList()) }
+                val d2 = async { runCatching { searchYtMusicPlaylistsByParam(query, "EgeKAQQoAEABagoQAxAEEAkQChAF") }.getOrDefault(emptyList()) }
+                val d3 = async {
+                    runCatching {
+                        searchYtMusicAlbums(query).map { alb ->
+                            RemotePlaylist(alb.id, alb.title, alb.subtitle.ifBlank { "אלבום" }, alb.artworkUrl)
+                        }
+                    }.getOrDefault(emptyList())
+                }
+                val d4 = async { runCatching { searchYouTubeWebPlaylists(query) }.getOrDefault(emptyList()) }
+                d1.await() + d2.await() + d3.await() + d4.await()
+            }
+        }.orEmpty()
+        combined.addAll(parallelHits)
 
         if (combined.isEmpty()) {
             val encoded = URLEncoder.encode(query, "UTF-8")
-            for (base in pipedInstances) {
+            for (base in healthiestServers(pipedInstances, 2)) {
                 val res = runCatching {
                     fastProxyClient.newCall(Request.Builder().url("$base/search?q=$encoded&filter=music_playlists").build()).execute().use { resp ->
                         if (!resp.isSuccessful) return@use emptyList()
@@ -3386,8 +3462,12 @@ class StreamRepository(private val context: Context) {
         }
         val deduped = combined.distinctBy { it.id.removePrefix("VL") }
         val withArt = deduped.filter { it.artworkUrl.isNotBlank() }
-        val ordered = if (withArt.size >= 4) withArt else (withArt + deduped.filter { it.artworkUrl.isBlank() })
-        ordered.take(30)
+        val ordered = (if (withArt.size >= 4) withArt else (withArt + deduped.filter { it.artworkUrl.isBlank() })).take(30)
+        if (ordered.isNotEmpty()) {
+            if (searchPlaylistsCache.size > 100) searchPlaylistsCache.clear()
+            searchPlaylistsCache[cleanKey] = ordered to nowMs
+        }
+        ordered
     }
 
     private fun searchYtMusicPlaylistsByParam(query: String, param: String): List<RemotePlaylist> {
@@ -3400,11 +3480,13 @@ class StreamRepository(private val context: Context) {
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20260401.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            searchClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val out = mutableListOf<RemotePlaylist>()
                 extractYtMusicPlaylists(JSONObject(resp.body?.string() ?: return@use emptyList()), out)
@@ -3428,7 +3510,7 @@ class StreamRepository(private val context: Context) {
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return searchClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
             val out = mutableListOf<RemotePlaylist>()
             extractWebPlaylistRenderers(JSONObject(resp.body?.string() ?: return emptyList()), out)
@@ -3437,7 +3519,7 @@ class StreamRepository(private val context: Context) {
     }
 
     private fun extractWebPlaylistRenderers(node: Any?, out: MutableList<RemotePlaylist>) {
-        if (out.size >= 20 || node == null) return
+        if (out.size >= 24 || node == null) return
         when (node) {
             is JSONObject -> {
                 if (node.has("playlistRenderer")) {
@@ -3453,9 +3535,30 @@ class StreamRepository(private val context: Context) {
                             out.add(RemotePlaylist("VL$id", title, sub, art))
                         }
                     }
+                } else if (node.has("lockupViewModel")) {
+                    val lvm = node.optJSONObject("lockupViewModel")
+                    val cType = lvm?.optString("contentType").orEmpty()
+                    val cid = lvm?.optString("contentId").orEmpty()
+                    if (cid.isNotBlank() && (cType.contains("PLAYLIST", true) || cType.contains("ALBUM", true) || cid.startsWith("PL") || cid.startsWith("OLAK") || cid.startsWith("RDCLAK"))) {
+                        val meta = lvm?.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+                        val title = meta?.optJSONObject("title")?.optString("content").orEmpty().trim()
+                        val metaRow = meta?.optJSONObject("metadata")
+                            ?.optJSONObject("contentMetadataViewModel")
+                            ?.optJSONArray("metadataRows")
+                            ?.optJSONObject(0)
+                            ?.optJSONArray("metadataParts")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("text")
+                            ?.optString("content").orEmpty().trim()
+                        val art = extractBestThumbnailUrl(lvm)
+                        if (title.isNotBlank()) {
+                            val fullId = if (cid.startsWith("VL") || cid.startsWith("MPRE")) cid else "VL$cid"
+                            out.add(RemotePlaylist(fullId, title, metaRow.ifBlank { "YouTube" }, art))
+                        }
+                    }
                 } else {
                     val keys = node.keys()
-                    while (keys.hasNext()) extractWebPlaylistRenderers(node.opt(keys.next()), out)
+                    while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractWebPlaylistRenderers(node.opt(k), out) }
                 }
             }
             is JSONArray -> { for (i in 0 until node.length()) extractWebPlaylistRenderers(node.opt(i), out) }
@@ -3579,7 +3682,7 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        for (base in pipedInstances) {
+        for (base in healthiestServers(pipedInstances, 2)) {
             val res = runCatching {
                 fastProxyClient.newCall(Request.Builder().url("$base/playlists/$rawId").build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use emptyList()
@@ -3992,10 +4095,27 @@ class StreamRepository(private val context: Context) {
         if (out.size >= 30 || node == null) return
         when (node) {
             is JSONObject -> {
+                if (node.has("musicCardShelfRenderer")) {
+                    val card = node.optJSONObject("musicCardShelfRenderer")
+                    val browseId = card?.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)
+                        ?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK") || browseId.startsWith("MPRE") || browseId.startsWith("OLAK")) {
+                        val title = extractRunsText(card?.optJSONObject("title"))
+                        val subtitle = extractRunsText(card?.optJSONObject("subtitle"))
+                        val art = extractBestThumbnailUrl(card)
+                        if (title.isNotBlank()) out.add(RemotePlaylist(browseId, title, subtitle.ifBlank { "פלייליסט" }, art))
+                    }
+                }
                 if (node.has("musicResponsiveListItemRenderer")) {
                     val item = node.optJSONObject("musicResponsiveListItemRenderer") ?: return
                     val browseId = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
-                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK")) {
+                        .ifBlank {
+                            item.optJSONArray("flexColumns")?.optJSONObject(0)
+                                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                ?.optJSONObject("text")?.optJSONArray("runs")?.optJSONObject(0)
+                                ?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                        }
+                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK") || browseId.startsWith("MPRE") || browseId.startsWith("OLAK")) {
                         val flexCols = item.optJSONArray("flexColumns")
                         val title = flexCols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
                         val subtitle = flexCols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
@@ -4005,7 +4125,7 @@ class StreamRepository(private val context: Context) {
                 } else if (node.has("musicTwoRowItemRenderer")) {
                     val item = node.optJSONObject("musicTwoRowItemRenderer") ?: return
                     val browseId = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
-                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK")) {
+                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK") || browseId.startsWith("MPRE") || browseId.startsWith("OLAK")) {
                         val title = extractRunsText(item.optJSONObject("title"))
                         val subtitle = extractRunsText(item.optJSONObject("subtitle"))
                         val art = extractBestThumbnailUrl(item)
@@ -4034,7 +4154,7 @@ class StreamRepository(private val context: Context) {
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return searchClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
             val out = mutableListOf<Track>()
             extractVideoRenderers(JSONObject(resp.body?.string() ?: return emptyList()), out, isPodcast, isAudiobook, maxLimit)
@@ -4044,7 +4164,7 @@ class StreamRepository(private val context: Context) {
 
     private fun searchPiped(query: String, isPodcast: Boolean, isAudiobook: Boolean): List<Track> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        for (base in pipedInstances) {
+        for (base in healthiestServers(pipedInstances, 2)) {
             val res = runCatching {
                 fastProxyClient.newCall(Request.Builder().url("$base/search?q=$encoded&filter=music_songs").header("User-Agent", "Mozilla/5.0").build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use emptyList()
@@ -4067,7 +4187,7 @@ class StreamRepository(private val context: Context) {
 
     private fun searchInvidious(query: String, isPodcast: Boolean, isAudiobook: Boolean): List<Track> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        for (base in invidiousInstances) {
+        for (base in healthiestServers(invidiousInstances, 2)) {
             val res = runCatching {
                 fastProxyClient.newCall(Request.Builder().url("$base/api/v1/search?q=$encoded&type=video").header("User-Agent", "Mozilla/5.0").build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use emptyList()

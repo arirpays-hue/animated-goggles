@@ -1635,19 +1635,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             syncTopMediaPill(trk, true, force = true)
         }
 
-        val ytStreamOnlyClose = VerifiedStreamingServersStore.ensureLoaded(app).youtubeStreamOnly &&
-            trk.source == StreamSource.YOUTUBE && !st.settings.offlineMode
-        if (ytStreamOnlyClose && st.isUsingWebEngine && !st.isVideoMode) {
-            // Keep BackgroundAudioWebView running seamlessly in YouTube Stream Only mode!
-            audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
-        } else if (st.isVideoMode || st.isUsingWebEngine) {
-            // Switch to headless ExoPlayer audio (or audio-only YouTube Stream if ytStreamOnlyClose)
+        if (st.isVideoMode || st.isUsingWebEngine) {
+            // Always hand off to native headless ExoPlayer when Activity is closed so Android/HyperOS never freezes WebView!
             playTrack(
                 track = trk,
                 list = st.queue.ifEmpty { listOf(trk) },
                 startAtMs = st.positionMs,
                 autoPlay = true,
-                forceAudioOnly = !ytStreamOnlyClose
+                forceAudioOnly = true
             )
         }
 
@@ -1662,17 +1657,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (curSt.samplesFeed != null) return@launch
                 val isAlive = audioEngine.isActuallyPlaying() || curSt.isResolvingStream
                 if (!isAlive) {
-                    val ytOnlyLoop = VerifiedStreamingServersStore.ensureLoaded(app).youtubeStreamOnly &&
-                        curTrk.source == StreamSource.YOUTUBE && !curSt.settings.offlineMode
-                    if (ytOnlyLoop && curSt.isUsingWebEngine && !curSt.isVideoMode) {
-                        audioEngine.webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
-                    } else if (curSt.isVideoMode || curSt.isUsingWebEngine) {
+                    if (curSt.isVideoMode || curSt.isUsingWebEngine) {
                         playTrack(
                             track = curTrk,
                             list = curSt.queue.ifEmpty { listOf(curTrk) },
                             startAtMs = curSt.positionMs,
                             autoPlay = true,
-                            forceAudioOnly = !ytOnlyLoop
+                            forceAudioOnly = true
                         )
                     } else {
                         setPlayingExplicit(true)
@@ -2197,9 +2188,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun handleWidgetCommand(action: String, isColdStart: Boolean = false) {
         val st = _uiState.value
         val cur = st.currentTrack
-        val ytStreamOnlyCmd = VerifiedStreamingServersStore.ensureLoaded(getApplication()).youtubeStreamOnly &&
-            !st.settings.offlineMode
-        val headlessAudioOnly = !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground() && !ytStreamOnlyCmd
+        // When the app is closed / backgrounded (no Activity window), ALWAYS use native headless ExoPlayer
+        // instead of detached WebView so Widget Play / Next / Prev NEVER freeze!
+        val headlessAudioOnly = !OmniBeatDynamicAppIcon.isAppCurrentlyInForeground()
 
         when (action) {
             SonifyWidget.ACTION_PLAY_PAUSE -> {
@@ -2232,7 +2223,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     (activeResolveTrackJob?.isActive == true || activeErrorRetryJob?.isActive == true)
                 if (isColdStart) {
                     if (!audioEngine.isActuallyPlaying()) {
-                        if (headlessAudioOnly && (st.isVideoMode || (st.isUsingWebEngine && !ytStreamOnlyCmd))) {
+                        if (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine)) {
                             playTrack(cur, st.queue.ifEmpty { listOf(cur) }, startAtMs = st.positionMs, autoPlay = true, forceAudioOnly = true)
                         } else if (playerDeadOrIdle || (st.isResolvingStream && !audioEngine.isPlaybackDesired())) {
                             resolvedStreamCache.remove(cur.id)
@@ -2252,7 +2243,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     if (currentlyActive) {
                         setPlayingExplicit(false)
-                    } else if (playerDeadOrIdle || (headlessAudioOnly && (st.isVideoMode || (st.isUsingWebEngine && !ytStreamOnlyCmd)))) {
+                    } else if (playerDeadOrIdle || (headlessAudioOnly && (st.isVideoMode || st.isUsingWebEngine))) {
                         resolvedStreamCache.remove(cur.id)
                         PlaybackDiskManager.invalidateResolvedStream(getApplication(), cur.id)
                         InnerTubeTurboStreamEngine.markStreamSlowAndEvict(cur.id, st.resolvedStreams?.codecLabel)

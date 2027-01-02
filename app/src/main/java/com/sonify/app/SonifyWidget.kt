@@ -1658,8 +1658,21 @@ class SonifyWidgetPlaybackService : Service() {
         if (action != ACTION_KEEP_ALIVE_PLAYBACK) {
             runCatching { vm.handleWidgetCommand(action, isColdStart = wasColdStart) }
         }
-        vm.uiState.value.currentTrack?.let { trk ->
+        val stNow = vm.uiState.value
+        stNow.currentTrack?.let { trk ->
             refreshNotificationIfChanged(trk.title, trk.artist)
+            val isLikedNow = stNow.likedTracks.any { it.id == trk.id }
+            val activePlay = stNow.isPlaying || vm.audioEngine.isPlaybackDesired() || stNow.isResolvingStream
+            WidgetActionBridge.updateWidget(
+                context = applicationContext,
+                title = trk.title,
+                artist = trk.artist,
+                artworkUrl = trk.artworkUrl,
+                isPlaying = activePlay,
+                isLiked = isLikedNow,
+                permille = if (stNow.durationMs > 0L) ((stNow.positionMs * 1000L) / stNow.durationMs).toInt() else 0,
+                trackId = trk.id
+            )
         }
         scheduleLifecycleHandoff(vm, action)
         return START_NOT_STICKY

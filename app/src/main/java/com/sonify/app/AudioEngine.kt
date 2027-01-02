@@ -721,7 +721,10 @@ class WebYouTubeEngine(private val context: Context) {
                             low.contains("yt3.ggpht.com/") ||
                             low.contains("yt3.googleusercontent.com/") ||
                             low.contains("fonts.gstatic.com/") ||
-                            low.contains("fonts.googleapis.com/")
+                            low.contains("fonts.googleapis.com/") ||
+                            low.endsWith(".woff2") ||
+                            low.endsWith(".woff") ||
+                            low.contains("static.doubleclick.net")
                         ) {
                             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         }
@@ -750,12 +753,13 @@ class WebYouTubeEngine(private val context: Context) {
                         injectMobileAdShieldJs()
                         injectMobileCleanChromeCss()
                         if (activeMode) {
+                            injectMobileVideoBridgeJs()
                             val commitGen = loadGeneration.get()
                             mainHandler.postDelayed({
-                                if (activeMode && usingMobileFallback && loadGeneration.get() == commitGen) {
+                                if (activeMode && usingMobileFallback && loadGeneration.get() == commitGen && !hasActuallyStarted) {
                                     injectMobileVideoBridgeJs()
                                 }
-                            }, 400L)
+                            }, 500L)
                         }
                     } else if (u.contains("consent.youtube.com") || u.contains("consent.google.com")) {
                         evalJs("(function(){var btns=document.querySelectorAll('button,input[type=submit]');for(var i=0;i<btns.length;i++){var t=(btns[i].innerText||btns[i].value||'').toLowerCase();if(t.indexOf('accept')!==-1||t.indexOf('agree')!==-1||t.indexOf('אישור')!==-1||t.indexOf('מסכים')!==-1){btns[i].click();break;}}})();")
@@ -941,16 +945,16 @@ class WebYouTubeEngine(private val context: Context) {
             val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
             wv.loadUrl("https://m.youtube.com/watch?v=$safeVid$tParam")
             mainHandler.postDelayed({
-                if (activeMode && usingMobileFallback && loadGeneration.get() == gen) {
+                if (activeMode && usingMobileFallback && loadGeneration.get() == gen && !hasActuallyStarted) {
                     injectMobileCleanChromeCss()
                     injectMobileVideoBridgeJs()
                 }
-            }, 900L)
+            }, 550L)
             mainHandler.postDelayed({
                 if (activeMode && usingMobileFallback && loadGeneration.get() == gen && !hasActuallyStarted) {
                     injectMobileVideoBridgeJs()
                 }
-            }, 2_000L)
+            }, 1_400L)
         }
     }
 
@@ -1172,6 +1176,9 @@ class WebYouTubeEngine(private val context: Context) {
                 if (document.body) window.__sonifyAdObs.observe(document.body, { attributes: true, childList: true, subtree: true, attributeFilter: ['class'] });
               } catch(e){}
 
+              if (window.userWantsPlay) {
+                try { forceUnmuteAndPlay(getVid()); } catch(e){}
+              }
               if (window.__sonifyMobileTimer) clearInterval(window.__sonifyMobileTimer);
               window.__sonifyMobileTimer = setInterval(function() {
                 try {
@@ -1222,7 +1229,7 @@ class WebYouTubeEngine(private val context: Context) {
                     SonifyBridge.onTick(pos, dur, playing, buffering);
                   }
                 } catch(e){}
-              }, 200);
+              }, 150);
             })();
         """.trimIndent()
         evalJs(script)

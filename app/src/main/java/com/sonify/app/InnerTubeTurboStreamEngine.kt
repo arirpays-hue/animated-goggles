@@ -646,6 +646,8 @@ object InnerTubeTurboStreamEngine {
 
     // Key = "$videoId|$preferredKbps|$needVideo"
     private val hotCache = ConcurrentHashMap<String, InnerTubeResolvedStream>()
+    // 5-minute autocomplete cache so backspacing / retyping suggestions is 0ms
+    private val searchSuggestionsCache = ConcurrentHashMap<String, Pair<List<String>, Long>>()
     private val failCooldownUntil = ConcurrentHashMap<InnerTubeClientProfile, Long>()
     private val consecutiveClientFails = ConcurrentHashMap<InnerTubeClientProfile, AtomicInteger>()
     // Live Exponential Moving Average latency (ms) per server so the empirically fastest server wins Wave 1!
@@ -1105,59 +1107,130 @@ object InnerTubeTurboStreamEngine {
     suspend fun fetchFastSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext emptyList()
-        runCatching {
-            val payload = JSONObject().apply {
-                put("input", clean)
-                put("context", JSONObject().apply {
-                    put("client", JSONObject().apply {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", "1.20260401.01.00")
-                        put("hl", "he")
-                        put("gl", "IL")
-                    })
-                })
-            }
-            val req = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .header("User-Agent", InnerTubeClientProfile.WEB_REMIX.userAgent)
-                .header("Origin", "https://music.youtube.com")
-                .header("Referer", "https://music.youtube.com/")
-                .build()
-            apiHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val root = JSONObject(resp.body?.string() ?: return@use emptyList())
-                val out = mutableListOf<String>()
-                fun scanSuggestions(node: Any?) {
-                    if (out.size >= 8 || node == null) return
-                    when (node) {
-                        is JSONObject -> {
-                            if (node.has("searchSuggestionRenderer")) {
-                                val runs = node.optJSONObject("searchSuggestionRenderer")
-                                    ?.optJSONObject("suggestion")
-                                    ?.optJSONArray("runs")
-                                if (runs != null) {
-                                    val sb = StringBuilder()
-                                    for (i in 0 until runs.length()) {
-                                        sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
-                                    }
-                                    val txt = sb.toString().trim()
-                                    if (txt.isNotBlank() && txt !in out) out.add(txt)
+        val cacheKey = clean.lowercase()
+        val now = System.currentTimeMillis()
+        searchSuggestionsCache[cacheKey]?.let { (cached, ts) ->
+            if (cached.isNotEmpty() && (now - ts) < 5L * 60_000L) return@withContext cached
+        }
+
+        // Race ultra-fast YouTube Suggest API (~40-90ms) + YouTube Music InnerTube Suggestions in parallel (1.4s cap)!
+        val merged = withTimeoutOrNull(1_500L) {
+            supervisorScope {
+                val googleSuggestJob = async {
+                    runCatching {
+                        val enc = java.net.URLEncoder.encode(clean, "UTF-8")
+                        val req = Request.Builder()
+                            .url("https://suggestqueries-clients6.youtube.com/complete/search?client=firefox&ds=yt&hl=he&gl=IL&q=$enc")
+                            .header("User-Agent", InnerTubeClientProfile.WEB_REMIX.userAgent)
+                            .header("Accept", "application/json")
+                            .build()
+                        apiHttpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val arr = JSONArray(resp.body?.string() ?: return@use emptyList())
+                            val sugArr = arr.optJSONArray(1) ?: return@use emptyList()
+                            buildList {
+                                for (i in 0 until sugArr.length().coerceAtMost(10)) {
+                                    val txt = sugArr.optString(i).trim()
+                                    if (txt.isNotBlank() && txt !in this) add(txt)
                                 }
-                                return
                             }
-                            val keys = node.keys()
-                            while (keys.hasNext()) scanSuggestions(node.opt(keys.next()))
                         }
-                        is JSONArray -> {
-                            for (i in 0 until node.length()) scanSuggestions(node.opt(i))
-                        }
-                    }
+                    }.getOrDefault(emptyList())
                 }
-                scanSuggestions(root)
-                out
+
+                val ytmSuggestJob = async {
+                    runCatching {
+                        val payload = JSONObject().apply {
+                            put("input", clean)
+                            put("context", JSONObject().apply {
+                                put("client", JSONObject().apply {
+                                    put("clientName", "WEB_REMIX")
+                                    put("clientVersion", "1.20260401.01.00")
+                                    put("hl", "he")
+                                    put("gl", "IL")
+                                })
+                            })
+                        }
+                        val req = Request.Builder()
+                            .url("https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false")
+                            .post(payload.toString().toRequestBody(jsonMediaType))
+                            .header("User-Agent", InnerTubeClientProfile.WEB_REMIX.userAgent)
+                            .header("X-YouTube-Client-Name", "67")
+                            .header("X-YouTube-Client-Version", "1.20260401.01.00")
+                            .header("Origin", "https://music.youtube.com")
+                            .header("Referer", "https://music.youtube.com/")
+                            .build()
+                        apiHttpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val root = JSONObject(resp.body?.string() ?: return@use emptyList())
+                            val out = mutableListOf<String>()
+                            fun collectRuns(runs: JSONArray?): String {
+                                if (runs == null) return ""
+                                val sb = StringBuilder()
+                                for (i in 0 until runs.length()) {
+                                    sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                                }
+                                return sb.toString().trim()
+                            }
+                            fun scanSuggestions(node: Any?) {
+                                if (out.size >= 10 || node == null) return
+                                when (node) {
+                                    is JSONObject -> {
+                                        if (node.has("searchSuggestionRenderer")) {
+                                            val txt = collectRuns(
+                                                node.optJSONObject("searchSuggestionRenderer")
+                                                    ?.optJSONObject("suggestion")
+                                                    ?.optJSONArray("runs")
+                                            )
+                                            if (txt.isNotBlank() && txt !in out) out.add(txt)
+                                            return
+                                        }
+                                        if (node.has("historySuggestionRenderer")) {
+                                            val txt = collectRuns(
+                                                node.optJSONObject("historySuggestionRenderer")
+                                                    ?.optJSONObject("suggestion")
+                                                    ?.optJSONArray("runs")
+                                            )
+                                            if (txt.isNotBlank() && txt !in out) out.add(txt)
+                                            return
+                                        }
+                                        if (node.has("musicResponsiveListItemRenderer")) {
+                                            val txt = collectRuns(
+                                                node.optJSONObject("musicResponsiveListItemRenderer")
+                                                    ?.optJSONArray("flexColumns")
+                                                    ?.optJSONObject(0)
+                                                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                                    ?.optJSONObject("text")
+                                                    ?.optJSONArray("runs")
+                                            )
+                                            if (txt.isNotBlank() && txt !in out) out.add(txt)
+                                            return
+                                        }
+                                        val keys = node.keys()
+                                        while (keys.hasNext()) scanSuggestions(node.opt(keys.next()))
+                                    }
+                                    is JSONArray -> {
+                                        for (i in 0 until node.length()) scanSuggestions(node.opt(i))
+                                    }
+                                }
+                            }
+                            scanSuggestions(root)
+                            out
+                        }
+                    }.getOrDefault(emptyList())
+                }
+
+                val ytFast = googleSuggestJob.await()
+                val ytmRes = withTimeoutOrNull(450L) { ytmSuggestJob.await() }.orEmpty()
+                (ytmRes + ytFast).distinctBy { it.lowercase() }.take(10)
             }
-        }.getOrDefault(emptyList())
+        }.orEmpty()
+
+        if (merged.isNotEmpty()) {
+            if (searchSuggestionsCache.size > 120) searchSuggestionsCache.clear()
+            searchSuggestionsCache[cacheKey] = merged to now
+        }
+        merged
     }
 
     /**
